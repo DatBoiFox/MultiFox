@@ -1,0 +1,322 @@
+import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provider";
+import type { McpServerDef } from "../config/schema";
+import { runPortable } from "./portable";
+import { decide, categorize, pathFromInput } from "./policy";
+
+type SDK = typeof import("@anthropic-ai/claude-agent-sdk");
+type SDKUserMessage = import("@anthropic-ai/claude-agent-sdk").SDKUserMessage;
+type SDKMessage = import("@anthropic-ai/claude-agent-sdk").SDKMessage;
+type Query = import("@anthropic-ai/claude-agent-sdk").Query;
+
+/** Minimal push-based async iterable used as the SDK's streaming input. */
+class InputQueue implements AsyncIterable<SDKUserMessage> {
+  private items: SDKUserMessage[] = [];
+  private waiters: Array<(r: IteratorResult<SDKUserMessage>) => void> = [];
+  private closed = false;
+
+  push(item: SDKUserMessage): void {
+    const w = this.waiters.shift();
+
+    if (w) {
+      w({ value: item, done: false });
+    } else {
+      this.items.push(item);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+
+    for (const w of this.waiters.splice(0)) {
+      w({ value: undefined, done: true });
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+    return {
+      next: () => {
+        const item = this.items.shift();
+
+        if (item) {
+          return Promise.resolve({ value: item, done: false });
+        }
+
+        if (this.closed) {
+          return Promise.resolve({ value: undefined, done: true });
+        }
+
+        return new Promise((resolve) => this.waiters.push(resolve));
+      },
+    };
+  }
+}
+
+function toClaudeMcp(servers: Record<string, McpServerDef>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, def]) => [
+      name,
+      "command" in def
+        ? { type: "stdio", command: def.command, args: def.args ?? [], env: def.env }
+        : { type: def.type, url: def.url, headers: def.headers },
+    ]),
+  );
+}
+
+/**
+ * Claude adapter on top of the Claude Agent SDK. One long-lived query() per agent in
+ * streaming-input mode, so the conversation and Claude Code's own tools stay warm.
+ * Harness tools are exposed as an in-process MCP server named "multifox".
+ */
+class ClaudeSession implements ProviderSession {
+  private input = new InputQueue();
+  private q?: Query;
+  private turnDone?: { resolve: () => void; reject: (e: Error) => void };
+  private sessionId = "";
+  private toolNames = new Map<string, string>();
+
+  constructor(
+    private ctx: ProviderContext,
+    private sdk: SDK,
+  ) {}
+
+  start(): void {
+    const { ctx, sdk } = this;
+
+    const harness = sdk.createSdkMcpServer({
+      name:    "multifox",
+      version: "0.1.0",
+      tools: ctx.tools.map((t) =>
+        sdk.tool(t.name, t.description, t.shape, async (args) => {
+          const res = await runPortable(t, args);
+
+          return { content: [{ type: "text", text: res.output }], isError: res.isError };
+        }),
+      ),
+    });
+
+    this.q = sdk.query({
+      prompt: this.input,
+      options: {
+        cwd:                    ctx.cwd,
+        model:                  ctx.model ?? ctx.def.defaultModel,
+        systemPrompt:           { type: "preset", preset: "claude_code", append: ctx.systemPrompt },
+        mcpServers:             { ...(toClaudeMcp(ctx.mcpServers) as Record<string, never>), multifox: harness },
+        includePartialMessages: true,
+        maxTurns:               ctx.maxTurns,
+
+        // Project .claude/ settings can define hooks that run commands; load them only for trusted projects.
+        settingSources:             ctx.projectTrusted ? ["user", "project", "local"] : ["user"],
+        permissionMode:             "default",
+        disallowedTools:            ctx.toolPolicy.deny?.filter((d) => !["read", "edit", "bash", "other"].includes(d)),
+        pathToClaudeCodeExecutable: (ctx.def.options?.executable as string | undefined) ?? undefined,
+        canUseTool: async (toolName, input) => {
+          const verdict = decide(toolName, ctx.permissions, ctx.toolPolicy);
+
+          if (verdict === "deny") {
+            return { behavior: "deny", message: "Denied by MultiFox tool policy" };
+          }
+
+          if (categorize(toolName) === "edit") {
+            const p    = pathFromInput(input);
+            const lock = p ? ctx.checkWrite(p) : { ok: true };
+
+            if (!lock.ok) {
+              return {
+                behavior: "deny",
+                message:  `File is locked by agent '${lock.holder}'. Message them or pick another file.`,
+              };
+            }
+          }
+
+          if (verdict === "ask" && !(await ctx.requestPermission(toolName, input))) {
+            return { behavior: "deny", message: "The user denied this tool call." };
+          }
+
+          return { behavior: "allow", updatedInput: input };
+        },
+      },
+    });
+
+    void this.pump();
+  }
+
+  private async pump(): Promise<void> {
+    try {
+      for await (const msg of this.q!) {
+        this.handle(msg);
+      }
+
+      this.turnDone?.resolve();
+    } catch (err) {
+      this.ctx.emit({ type: "error", message: (err as Error).message });
+      this.turnDone?.reject(err as Error);
+    }
+  }
+
+  private handle(msg: SDKMessage): void {
+    const { ctx } = this;
+
+    switch (msg.type) {
+      case "system":
+        if ("session_id" in msg) {
+          this.sessionId = msg.session_id;
+        }
+
+        break;
+      case "stream_event": {
+        if (msg.parent_tool_use_id) {
+          break;
+        } // subagent chatter: shown via tool results
+
+        const ev = msg.event;
+
+        if (ev.type === "content_block_delta") {
+          if (ev.delta.type === "text_delta") {
+            ctx.emit({ type: "text", text: ev.delta.text, delta: true });
+          } else if (ev.delta.type === "thinking_delta") {
+            ctx.emit({ type: "thinking", text: ev.delta.thinking });
+          }
+        } else if (ev.type === "message_start") {
+          ctx.emit({ type: "status", state: "thinking" });
+        }
+
+        break;
+      }
+      case "assistant":
+        for (const block of msg.message.content) {
+          if (block.type === "tool_use") {
+            this.toolNames.set(block.id, block.name);
+
+            ctx.emit({
+              type:  "tool_call",
+              id:    block.id,
+              name:  block.name.replace(/^mcp__multifox__/, ""),
+              input: block.input,
+            });
+
+            ctx.emit({ type: "status", state: "tool", detail: block.name.replace(/^mcp__\w+?__/, "") });
+          }
+        }
+
+        break;
+      case "user": {
+        const content = msg.message.content;
+
+        if (typeof content === "string") {
+          break;
+        }
+
+        for (const block of content) {
+          if (block.type !== "tool_result") {
+            continue;
+          }
+
+          const out =
+            typeof block.content === "string"
+              ? block.content
+              : (block.content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
+
+          ctx.emit({
+            type:    "tool_result",
+            id:      block.tool_use_id,
+            name:    this.toolNames.get(block.tool_use_id),
+            output:  out,
+            isError: Boolean(block.is_error),
+          });
+        }
+
+        ctx.emit({ type: "status", state: "thinking" });
+        break;
+      }
+      case "result": {
+        const u = msg.usage;
+
+        ctx.emit({
+          type: "usage",
+          inputTokens:
+            (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0),
+          outputTokens: u?.output_tokens ?? 0,
+          costUsd:      msg.total_cost_usd,
+        });
+
+        if (msg.subtype !== "success") {
+          ctx.emit({ type: "error", message: `Claude stopped: ${msg.subtype}` });
+        }
+
+        ctx.emit({ type: "turn_done", result: msg.subtype === "success" ? msg.result : undefined });
+
+        const done = this.turnDone;
+
+        this.turnDone = undefined;
+        done?.resolve();
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  send(prompt: string): Promise<void> {
+    if (!this.q) {
+      this.start();
+    }
+
+    return new Promise((resolve, reject) => {
+      this.turnDone = { resolve, reject };
+
+      this.input.push({
+        type:               "user",
+        message:            { role: "user", content: prompt },
+        parent_tool_use_id: null,
+        session_id:         this.sessionId,
+      } as SDKUserMessage);
+    });
+  }
+
+  async setModel(model: string): Promise<void> {
+    this.ctx.model = model;
+
+    await this.q?.setModel(model);
+  }
+
+  async interrupt(): Promise<void> {
+    await this.q?.interrupt().catch(() => undefined);
+  }
+
+  async close(): Promise<void> {
+    this.input.close();
+
+    try {
+      this.q?.close?.();
+    } catch {
+      // already closed
+    }
+  }
+}
+
+export const claudeAdapter: ProviderAdapter = {
+  type: "claude",
+  async createSession(ctx) {
+    const sdk = await import("@anthropic-ai/claude-agent-sdk");
+
+    return new ClaudeSession(ctx, sdk);
+  },
+  async listModels(def) {
+    return def.models ?? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+  },
+  async test(def, model) {
+    const sdk = await import("@anthropic-ai/claude-agent-sdk");
+    let text  = "";
+
+    for await (const msg of sdk.query({
+      prompt:  "Reply with exactly: fox ok",
+      options: { model: model ?? def.defaultModel, maxTurns: 1, allowedTools: [], settingSources: [] },
+    })) {
+      if (msg.type === "result") {
+        text = msg.subtype === "success" ? msg.result : `error: ${msg.subtype}`;
+      }
+    }
+
+    return `Claude Agent SDK OK: ${text.trim()}`;
+  },
+};

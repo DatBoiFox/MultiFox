@@ -1,0 +1,597 @@
+import { Command } from "commander";
+import { resolve, join } from "node:path";
+import YAML from "yaml";
+import { VERSION } from "./version";
+import { loadConfig, initProject, setConfigValue, ConfigWatcher } from "./config/loader";
+import type { Config } from "./config/schema";
+import { AgentManager } from "./core/agent-manager";
+import { listAgents, getAgent, saveAgent, removeAgent } from "./registry/agents";
+import { listSkills, saveSkill, removeSkill } from "./registry/skills";
+import { listMcp, saveMcp, removeMcp } from "./registry/mcp";
+import { listProviders, saveProvider, removeProvider, resolveProviderRef } from "./registry/providers";
+import { readJson, readText } from "./registry/fs-utils";
+import { trustProject, untrustProject, isTrusted } from "./config/trust";
+import { getAdapter } from "./providers/provider";
+import { mask } from "./config/secrets";
+import { tokenize } from "./commands/parse";
+import type { AgentSnapshot, PermissionMode, TranscriptEntry } from "./core/types";
+import type { AgentRuntime } from "./core/agent-runtime";
+import { formatDuration, formatTokens, progressBar } from "./tui/theme";
+
+const program = new Command();
+
+program
+  .name("multifox")
+  .description(
+    "🦊 MultiFox — run and coordinate many AI agents (Claude, GitHub Copilot, any OpenAI-compatible BYOM) from one terminal",
+  )
+  .version(VERSION, "-v, --version")
+
+  // Global options go before the subcommand, so `agent add x --provider p` reaches the subcommand.
+  .enablePositionalOptions()
+  .option("-C, --cwd <dir>", "working directory", process.cwd())
+  .option("-p, --provider <name>", "default provider for this run")
+  .option("-m, --model <model>", "default model for this run")
+  .option("-a, --agent <name>", "default agent template for this run")
+  .option("--permissions <mode>", "ask | auto-edits | yolo")
+  .option("--ascii", "force ASCII icons")
+  .option("--no-alt-screen", "render in the main terminal buffer");
+
+function overrides(opts: Record<string, unknown>): Partial<Config> {
+  const o: Partial<Config> = {};
+
+  if (opts.provider) {
+    o.defaultProvider = String(opts.provider);
+  }
+
+  if (opts.model) {
+    o.defaultModel = String(opts.model);
+  }
+
+  if (opts.agent) {
+    o.defaultAgent = String(opts.agent);
+  }
+
+  if (opts.permissions) {
+    o.permissions = opts.permissions as PermissionMode;
+  }
+
+  if (opts.ascii) {
+    o.icons = "ascii";
+  }
+
+  return o;
+}
+
+const globalOpts = () => program.opts<Record<string, unknown> & { cwd: string }>();
+const cwd        = () => resolve(globalOpts().cwd);
+const paths      = () => loadConfig(cwd()).paths;
+
+// ── Interactive TUI (default) ─────────────────────────────────────────
+program.action(async () => {
+  const opts = globalOpts();
+  const dir  = cwd();
+
+  const [{ render }, React, { App }, icons] = await Promise.all([
+    import("ink"),
+    import("react"),
+    import("./tui/App"),
+    import("./tui/icons"),
+  ]);
+
+  let loaded    = loadConfig(dir, overrides(opts));
+  const manager = new AgentManager(loaded.config, loaded.paths, dir);
+
+  icons.loadIconOverrides(loaded.paths);
+
+  const iconMode = icons.detectIconMode(loaded.config.icons);
+
+  const reload = () => {
+    try {
+      loaded         = loadConfig(dir, overrides(opts));
+      manager.config = loaded.config;
+      manager.paths  = loaded.paths;
+      icons.loadIconOverrides(loaded.paths);
+    } catch (err) {
+      manager.notify(`Config error: ${(err as Error).message}`);
+    }
+  };
+
+  const watcher = new ConfigWatcher(loaded.paths);
+
+  watcher.on("change", reload);
+
+  let shuttingDown = false;
+
+  const shutdown = async () => {
+    if (shuttingDown) {
+      return;
+    }
+
+    shuttingDown = true;
+    watcher.close();
+
+    await manager.shutdown();
+  };
+
+  const app = render(
+    React.createElement(App, { manager, version: VERSION, iconMode, reload, onExit: () => void shutdown() }),
+    {
+      exitOnCtrlC:     false,
+      alternateScreen: opts.altScreen !== false,
+      maxFps:          20,
+    },
+  );
+
+  await app.waitUntilExit();
+  await shutdown();
+
+  process.exit(0);
+});
+
+// ── init ──────────────────────────────────────────────────────────────
+program
+  .command("init")
+  .description("create .multifox/ (config, agents, skills, mcp.json) in the current directory and ~/.multifox")
+  .action(() => {
+    const { created, paths: p } = initProject(cwd());
+
+    console.log(created.length ? `Created:\n${created.map((c) => `  ${c}`).join("\n")}` : "Already initialized.");
+    console.log(`\nProject: ${p.project.root}\nGlobal:  ${p.global.root}`);
+  });
+
+// ── trust ─────────────────────────────────────────────────────────────
+program
+  .command("trust")
+  .description("trust this project's .multifox config (MCP servers, providers, agent permissions, shell)")
+  .option("--revoke", "stop trusting it")
+  .action((o: { revoke?: boolean }) => {
+    const p = paths();
+
+    if (o.revoke) {
+      untrustProject(p);
+
+      return console.log(`No longer trusting ${p.project.root}`);
+    }
+
+    for (const f of [p.project.mcp, p.project.providers, p.project.config]) {
+      const text = readText(f);
+
+      if (text?.trim()) {
+        console.log(`── ${f}\n${text.trim()}\n`);
+      }
+    }
+
+    trustProject(p);
+    console.log(`Trusted ${p.project.root}. Review the config above; any later outside edit requires trusting again.`);
+  });
+
+// ── run (headless) ────────────────────────────────────────────────────
+program
+  .command("run")
+  .description("run one agent headlessly on a prompt and stream its output (helpers it spawns run too)")
+  .argument("<agent>", "agent template or provider[:model] (e.g. lead, claude, ollama:qwen3-coder)")
+  .argument("<prompt...>", "the prompt")
+  .option("--model <model>", "model override")
+  .option("--worktree", "run in a dedicated git worktree")
+  .option("--yolo", "auto-approve every tool call")
+  .option("--auto-edits", "auto-approve file edits (shell still denied)")
+  .option("--json", "print events as JSON lines")
+  .action(
+    async (
+      agentRef: string,
+      promptParts: string[],
+      o: { model?: string; worktree?: boolean; yolo?: boolean; autoEdits?: boolean; json?: boolean },
+    ) => {
+      const { config, paths: p }        = loadConfig(cwd(), overrides(globalOpts()));
+      const manager                     = new AgentManager(config, p, cwd());
+      const permissions: PermissionMode = o.yolo ? "yolo" : o.autoEdits ? "auto-edits" : config.permissions;
+
+      // Headless: anything that still needs approval is denied (there is nobody to ask).
+      manager.on("permission", (req: { agentId: string; toolName: string }) => {
+        log(
+          { type: "permission_denied", agent: manager.get(req.agentId)?.name, tool: req.toolName },
+          `✋ denied ${req.toolName} (use --yolo or --auto-edits)`,
+        );
+
+        manager.resolvePermission(req.agentId, "no");
+      });
+
+      const log = (obj: Record<string, unknown>, text: string) => {
+        if (o.json) {
+          process.stdout.write(JSON.stringify(obj) + "\n");
+        } else {
+          process.stderr.write(text + "\n");
+        }
+      };
+
+      const attach = (a: AgentRuntime) => {
+        let printed = 0;
+
+        const flush = (all: boolean) => {
+          // The last entry may still be streaming; print it once the agent goes idle.
+          for (; printed < a.transcript.length - (all ? 0 : 1); printed++) {
+            emit(a, a.transcript[printed]!);
+          }
+        };
+
+        a.on("update", () => flush(false));
+        a.on("idle", () => flush(true));
+      };
+
+      let leadId = "";
+
+      const emit = (a: AgentRuntime, e: TranscriptEntry) => {
+        const tag = a.id === leadId ? "" : `[${a.name}] `;
+
+        if (o.json) {
+          return void process.stdout.write(JSON.stringify({ agent: a.name, ...e }) + "\n");
+        }
+
+        if (e.kind === "assistant") {
+          process.stdout.write(`${tag}${e.text}\n`);
+        } else if (e.kind === "tool_call") {
+          process.stderr.write(`${tag}⚙ ${e.text} ${JSON.stringify(e.meta?.input ?? {}).slice(0, 120)}\n`);
+        } else if (e.kind === "error") {
+          process.stderr.write(`${tag}✖ ${e.text}\n`);
+        } else if (e.kind === "system" || e.kind === "message") {
+          process.stderr.write(`${tag}${e.text}\n`);
+        }
+      };
+
+      manager.on("spawn", attach);
+
+      const lead = await manager.spawn({
+        agent:     agentRef,
+        model:     o.model,
+        workspace: o.worktree ? "worktree" : undefined,
+        permissions,
+      });
+
+      leadId = lead.id;
+
+      if (lead.state === "error") {
+        await manager.shutdown();
+
+        process.exit(1);
+      }
+
+      lead.send(promptParts.join(" "));
+
+      await lead.waitForIdle();
+
+      // Let helpers that were started without waiting finish too.
+      for (;;) {
+        const busy = manager.list().filter((a) => a.busy);
+
+        if (!busy.length) {
+          break;
+        }
+
+        await Promise.all(busy.map((a) => a.waitForIdle()));
+      }
+
+      const failed = lead.snapshot().state === "error";
+
+      await manager.shutdown();
+
+      process.exit(failed ? 1 : 0);
+    },
+  );
+
+// ── status ────────────────────────────────────────────────────────────
+program
+  .command("status")
+  .description("show agents of the running MultiFox session in this project, plus tasks and locks")
+  .option("--json", "machine readable output")
+  .action((o: { json?: boolean }) => {
+    const p = paths();
+
+    const snap = readJson<{ pid: number; updatedAt: number; agents: AgentSnapshot[] }>(
+      join(p.project.state, "agents.json"),
+    );
+
+    const tasks   = readJson<{ tasks: unknown[] }>(join(p.project.state, "tasks.json"))?.tasks ?? [];
+    const locks   = readJson<unknown[]>(join(p.project.state, "locks.json")) ?? [];
+    const alive   = snap ? isAlive(snap.pid) : false;
+    const trusted = isTrusted(p);
+
+    if (o.json) {
+      return console.log(
+        JSON.stringify({ running: alive, trusted, ...(snap ?? { agents: [] }), tasks, locks }, null, 2),
+      );
+    }
+
+    if (!trusted) {
+      console.log("⚠ project .multifox config is not trusted (run `multifox trust` after reviewing it)\n");
+    }
+
+    if (!snap || !snap.agents.length) {
+      console.log("No agents recorded for this project.");
+    } else {
+      console.log(
+        `${alive ? "🦊 session running" : "session not running (last known state)"} · pid ${snap.pid} · updated ${new Date(snap.updatedAt).toLocaleTimeString()}\n`,
+      );
+
+      for (const a of snap.agents) {
+        console.log(
+          `${a.name.padEnd(16)} ${`${a.provider}:${a.model}`.padEnd(28)} ${a.state.padEnd(9)} ${progressBar(a.progress, 10, true)} ${String(a.progress ?? "").padStart(3)}% ${formatDuration(a.activeMs).padStart(6)} ${formatTokens(a.inputTokens + a.outputTokens).padStart(6)}  ${a.task ?? ""}`,
+        );
+      }
+    }
+
+    if (tasks.length) {
+      console.log(`\nTasks:\n${YAML.stringify(tasks)}`);
+    }
+
+    if (locks.length) {
+      console.log(`Locks:\n${YAML.stringify(locks)}`);
+    }
+  });
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const scopeOpt = (o: { global?: boolean }) => (o.global ? "global" : "project");
+
+// ── agent ─────────────────────────────────────────────────────────────
+const agent = program.command("agent").description("manage agent definitions");
+
+agent
+  .command("list")
+  .alias("ls")
+  .action(() => {
+    for (const a of listAgents(paths())) {
+      console.log(
+        `${a.name.padEnd(16)} ${a.scope.padEnd(8)} ${(a.provider ?? "(default)").padEnd(14)} ${a.role.padEnd(7)} ${a.description ?? ""}`,
+      );
+    }
+  });
+
+agent
+  .command("show <name>")
+  .action((name: string) => console.log(YAML.stringify(getAgent(paths(), name) ?? `No agent ${name}`)));
+
+agent
+  .command("add <name>")
+  .description("create or update an agent definition")
+  .option("--provider <p>")
+  .option("--model <m>")
+  .option("--role <r>", "solo | lead | helper", "solo")
+  .option("--icon <i>")
+  .option("--prompt <text>", "system prompt / instructions")
+  .option("--skills <list>", "comma separated")
+  .option("--mcp <list>", "comma separated")
+  .option("--deny <list>", "comma separated tool names or categories (read, edit, bash)")
+  .option("--workspace <w>", "shared | worktree | path:<dir>", "shared")
+  .option("--permissions <mode>")
+  .option("-g, --global", "save to ~/.multifox")
+  .action((name: string, o: Record<string, string | boolean | undefined>) => {
+    const split = (v: unknown) =>
+      typeof v === "string"
+        ? v
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+
+    const file = saveAgent(
+      paths(),
+      {
+        name,
+        provider:     o.provider as string | undefined,
+        model:        o.model as string | undefined,
+        role:         o.role as "solo",
+        icon:         o.icon as string | undefined,
+        systemPrompt: o.prompt as string | undefined,
+        skills:       split(o.skills),
+        mcp:          split(o.mcp),
+        tools:        o.deny ? { deny: split(o.deny) } : {},
+        workspace: (String(o.workspace).startsWith("path:")
+          ? { mode: "path", path: String(o.workspace).slice(5) }
+          : { mode: o.workspace }) as { mode: "shared" },
+        permissions: o.permissions as PermissionMode | undefined,
+      },
+      scopeOpt(o),
+    );
+
+    console.log(`Saved ${file}`);
+  });
+
+agent
+  .command("rm <name>")
+  .option("-g, --global")
+  .action((name: string, o: { global?: boolean }) =>
+    console.log(removeAgent(paths(), name, scopeOpt(o)) ? "Removed" : "Not found"),
+  );
+
+// ── skill ─────────────────────────────────────────────────────────────
+const skill = program.command("skill").description("manage skills (SKILL.md)");
+
+skill
+  .command("list")
+  .alias("ls")
+  .action(() => {
+    for (const s of listSkills(paths())) {
+      console.log(`${s.name.padEnd(20)} ${s.scope.padEnd(8)} ${s.description}`);
+    }
+  });
+
+skill
+  .command("add <name>")
+  .requiredOption("-d, --description <text>")
+  .option("-b, --body <text>", "instructions", "")
+  .option("-g, --global")
+  .action((name: string, o: { description: string; body: string; global?: boolean }) =>
+    console.log(`Saved ${saveSkill(paths(), { name, description: o.description, body: o.body }, scopeOpt(o))}`),
+  );
+
+skill
+  .command("rm <name>")
+  .option("-g, --global")
+  .action((name: string, o: { global?: boolean }) =>
+    console.log(removeSkill(paths(), name, scopeOpt(o)) ? "Removed" : "Not found"),
+  );
+
+// ── mcp ───────────────────────────────────────────────────────────────
+const mcp = program.command("mcp").description("manage MCP servers");
+
+mcp
+  .command("list")
+  .alias("ls")
+  .action(() => {
+    for (const m of listMcp(paths())) {
+      console.log(
+        `${m.name.padEnd(20)} ${m.scope.padEnd(8)} ${m.def.disabled ? "disabled " : ""}${"command" in m.def ? `${m.def.command} ${(m.def.args ?? []).join(" ")}` : `${m.def.type} ${m.def.url}`}`,
+      );
+    }
+  });
+
+mcp
+  .command("add <name> <commandOrUrl...>")
+  .description(
+    "add a stdio server (command line) or http/sse server (URL); put the server command after -- if it has its own flags",
+  )
+  .allowUnknownOption()
+  .option("--sse", "URL is an SSE endpoint")
+  .option("-e, --env <kv...>", "KEY=VALUE env vars (stdio) or headers (http)")
+  .option("-g, --global")
+  .action((name: string, parts: string[], o: { sse?: boolean; env?: string[]; global?: boolean }) => {
+    const kv    = Object.fromEntries((o.env ?? []).map((p) => [p.split("=")[0]!, p.split("=").slice(1).join("=")]));
+    const first = parts[0]!;
+
+    const def = /^https?:\/\//.test(first)
+      ? { type: (o.sse ? "sse" : "http") as "http", url: first, headers: Object.keys(kv).length ? kv : undefined }
+      : (() => {
+          const [command, ...args] = parts.length === 1 ? tokenize(first) : parts;
+
+          return { command: command!, args, env: Object.keys(kv).length ? kv : undefined };
+        })();
+
+    console.log(`Saved ${saveMcp(paths(), name, def, scopeOpt(o))}`);
+  });
+
+mcp
+  .command("rm <name>")
+  .option("-g, --global")
+  .action((name: string, o: { global?: boolean }) =>
+    console.log(removeMcp(paths(), name, scopeOpt(o)) ? "Removed" : "Not found"),
+  );
+
+// ── provider ──────────────────────────────────────────────────────────
+const provider = program.command("provider").description("manage model providers (Claude, Copilot, BYOM)");
+
+provider
+  .command("list")
+  .alias("ls")
+  .action(() => {
+    for (const pr of listProviders(paths())) {
+      console.log(
+        `${pr.name.padEnd(14)} ${pr.scope.padEnd(8)} ${pr.def.type.padEnd(14)} ${(pr.def.defaultModel ?? "").padEnd(22)} ${pr.def.baseURL ?? ""} ${pr.def.type === "openai-compat" ? mask(pr.def.apiKey) : ""}`,
+      );
+    }
+  });
+
+provider
+  .command("add <name>")
+  .description("add a provider; BYOM = --type openai-compat --base-url <url>")
+  .option("-t, --type <type>", "openai-compat | claude | copilot", "openai-compat")
+  .option("-u, --base-url <url>")
+  .option("-k, --api-key <key>", "literal key or ${env:VAR} reference")
+  .option("--model <m>", "default model")
+  .option("--project", "save to the project instead of ~/.multifox")
+  .action((name: string, o: { type: string; baseUrl?: string; apiKey?: string; model?: string; project?: boolean }) => {
+    const file = saveProvider(
+      paths(),
+      name,
+      { type: o.type as "openai-compat", baseURL: o.baseUrl, apiKey: o.apiKey, defaultModel: o.model },
+      o.project ? "project" : "global",
+    );
+
+    console.log(`Saved ${file}`);
+  });
+
+provider
+  .command("rm <name>")
+  .option("--project")
+  .action((name: string, o: { project?: boolean }) =>
+    console.log(removeProvider(paths(), name, o.project ? "project" : "global") ? "Removed" : "Not found"),
+  );
+
+provider
+  .command("test <name> [model]")
+  .description("check connectivity/auth by sending a tiny prompt")
+  .action(async (name: string, model?: string) => {
+    const ref = resolveProviderRef(paths(), name);
+
+    if (!ref) {
+      throw new Error(`Unknown provider ${name}`);
+    }
+
+    const adapter = await getAdapter(ref.def.type);
+
+    console.log(adapter.test ? await adapter.test(ref.def, model ?? ref.model) : "No test available");
+
+    const { shutdownCopilot } = await import("./providers/copilot");
+
+    await shutdownCopilot();
+
+    process.exit(0);
+  });
+
+provider.command("models <name>").action(async (name: string) => {
+  const ref = resolveProviderRef(paths(), name);
+
+  if (!ref) {
+    throw new Error(`Unknown provider ${name}`);
+  }
+
+  const adapter = await getAdapter(ref.def.type);
+
+  console.log(((await adapter.listModels?.(ref.def)) ?? []).join("\n"));
+
+  const { shutdownCopilot } = await import("./providers/copilot");
+
+  await shutdownCopilot();
+
+  process.exit(0);
+});
+
+// ── config ────────────────────────────────────────────────────────────
+const config = program.command("config").description("show or change configuration");
+
+config.command("show", { isDefault: true }).action(() => {
+  const { config: c, paths: p } = loadConfig(cwd());
+
+  console.log(YAML.stringify(c));
+  console.log(`global : ${p.global.root}\nproject: ${p.project.root}`);
+});
+
+config
+  .command("set <key> <value>")
+  .option("-g, --global")
+  .action((key: string, value: string, o: { global?: boolean }) => {
+    let v: unknown = value;
+
+    try {
+      v = YAML.parse(value);
+    } catch {
+      // keep string
+    }
+
+    setConfigValue(paths(), key, v, scopeOpt(o));
+    loadConfig(cwd()); // validate
+    console.log(`Set ${key} = ${value}`);
+  });
+
+program.parseAsync().catch((err: Error) => {
+  console.error(`✖ ${err.message}`);
+  process.exit(1);
+});

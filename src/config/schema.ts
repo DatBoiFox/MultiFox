@@ -1,0 +1,123 @@
+import { z } from "zod";
+
+export const PermissionModeSchema = z.enum(["ask", "auto-edits", "yolo"]);
+
+export const WorkspaceSchema = z
+  .union([
+    z.enum(["shared", "worktree"]),
+    z.string().regex(/^path:.+/),
+    z.object({ mode: z.enum(["shared", "worktree", "path"]), path: z.string().optional() }),
+  ])
+  .transform((w) => {
+    if (typeof w === "object") {
+      return w;
+    }
+
+    if (w.startsWith("path:")) {
+      return { mode: "path" as const, path: w.slice(5) };
+    }
+
+    return { mode: w as "shared" | "worktree" };
+  });
+
+/** Agent names end up in paths and git branch names, so keep them to a safe charset. */
+export const AGENT_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+export const AgentDefSchema = z.object({
+  name:         z.string().regex(AGENT_NAME_RE, "use 1-40 letters, digits, - and _"),
+  description:  z.string().optional(),
+  provider:     z.string().optional(),
+  model:        z.string().optional(),
+  icon:         z.string().optional(),
+  systemPrompt: z.string().optional(),
+  role:         z.enum(["lead", "helper", "solo"]).default("solo"),
+  skills:       z.array(z.string()).default([]),
+  mcp:          z.array(z.string()).default([]),
+  tools:        z.object({ allow: z.array(z.string()).optional(), deny: z.array(z.string()).optional() }).default({}),
+  workspace:    WorkspaceSchema.default({ mode: "shared" }),
+  permissions:  PermissionModeSchema.optional(),
+  maxTurns:     z.number().int().positive().optional(),
+});
+
+export type AgentDef = z.infer<typeof AgentDefSchema>;
+
+export const ProviderDefSchema = z.object({
+  /** Adapter type. "openai-compat" is the BYOM adapter. */
+  type:    z.enum(["claude", "copilot", "openai-compat", "mock"]),
+  baseURL: z.string().optional(),
+
+  /** Literal key or reference like ${env:OPENAI_API_KEY}. */
+  apiKey:       z.string().optional(),
+  defaultModel: z.string().optional(),
+  models:       z.array(z.string()).optional(),
+  headers:      z.record(z.string(), z.string()).optional(),
+
+  /** Extra adapter options (e.g. Copilot cliPath, Azure apiVersion). */
+  options: z.record(z.string(), z.unknown()).optional(),
+});
+
+export type ProviderDef = z.infer<typeof ProviderDefSchema>;
+
+export const ProvidersFileSchema = z.object({ providers: z.record(z.string(), ProviderDefSchema).default({}) });
+
+export const McpServerSchema = z.union([
+  z.object({
+    type:     z.literal("stdio").optional(),
+    command:  z.string(),
+    args:     z.array(z.string()).optional(),
+    env:      z.record(z.string(), z.string()).optional(),
+    disabled: z.boolean().optional(),
+  }),
+  z.object({
+    type:     z.enum(["http", "sse"]),
+    url:      z.string(),
+    headers:  z.record(z.string(), z.string()).optional(),
+    disabled: z.boolean().optional(),
+  }),
+]);
+
+export type McpServerDef = z.infer<typeof McpServerSchema>;
+export const McpFileSchema = z.object({ mcpServers: z.record(z.string(), McpServerSchema).default({}) });
+
+export const ConfigSchema = z.object({
+  defaultProvider: z.string().default("claude"),
+  defaultModel:    z.string().optional(),
+  defaultAgent:    z.string().optional(),
+  permissions:     PermissionModeSchema.default("ask"),
+  icons:           z.enum(["auto", "emoji", "ascii"]).default("auto"),
+  theme:           z.string().default("fox"),
+  limits: z
+    .object({
+      maxConcurrentAgents: z.number().int().positive().default(8),
+      maxDelegationDepth:  z.number().int().min(0).default(2),
+      lockTtlSeconds:      z.number().int().positive().default(600),
+      maxTurns:            z.number().int().positive().default(50),
+    })
+    .default({ maxConcurrentAgents: 8, maxDelegationDepth: 2, lockTtlSeconds: 600, maxTurns: 50 }),
+  keybinds: z.record(z.string(), z.string()).default({}),
+  bash: z
+    .object({
+      shell:     z.string().optional(),
+      timeoutMs: z.number().default(120000),
+
+      /** Pass API keys/tokens from the environment to agent shell commands (off by default). */
+      passSecrets: z.boolean().default(false),
+    })
+    .default({ timeoutMs: 120000, passSecrets: false }),
+});
+
+export type Config = z.infer<typeof ConfigSchema>;
+
+export const SkillFrontmatterSchema = z.object({
+  name:        z.string(),
+  description: z.string().default(""),
+  tools:       z.array(z.string()).optional(),
+});
+
+export interface SkillDef {
+  name: string;
+  description: string;
+  body: string;
+  dir: string;
+  scope: "global" | "project";
+}

@@ -1,0 +1,325 @@
+import { z } from "zod";
+import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provider";
+import type { McpServerDef, ProviderDef } from "../config/schema";
+import { expandSecret } from "../config/secrets";
+import { runPortable } from "./portable";
+import { decide, pathFromInput } from "./policy";
+
+type SDK = typeof import("@github/copilot-sdk");
+type CopilotClient = import("@github/copilot-sdk").CopilotClient;
+type CopilotSession = import("@github/copilot-sdk").CopilotSession;
+
+/** One shared Copilot runtime per MultiFox process; each agent gets its own session. */
+let shared: Promise<{ sdk: SDK; client: CopilotClient }> | undefined;
+
+function getClient(def: ProviderDef): Promise<{ sdk: SDK; client: CopilotClient }> {
+  shared ??= (async () => {
+    const sdk = await import("@github/copilot-sdk");
+
+    // Explicit key > env tokens > the Copilot CLI's logged-in user.
+    const token =
+      expandSecret(def.apiKey) || process.env.COPILOT_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+
+    const client = new sdk.CopilotClient({
+      ...(token ? { gitHubToken: token } : {}),
+      ...(def.options?.cliPath ? { cliPath: String(def.options.cliPath) } : {}),
+    } as ConstructorParameters<SDK["CopilotClient"]>[0]);
+
+    await client.start().catch((e) => {
+      throw withHint(e);
+    });
+
+    return { sdk, client };
+  })();
+
+  shared.catch(() => (shared = undefined));
+
+  return shared;
+}
+
+/** Add a next step to the SDK's terse auth errors. */
+function withHint(err: unknown): Error {
+  const msg = (err as Error)?.message ?? String(err);
+
+  if (/OAuth token|HMAC|auth|401|403/i.test(msg)) {
+    return new Error(
+      `${msg}
+Copilot needs GitHub auth: run \`npx @github/copilot\` and /login once, or set COPILOT_GITHUB_TOKEN / GH_TOKEN, or set apiKey: \${env:MY_TOKEN} on the copilot provider.`,
+    );
+  }
+
+  return err instanceof Error ? err : new Error(msg);
+}
+
+function toCopilotMcp(servers: Record<string, McpServerDef>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, def]) => [
+      name,
+      "command" in def
+        ? { type: "local", command: def.command, args: def.args ?? [], env: def.env, tools: ["*"] }
+        : { type: def.type, url: def.url, headers: def.headers, tools: ["*"] },
+    ]),
+  );
+}
+
+/** Map a Copilot permission request onto a tool name our policy understands. */
+function permissionToolName(req: Record<string, unknown>): string {
+  const kind = String(req.kind ?? "");
+
+  if (kind === "shell") {
+    return "bash";
+  }
+
+  if (kind === "write") {
+    return "write";
+  }
+
+  if (kind === "read") {
+    return "read";
+  }
+
+  if (kind === "mcp") {
+    return `mcp__${String(req.serverName ?? "mcp")}__${String(req.toolName ?? "tool")}`;
+  }
+
+  if (kind === "url") {
+    return "webfetch";
+  }
+
+  return String(req.toolName ?? kind ?? "tool");
+}
+
+/**
+ * GitHub Copilot adapter on top of @github/copilot-sdk. Copilot brings its own tools
+ * (shell, file edits, MCP); harness tools are added as custom tools.
+ */
+class CopilotAgentSession implements ProviderSession {
+  private session?: CopilotSession;
+  private unsubscribe?: () => void;
+  private turnDone?: { resolve: () => void; reject: (e: Error) => void };
+  private lastText = "";
+  private toolNames = new Map<string, string>();
+
+  constructor(
+    private ctx: ProviderContext,
+    private def: ProviderDef,
+  ) {}
+
+  private async ensure(): Promise<CopilotSession> {
+    if (this.session) {
+      return this.session;
+    }
+
+    const { ctx }         = this;
+    const { sdk, client } = await getClient(this.def);
+
+    const session = await client.createSession({
+      model:            ctx.model ?? this.def.defaultModel,
+      workingDirectory: ctx.cwd,
+      systemMessage:    { mode: "append", content: ctx.systemPrompt },
+      mcpServers:       toCopilotMcp(ctx.mcpServers) as never,
+      tools: ctx.tools.map((t) =>
+        sdk.defineTool(t.name, {
+          description:    t.description,
+          parameters:     z.object(t.shape),
+          skipPermission: true,
+          handler:        async (args: unknown) => (await runPortable(t, args)).output,
+        }),
+      ),
+      onPermissionRequest: async (request) => {
+        const req     = request as unknown as Record<string, unknown>;
+        const name    = permissionToolName(req);
+        const verdict = decide(name, ctx.permissions, ctx.toolPolicy);
+
+        if (verdict === "deny") {
+          return { kind: "reject", feedback: "Denied by MultiFox tool policy" } as never;
+        }
+
+        if (name === "write") {
+          const p    = pathFromInput(req) ?? (typeof req.fileName === "string" ? req.fileName : undefined);
+          const lock = p ? ctx.checkWrite(p) : { ok: true };
+
+          if (!lock.ok) {
+            return { kind: "reject", feedback: `File is locked by agent '${lock.holder}'` } as never;
+          }
+        }
+
+        if (verdict === "ask" && !(await ctx.requestPermission(name, req))) {
+          return { kind: "reject", feedback: "The user denied this tool call." } as never;
+        }
+
+        return { kind: "approve-once" } as never;
+      },
+    });
+
+    this.unsubscribe = session.on((event) => this.handle(event as { type: string; data: Record<string, any> }));
+    this.session     = session;
+
+    return session;
+  }
+
+  private handle(event: { type: string; data: Record<string, any> }): void {
+    const { ctx } = this;
+    const d       = event.data ?? {};
+
+    switch (event.type) {
+      case "assistant.turn_start":
+        ctx.emit({ type: "status", state: "thinking" });
+        break;
+      case "assistant.message_delta":
+        if (!d.parentToolCallId && d.deltaContent) {
+          ctx.emit({ type: "text", text: d.deltaContent, delta: true });
+        }
+
+        break;
+      case "assistant.reasoning_delta":
+        if (d.deltaContent) {
+          ctx.emit({ type: "thinking", text: d.deltaContent });
+        }
+
+        break;
+      case "assistant.message":
+        if (!d.parentToolCallId && d.content) {
+          this.lastText = d.content;
+        }
+
+        break;
+      case "tool.execution_start":
+        this.toolNames.set(d.toolCallId, d.toolName);
+        ctx.emit({ type: "tool_call", id: d.toolCallId, name: d.toolName, input: d.arguments });
+        ctx.emit({ type: "status", state: "tool", detail: d.toolTitle ?? d.toolName });
+        break;
+      case "tool.execution_complete": {
+        const r   = d.result as { content?: string; detailedContent?: string } | undefined;
+        const out = d.error ? String(d.error.message ?? d.error) : (r?.content ?? r?.detailedContent ?? "");
+
+        ctx.emit({
+          type:    "tool_result",
+          id:      d.toolCallId,
+          name:    this.toolNames.get(d.toolCallId),
+          output:  String(out),
+          isError: Boolean(d.error),
+        });
+
+        break;
+      }
+      case "assistant.usage":
+        ctx.emit({
+          type:         "usage",
+          inputTokens:  d.inputTokens ?? 0,
+          outputTokens: d.outputTokens ?? 0,
+          costUsd:      undefined,
+        });
+
+        break;
+      case "session.error": {
+        const err = withHint(new Error(d.message ?? "Copilot session error"));
+
+        ctx.emit({ type: "error", message: err.message });
+        this.finish(err);
+        break;
+      }
+      case "session.idle":
+        ctx.emit({ type: "turn_done", result: this.lastText });
+        this.finish();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private finish(err?: Error): void {
+    const t = this.turnDone;
+
+    this.turnDone = undefined;
+
+    if (!t) {
+      return;
+    }
+
+    if (err) {
+      t.reject(err);
+    } else {
+      t.resolve();
+    }
+  }
+
+  async send(prompt: string): Promise<void> {
+    const session = await this.ensure().catch((e) => {
+      throw withHint(e);
+    });
+
+    this.lastText = "";
+
+    const done = new Promise<void>((resolve, reject) => (this.turnDone = { resolve, reject }));
+
+    await session.send({ prompt });
+    await done;
+  }
+
+  async setModel(model: string): Promise<void> {
+    this.ctx.model = model;
+
+    await this.session?.setModel(model);
+  }
+
+  async interrupt(): Promise<void> {
+    await this.session?.abort().catch(() => undefined);
+  }
+
+  async close(): Promise<void> {
+    this.unsubscribe?.();
+
+    await this.session?.disconnect().catch(() => undefined);
+
+    this.finish();
+  }
+}
+
+export const copilotAdapter: ProviderAdapter = {
+  type: "copilot",
+  async createSession(ctx) {
+    return new CopilotAgentSession(ctx, ctx.def);
+  },
+  async listModels(def) {
+    const { client } = await getClient(def);
+    const models     = await client.listModels();
+
+    return (models as Array<{ id: string }>).map((m) => m.id);
+  },
+  async test(def, model) {
+    const { sdk, client } = await getClient(def);
+
+    const session = await client
+      .createSession({ model: model ?? def.defaultModel, onPermissionRequest: sdk.approveAll })
+      .catch((e) => {
+        throw withHint(e);
+      });
+
+    try {
+      const reply = await session.sendAndWait({ prompt: "Reply with exactly: fox ok" }, 60_000);
+
+      return `GitHub Copilot SDK OK: ${(reply?.data as { content?: string } | undefined)?.content?.trim() ?? "(no reply)"}`;
+    } catch (e) {
+      throw withHint(e);
+    } finally {
+      await session.disconnect().catch(() => undefined);
+    }
+  },
+};
+
+export async function shutdownCopilot(): Promise<void> {
+  if (!shared) {
+    return;
+  }
+
+  const s = shared;
+
+  shared = undefined;
+
+  try {
+    await (await s).client.stop();
+  } catch {
+    // runtime already gone
+  }
+}

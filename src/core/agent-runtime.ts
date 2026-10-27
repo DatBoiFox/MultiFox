@@ -1,0 +1,350 @@
+import { EventEmitter } from "node:events";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AgentEvent, AgentSnapshot, AgentSpec, AgentState, TranscriptEntry } from "./types";
+import type { ProviderSession } from "../providers/provider";
+import type { Worktree } from "./worktree";
+import { ensureDir, writeJson } from "../registry/fs-utils";
+
+const MAX_TRANSCRIPT = 2000;
+
+export interface RuntimeInit {
+  id: string;
+  spec: AgentSpec;
+  providerName: string;
+  model: string;
+  cwd: string;
+  sessionDir?: string;
+  parentId?: string;
+  depth: number;
+  worktree?: Worktree;
+}
+
+/**
+ * Wraps a provider session: queues prompts, tracks state/timing/progress/usage,
+ * and keeps a transcript (in memory + JSONL on disk) for the session window.
+ */
+export class AgentRuntime extends EventEmitter {
+  readonly id: string;
+  readonly spec: AgentSpec;
+  readonly providerName: string;
+  model: string;
+  readonly cwd: string;
+  readonly parentId?: string;
+  readonly depth: number;
+  readonly worktree?: Worktree;
+  readonly transcript: TranscriptEntry[] = [];
+  name: string;
+
+  state: AgentState = "starting";
+  detail?: string;
+  task?: string;
+  taskId?: string;
+  progress?: number;
+  readonly startedAt = Date.now();
+  activeMs = 0;
+  turnStartedAt?: number;
+  inputTokens = 0;
+  outputTokens = 0;
+  costUsd = 0;
+  unread = 0;
+  lastResult?: string;
+  autoWakes = 0;
+  pendingPermission?: { id: string; toolName: string; input: unknown };
+
+  session?: ProviderSession;
+  private queue: string[] = [];
+  private running = false;
+  private streaming?: TranscriptEntry;
+  private idleWaiters: Array<(result: string | undefined) => void> = [];
+  private sessionDir?: string;
+
+  constructor(init: RuntimeInit) {
+    super();
+    this.id           = init.id;
+    this.spec         = init.spec;
+    this.name         = init.spec.name;
+    this.providerName = init.providerName;
+    this.model        = init.model;
+    this.cwd          = init.cwd;
+    this.parentId     = init.parentId;
+    this.depth        = init.depth;
+    this.worktree     = init.worktree;
+    this.sessionDir   = init.sessionDir;
+
+    if (this.sessionDir) {
+      ensureDir(this.sessionDir);
+      this.saveMeta();
+    }
+  }
+
+  get busy(): boolean {
+    return this.running || this.queue.length > 0;
+  }
+
+  attach(session: ProviderSession): void {
+    this.session = session;
+    this.setState("idle");
+  }
+
+  /** Queue a prompt and return; waitForIdle() resolves with the result. */
+  send(prompt: string, from: "user" | "system" | string = "user"): void {
+    if (from === "user") {
+      this.autoWakes = 0;
+    }
+
+    this.record({
+      ts:   Date.now(),
+      kind: from === "user" ? "user" : "message",
+      text: prompt,
+      meta: from !== "user" ? { from } : undefined,
+    });
+
+    this.queue.push(prompt);
+    void this.pump();
+  }
+
+  /** Resolves with the last assistant result when the agent next becomes idle. */
+  waitForIdle(): Promise<string | undefined> {
+    if (!this.busy && this.state !== "starting") {
+      return Promise.resolve(this.lastResult);
+    }
+
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  /** Hook for the manager: prepend bus messages to the next turn. */
+  beforeTurn?: () => string;
+
+  private async pump(): Promise<void> {
+    if (this.running || !this.session) {
+      return;
+    }
+
+    this.running = true;
+
+    try {
+      while (this.queue.length) {
+        let prompt  = this.queue.shift()!;
+        const inbox = this.beforeTurn?.();
+
+        if (inbox) {
+          prompt = `${inbox}\n\n${prompt}`;
+        }
+
+        this.turnStartedAt = Date.now();
+        this.setState("thinking");
+
+        try {
+          await this.session.send(prompt);
+        } catch (err) {
+          this.handleEvent({ type: "error", message: (err as Error).message });
+        } finally {
+          this.activeMs += Date.now() - (this.turnStartedAt ?? Date.now());
+          this.turnStartedAt = undefined;
+          this.endStream();
+        }
+      }
+    } finally {
+      this.running = false;
+
+      if (this.state !== "error" && this.state !== "stopped") {
+        this.setState("idle");
+      }
+
+      const waiters = this.idleWaiters.splice(0);
+
+      for (const w of waiters) {
+        w(this.lastResult);
+      }
+
+      this.emit("idle", this);
+    }
+  }
+
+  /** Apply a normalized provider event. */
+  handleEvent(ev: AgentEvent): void {
+    switch (ev.type) {
+      case "text":
+        if (ev.delta && this.streaming) {
+          this.streaming.text += ev.text;
+          this.emit("update");
+        } else {
+          this.endStream();
+          this.streaming = this.record({ ts: Date.now(), kind: "assistant", text: ev.text });
+        }
+
+        if (this.state !== "thinking") {
+          this.setState("thinking");
+        }
+
+        break;
+      case "thinking": {
+        const last = this.transcript.at(-1);
+
+        if (last?.kind === "thinking") {
+          last.text += ev.text;
+          this.emit("update");
+        } else {
+          this.record({ ts: Date.now(), kind: "thinking", text: ev.text });
+        }
+
+        this.endStream();
+        break;
+      }
+      case "tool_call":
+        this.endStream();
+        this.record({ ts: Date.now(), kind: "tool_call", text: ev.name, meta: { id: ev.id, input: ev.input } });
+        break;
+      case "tool_result":
+        this.record({
+          ts:   Date.now(),
+          kind: "tool_result",
+          text: ev.output,
+          meta: { id: ev.id, name: ev.name, isError: ev.isError },
+        });
+
+        break;
+      case "status":
+        this.setState(ev.state, ev.detail);
+        break;
+      case "usage":
+        this.inputTokens += ev.inputTokens;
+        this.outputTokens += ev.outputTokens;
+        this.costUsd += ev.costUsd ?? 0;
+        this.emit("update");
+        break;
+      case "error":
+        this.record({ ts: Date.now(), kind: "error", text: ev.message });
+        this.setState("error", ev.message);
+        break;
+      case "turn_done":
+        this.lastResult = ev.result ?? this.lastResult;
+        this.endStream();
+        this.emit("turn_done", ev.result);
+        break;
+    }
+  }
+
+  setState(state: AgentState, detail?: string): void {
+    this.state  = state;
+    this.detail = detail;
+    this.emit("update");
+  }
+
+  setProgress(percent: number, note?: string): void {
+    this.progress = Math.max(0, Math.min(100, Math.round(percent)));
+
+    if (note) {
+      this.task = note;
+    }
+
+    this.emit("update");
+  }
+
+  system(text: string): void {
+    this.record({ ts: Date.now(), kind: "system", text });
+  }
+
+  async interrupt(): Promise<void> {
+    this.queue.length = 0;
+
+    await this.session?.interrupt();
+
+    this.setState("idle", "interrupted");
+  }
+
+  async close(): Promise<void> {
+    this.queue.length = 0;
+
+    await this.session?.close().catch(() => undefined);
+
+    this.setState("stopped");
+
+    for (const w of this.idleWaiters.splice(0)) {
+      w(this.lastResult);
+    }
+  }
+
+  snapshot(): AgentSnapshot {
+    return {
+      id:                this.id,
+      name:              this.name,
+      icon:              this.spec.icon,
+      role:              this.spec.role,
+      provider:          this.providerName,
+      model:             this.model,
+      state:             this.state,
+      detail:            this.detail,
+      cwd:               this.cwd,
+      task:              this.task,
+      progress:          this.progress,
+      startedAt:         this.startedAt,
+      activeMs:          this.activeMs + (this.turnStartedAt ? Date.now() - this.turnStartedAt : 0),
+      turnStartedAt:     this.turnStartedAt,
+      inputTokens:       this.inputTokens,
+      outputTokens:      this.outputTokens,
+      costUsd:           this.costUsd,
+      parentId:          this.parentId,
+      pendingPermission: this.pendingPermission,
+      unread:            this.unread,
+    };
+  }
+
+  private record(entry: TranscriptEntry): TranscriptEntry {
+    this.transcript.push(entry);
+
+    if (this.transcript.length > MAX_TRANSCRIPT) {
+      this.transcript.splice(0, this.transcript.length - MAX_TRANSCRIPT);
+    }
+
+    this.unread++;
+
+    // Streamed assistant text is persisted once complete (see endStream).
+    if (entry.kind !== "thinking" && entry.kind !== "assistant") {
+      this.persist(entry);
+    }
+
+    this.emit("update");
+
+    return entry;
+  }
+
+  private endStream(): void {
+    if (this.streaming) {
+      this.persist(this.streaming);
+    }
+
+    this.streaming = undefined;
+  }
+
+  private persist(entry: TranscriptEntry): void {
+    if (!this.sessionDir) {
+      return;
+    }
+
+    try {
+      appendFileSync(join(this.sessionDir, "transcript.jsonl"), JSON.stringify(entry) + "\n");
+    } catch {
+      // best effort
+    }
+  }
+
+  private saveMeta(): void {
+    if (!this.sessionDir) {
+      return;
+    }
+
+    writeJson(join(this.sessionDir, "meta.json"), {
+      id:        this.id,
+      name:      this.name,
+      provider:  this.providerName,
+      model:     this.model,
+      cwd:       this.cwd,
+      parentId:  this.parentId,
+      worktree:  this.worktree,
+      spec:      this.spec,
+      startedAt: this.startedAt,
+    });
+  }
+}

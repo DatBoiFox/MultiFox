@@ -1,0 +1,221 @@
+# 🦊 MultiFox
+
+```
+ /\     /\    MultiFox — a multi-agent, multi-provider CLI harness
+/  \___/  \
+\  o   o  /   Run a whole pack of agents at once (Claude, GitHub Copilot,
+ \   v   /    any OpenAI-compatible model), watch what each one is doing,
+  \_____/     and let them collaborate on the same or different projects.
+```
+
+## Quick start
+
+```bash
+npm install
+npm run build
+npm link              # puts `multifox` (and `mfox`) on your PATH
+
+cd your-project
+multifox init         # creates .multifox/ here and ~/.multifox/
+multifox trust        # only for repos that already ship a .multifox/ (review it first)
+multifox              # opens the interactive TUI
+```
+
+Inside the TUI:
+
+```
+/new lead                      a lead agent that delegates to helpers
+/new copilot                   one agent per provider
+/new ollama:qwen3-coder        any BYOM provider:model
+/new coder --worktree          a helper in its own git worktree
+/new mock                      offline demo agent (no API key)
+```
+
+Anything you type without a leading `/` goes to the agent in the current window.
+
+## Providers
+
+| Provider | Adapter | Auth |
+|---|---|---|
+| `claude` | Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`) | Claude Code login or `ANTHROPIC_API_KEY` |
+| `copilot` | GitHub Copilot SDK (`@github/copilot-sdk`) | Copilot CLI login, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN`, or `apiKey` |
+| `openai`, `ollama`, … | BYOM: any OpenAI-compatible Chat Completions API | `apiKey: ${env:VAR}` |
+| `mock` | Offline demo provider | none |
+
+Add your own model (BYOM). This works for LM Studio, vLLM, OpenRouter, Azure OpenAI, Groq and others:
+
+```bash
+multifox provider add lmstudio --base-url http://localhost:1234/v1 --model qwen3-coder
+multifox provider add openrouter --base-url https://openrouter.ai/api/v1 --api-key '${env:OPENROUTER_API_KEY}' --model anthropic/claude-sonnet-5-5
+multifox provider test lmstudio
+```
+
+In the TUI, `/providers` then `n` opens the same wizard.
+
+For BYOM agents, MultiFox runs the agent loop itself. It provides built-in tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `bash`), the collaboration tools and any MCP servers you attach. Claude and Copilot bring their own tools; MultiFox adds the collaboration tools to them.
+
+New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `ProviderAdapter` in `src/providers/` and register with `registerAdapter()` in `src/providers/provider.ts`.
+
+## Windows, status and approvals
+
+| Key | Action |
+|---|---|
+| `Tab` / `Shift+Tab` | cycle home → agent windows → status |
+| `Alt+1..9`, `Alt+0` | jump to window *n* / home |
+| `Ctrl+N` / `Ctrl+W` | new agent window / close window (the agent keeps running) |
+| `Ctrl+S` / `Ctrl+T` | status board / task board + locks + message bus |
+| `Esc` | interrupt the agent in the window, or go back |
+| `PgUp` / `PgDn` | scroll the transcript |
+| `Ctrl+O` | show or hide thinking |
+| `y` / `n` / `a` | approve / deny / always-allow a pending tool call |
+| `Ctrl+C` ×2 | quit and stop all agents |
+
+The **status board** shows one row per agent:
+- fox icon
+- name
+- provider:model
+- live state
+- current task
+- progress bar
+- active time
+- tokens
+
+Helpers are nested under the lead that spawned them. To see the same information from another terminal, run `multifox status` (or `--json`).
+
+The fox icons are `lead (^.^)>`, `helper (o.o)`, `coder (=^.^=)`, `reviewer (-.-)o`, `scout (•.•)?`, `tester (o.O)!` and more. Emoji versions are used in terminals that support them. You can override icons in `.multifox/icons/icons.json`:
+
+```json
+{ "lead": { "emoji": "🦊👑", "ascii": "(^o^)>" }, "myrole": { "ascii": "(9.9)" } }
+```
+
+## Collaboration
+
+Every agent gets these tools, whatever its provider:
+
+| Tool | Purpose |
+|---|---|
+| `list_agents`, `send_message`, `read_inbox` | Message bus. Messages wake idle agents (with a limit) and are added to the start of the agent's next turn. |
+| `list_tasks`, `create_task`, `claim_task`, `complete_task`, `report_progress` | Shared task board. Progress feeds the status board. |
+| `lock_file`, `unlock_file` | Advisory file locks. Write and edit tools refuse to change files another agent has locked. |
+| `delegate_task`, `wait_for_agent` | Leads only. Start a helper on any provider, optionally in its own git worktree, and collect its result. |
+
+To use worktrees, set `workspace: worktree` on an agent (or pass `--worktree`). The agent then works on branch `mfox/<agent>-<id>` under `.multifox/worktrees/`. Use `/diff <agent>` to review its changes and `/merge <agent> [--cleanup]` to merge them back.
+
+From the TUI you can also run `/send <agent> <msg>`, `/broadcast <msg>`, `/delegate <agent|provider> <task>`, `/tasks` and `/locks`.
+
+## Where everything lives
+
+```
+~/.multifox/                    global (override location with MULTIFOX_HOME)
+  config.yaml                   defaults: provider, model, permissions, icons, limits
+  providers.yaml                providers, including BYOM endpoints (keys as ${env:VAR})
+  agents/<name>.yaml            agent definitions
+  skills/<name>/SKILL.md        skills: frontmatter + instructions (+ any files)
+  mcp.json                      MCP servers ({ "mcpServers": … }, same shape as Claude Code / VS Code)
+  icons/icons.json              icon overrides
+<project>/.multifox/            project scope: overrides global, safe to commit
+  config.yaml  agents/  skills/  mcp.json  icons/
+  state/                        runtime state (gitignored)
+    sessions/<date>-<agent>-<id>/transcript.jsonl, meta.json
+    tasks.json  locks.json  bus.jsonl  agents.json
+  worktrees/                    agent worktrees (gitignored)
+```
+
+Settings merge in this order, with later ones winning: built-in defaults ← global ← project ← CLI flags. Config files are watched, so edits take effect without a restart.
+
+### Agent definition
+
+```yaml
+# .multifox/agents/reviewer.yaml
+name: reviewer
+description: Reviews diffs for bugs
+provider: copilot              # claude | copilot | openai | ollama | <your BYOM provider>
+model: gpt-5                   # optional; defaults to the provider's default
+role: helper                   # lead | helper | solo
+icon: reviewer
+systemPrompt: |
+  Review the changes for correctness bugs. Report file:line findings.
+skills: [code-review]          # names from skills/, or "*"
+mcp: [github]                  # names from mcp.json, or "*"
+tools:
+  deny: [edit, bash]           # tool names or categories: read | edit | bash
+workspace: worktree            # shared | worktree | path:<dir>
+permissions: ask               # ask | auto-edits | yolo
+```
+
+You can also create agents with `/agents` then `n` (a wizard), or with `multifox agent add reviewer --provider copilot --role helper --deny edit,bash`.
+
+### Skills and MCP
+
+```bash
+multifox skill add tdd -d "Use when writing new features" -b "Write a failing test first, then make it pass."
+multifox mcp add github -e 'GITHUB_TOKEN=${env:GITHUB_TOKEN}' -- npx -y @modelcontextprotocol/server-github
+multifox mcp add docs https://example.com/mcp
+```
+
+Skills are added to the agent's system prompt. MCP servers are passed straight to Claude and Copilot; MultiFox connects to them itself for BYOM agents.
+
+### Permissions
+
+The permission mode decides which tool calls run without asking:
+- `ask`: reads run automatically; edits and shell commands ask first.
+- `auto-edits`: edits also run automatically.
+- `yolo`: everything runs.
+
+`tools.allow` and `tools.deny` on an agent take precedence over the mode. In headless `multifox run`, anything that would ask is denied unless you pass `--auto-edits` or `--yolo`.
+
+## Security model
+
+- **Project trust.** A repository's `.multifox/` can declare MCP server commands, provider endpoints, permission modes and a custom shell. Until you trust the project, MultiFox ignores all of these:
+  - project `mcp.json` and `providers.yaml`
+  - `permissions` and `bash` in the project `config.yaml`
+  - `permissions` and `tools.allow` on project agents
+
+  Claude agents also do not load the project's `.claude/` settings. Review the files, then run `multifox trust` (or `/trust` in the TUI). Trust is pinned to a hash of those files, so an edit made outside MultiFox requires trusting again. `multifox init` trusts the config it creates.
+- **Workspace scope.** Built-in tools (used by BYOM agents) only write inside the agent's working directory; symlinks are resolved first. Reads outside it need approval unless the agent runs with `yolo`.
+- **Secrets.**
+  - Keep keys in environment variables and reference them as `${env:NAME}`.
+  - Agent shell commands get an environment without API keys or tokens. Set `bash.passSecrets: true` to opt out.
+  - Transcripts, the message bus and task state stay in `.multifox/state/`, which is gitignored.
+- **Approvals.** See [Permissions](#permissions). Headless runs deny anything that would ask.
+
+## Headless / scripting
+
+```bash
+multifox run lead "add input validation to the signup form and get it reviewed" --auto-edits
+multifox run ollama:qwen3-coder "explain src/core" --json     # JSON lines
+multifox status --json
+multifox config set defaultProvider copilot
+```
+
+## Third-party SDKs
+
+MultiFox is MIT licensed. It depends on these SDKs through npm and does not redistribute them:
+
+| SDK | License |
+|---|---|
+| `@anthropic-ai/claude-agent-sdk` | Anthropic's [legal terms](https://code.claude.com/docs/en/legal-and-compliance) |
+| `@github/copilot-sdk` | MIT, plus GitHub Copilot's terms of service |
+| `openai` | Apache-2.0 |
+| `@modelcontextprotocol/sdk` | MIT |
+
+Using a provider requires your own account and acceptance of that provider's terms.
+
+## Development
+
+```bash
+npm run dev          # run from source (tsx)
+npm test             # vitest: config, registries, bus, tasks, locks, worktrees, BYOM loop, delegation, TUI
+npm run typecheck
+```
+
+Source layout:
+
+| Path | Contents |
+|---|---|
+| `src/core` | runtime, manager, bus, tasks, locks, worktrees, orchestrator, collaboration tools |
+| `src/providers` | adapters + tool policy |
+| `src/registry` | agents/skills/mcp/providers files |
+| `src/config` | paths, schema, loader |
+| `src/tui` | Ink UI |
+| `src/commands` | slash commands + wizards |

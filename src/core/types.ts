@@ -1,0 +1,127 @@
+import type { ZodRawShape } from "zod";
+
+/** Lifecycle state of a running agent. */
+export type AgentState =
+  | "starting"
+  | "idle"
+  | "thinking"
+  | "tool"
+  | "waiting" // waiting on a permission prompt or a helper agent
+  | "blocked" // blocked by a file lock
+  | "done"
+  | "error"
+  | "stopped";
+
+export type AgentRole = "lead" | "helper" | "solo";
+export type PermissionMode = "ask" | "auto-edits" | "yolo";
+export type WorkspaceMode = "shared" | "worktree" | "path";
+
+export interface WorkspaceSpec {
+  mode: WorkspaceMode;
+  path?: string;
+}
+
+/** A resolved, ready-to-run agent definition. */
+export interface AgentSpec {
+  name: string;
+
+  /** Provider reference: "claude" | "copilot" | "openai-compat:<name>" | "mock" */
+  provider: string;
+  model?: string;
+  icon?: string;
+  systemPrompt?: string;
+  role: AgentRole;
+  skills: string[];
+  mcp: string[];
+  tools: { allow?: string[]; deny?: string[] };
+  workspace: WorkspaceSpec;
+  permissions: PermissionMode;
+  maxTurns?: number;
+}
+
+/** Normalized event stream emitted by every provider adapter. */
+export type AgentEvent =
+  | { type: "text"; text: string; delta?: boolean }
+  | { type: "thinking"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; id: string; name?: string; output: string; isError?: boolean }
+  | { type: "status"; state: AgentState; detail?: string }
+  | { type: "usage"; inputTokens: number; outputTokens: number; costUsd?: number }
+  | { type: "error"; message: string }
+  | { type: "turn_done"; result?: string };
+
+/** A line in the agent's transcript (what the session window renders). */
+export interface TranscriptEntry {
+  ts: number;
+  kind: "user" | "assistant" | "thinking" | "tool_call" | "tool_result" | "system" | "error" | "message";
+  text: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface PermissionRequest {
+  id: string;
+  agentId: string;
+  toolName: string;
+  input: unknown;
+  resolve: (allow: boolean) => void;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  description?: string;
+  owner?: string; // agent id
+  createdBy?: string;
+  status: "open" | "claimed" | "in_progress" | "done" | "failed";
+  progress: number; // 0..100
+  result?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BusMessage {
+  id: string;
+  ts: number;
+  from: string; // agent id or "user"
+  to: string; // agent id or "*"
+  text: string;
+}
+
+export interface FileLock {
+  path: string; // normalized absolute path
+  owner: string; // agent id
+  acquiredAt: number;
+  expiresAt: number;
+}
+
+/** A tool definition that is portable across all providers. */
+export interface PortableTool {
+  name: string;
+  description: string;
+  shape: ZodRawShape;
+  handler: (args: any) => Promise<string>;
+}
+
+/** Snapshot the UI renders for each agent. */
+export interface AgentSnapshot {
+  id: string;
+  name: string;
+  icon?: string;
+  role: AgentRole;
+  provider: string;
+  model: string;
+  state: AgentState;
+  detail?: string;
+  cwd: string;
+  task?: string;
+  progress?: number;
+  startedAt: number;
+  activeMs: number;
+  turnStartedAt?: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  parentId?: string;
+  pendingPermission?: { id: string; toolName: string; input: unknown };
+  unread: number;
+}

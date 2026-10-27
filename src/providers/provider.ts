@@ -1,0 +1,73 @@
+import type { AgentEvent, PermissionMode, PortableTool } from "../core/types";
+import type { McpServerDef, ProviderDef } from "../config/schema";
+
+export interface ProviderContext {
+  agentId: string;
+  agentName: string;
+  providerName: string;
+  def: ProviderDef;
+  model?: string;
+  cwd: string;
+
+  /** Whether the project's own config is trusted (gates loading project-level provider settings/hooks). */
+  projectTrusted: boolean;
+  systemPrompt: string;
+
+  /** MCP servers attached to this agent, secrets already expanded. */
+  mcpServers: Record<string, McpServerDef>;
+
+  /** Harness tools (collaboration) injected into every agent. */
+  tools: PortableTool[];
+  permissions: PermissionMode;
+  toolPolicy: { allow?: string[]; deny?: string[] };
+  maxTurns: number;
+  bash: { shell?: string; timeoutMs: number; passSecrets?: boolean };
+
+  /** Ask the user (via the TUI) to approve a tool call. */
+  requestPermission(toolName: string, input: unknown): Promise<boolean>;
+
+  /** Advisory file-lock check before a write. */
+  checkWrite(path: string): { ok: boolean; holder?: string };
+  emit(event: AgentEvent): void;
+}
+
+export interface ProviderSession {
+  /** Run one user turn to completion (resolves when the agent is idle again). */
+  send(prompt: string): Promise<void>;
+  interrupt(): Promise<void>;
+  close(): Promise<void>;
+
+  /** Switch model for subsequent turns, keeping history. */
+  setModel?(model: string): Promise<void>;
+}
+
+export interface ProviderAdapter {
+  type: ProviderDef["type"];
+  createSession(ctx: ProviderContext): Promise<ProviderSession>;
+  listModels?(def: ProviderDef): Promise<string[]>;
+
+  /** Cheap connectivity/auth check used by `multifox provider test`. */
+  test?(def: ProviderDef, model?: string): Promise<string>;
+}
+
+const adapters = new Map<string, () => Promise<ProviderAdapter>>();
+
+/** Adapters are registered lazily so unused SDKs are never loaded. */
+export function registerAdapter(type: string, load: () => Promise<ProviderAdapter>): void {
+  adapters.set(type, load);
+}
+
+export async function getAdapter(type: string): Promise<ProviderAdapter> {
+  const load = adapters.get(type);
+
+  if (!load) {
+    throw new Error(`No adapter for provider type '${type}'. Known: ${[...adapters.keys()].join(", ")}`);
+  }
+
+  return load();
+}
+
+registerAdapter("mock", async () => (await import("./mock")).mockAdapter);
+registerAdapter("openai-compat", async () => (await import("./openai-compat")).openAICompatAdapter);
+registerAdapter("claude", async () => (await import("./claude")).claudeAdapter);
+registerAdapter("copilot", async () => (await import("./copilot")).copilotAdapter);

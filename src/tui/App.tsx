@@ -1,0 +1,648 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Box, Text, useApp, useInput, useWindowSize } from "ink";
+import type { AgentManager } from "../core/agent-manager";
+import type { CommandContext, UiController, View, WizardSpec } from "../commands/types";
+import { runCommand, completeCommand } from "../commands";
+import { Banner } from "./Banner";
+import { TabBar } from "./TabBar";
+import { SessionView } from "./SessionView";
+import { StatusBoard, orderAgents } from "./StatusBoard";
+import { HomeView, TasksView, HelpView, TextView } from "./Panels";
+import { ManagerView, managerRows } from "./Manager";
+import { PromptLine, editLine, emptyLine, type LineState } from "./PromptLine";
+import { theme } from "./theme";
+import type { IconMode } from "./icons";
+import { resolveProviderRef } from "../registry/providers";
+
+export interface AppProps {
+  manager: AgentManager;
+  version: string;
+  iconMode: IconMode;
+  reload: () => void;
+  onExit: () => void;
+}
+
+interface Notice {
+  text: string;
+  level: "info" | "ok" | "warn" | "error";
+}
+
+interface WizardState {
+  spec: WizardSpec;
+  index: number;
+  answers: Record<string, string>;
+}
+
+const BUSY_STATES = new Set(["thinking", "tool", "starting"]);
+
+export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
+  const { exit }                        = useApp();
+  const { columns, rows }               = useWindowSize();
+  const [, setTick]                     = useState(0);
+  const [frame, setFrame]               = useState(0);
+  const [view, setViewState]            = useState<View>({ kind: "home" });
+  const [windows, setWindows]           = useState<string[]>([]);
+  const [line, setLine]                 = useState<LineState>(emptyLine);
+  const [notice, setNotice]             = useState<Notice>();
+  const [scroll, setScroll]             = useState(0);
+  const [selected, setSelected]         = useState(0);
+  const [showThinking, setShowThinking] = useState(false);
+  const [wizard, setWizard]             = useState<WizardState>();
+  const history                         = useRef<string[]>([]);
+  const historyIdx                      = useRef(-1);
+  const lastCtrlC                       = useRef(0);
+  const prevView                        = useRef<View>({ kind: "home" });
+
+  // Re-render on manager changes (throttled in the manager) and animate while agents work.
+  useEffect(() => {
+    const onChange = () => setTick((t) => t + 1);
+    const onNotify = (m: string) => setNotice({ text: m, level: "info" });
+
+    manager.on("change", onChange);
+    manager.on("notify", onNotify);
+
+    const timer = setInterval(() => {
+      if (manager.list().some((a) => BUSY_STATES.has(a.state))) {
+        setFrame((f) => f + 1);
+      }
+    }, 250);
+
+    return () => {
+      manager.off("change", onChange);
+      manager.off("notify", onNotify);
+      clearInterval(timer);
+    };
+  }, [manager]);
+
+  useEffect(() => {
+    if (!notice) {
+      return;
+    }
+
+    const t = setTimeout(() => setNotice(undefined), 6000);
+
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  // Drop windows whose agents were killed.
+  const agents      = manager.list();
+  const liveWindows = windows.filter((id) => manager.get(id));
+
+  useEffect(() => {
+    if (liveWindows.length !== windows.length) {
+      setWindows(liveWindows);
+    }
+
+    if (view.kind === "session" && !manager.get(view.agentId)) {
+      setViewState({ kind: "home" });
+    }
+  });
+
+  const setView = useCallback((v: View) => {
+    setViewState((cur) => {
+      if (cur.kind !== "text" && cur.kind !== "help") {
+        prevView.current = cur;
+      }
+
+      return v;
+    });
+
+    setScroll(0);
+    setSelected(0);
+  }, []);
+
+  const notify = useCallback((text: string, level: Notice["level"] = "info") => setNotice({ text, level }), []);
+
+  const ui: UiController = useMemo(
+    () => ({
+      openWindow: (id) => {
+        setWindows((w) => (w.includes(id) ? w : [...w, id]));
+
+        const a = manager.get(id);
+
+        if (a) {
+          a.unread = 0;
+        }
+
+        setView({ kind: "session", agentId: id });
+      },
+      closeWindow: (id) => {
+        setWindows((w) => w.filter((x) => x !== id));
+        setViewState((v) => (v.kind === "session" && v.agentId === id ? { kind: "home" } : v));
+      },
+      setView,
+      activeAgentId: () => (viewRef.current.kind === "session" ? viewRef.current.agentId : undefined),
+      notify,
+      startWizard: (spec) => {
+        setWizard({ spec, index: 0, answers: {} });
+        setLine(emptyLine);
+      },
+      exit: () => quit(),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [manager],
+  );
+
+  const viewRef = useRef(view);
+
+  viewRef.current = view;
+
+  const ctx: CommandContext = useMemo(() => ({ manager, ui, reload }), [manager, ui, reload]);
+
+  const quit = () => {
+    onExit();
+    exit();
+  };
+
+  const activeAgent = view.kind === "session" ? manager.get(view.agentId) : undefined;
+
+  // ── Wizard helpers ──────────────────────────────────────────────────
+  const wizardStep = (w: WizardState) => {
+    let i = w.index;
+
+    while (i < w.spec.steps.length && w.spec.steps[i]!.when && !w.spec.steps[i]!.when!(w.answers)) {
+      i++;
+    }
+
+    return i;
+  };
+
+  const currentWizard = wizard ? { ...wizard, index: wizardStep(wizard) } : undefined;
+  const wStep         = currentWizard ? currentWizard.spec.steps[currentWizard.index] : undefined;
+
+  const wDefault =
+    wStep && currentWizard
+      ? typeof wStep.default === "function"
+        ? wStep.default(currentWizard.answers)
+        : wStep.default
+      : undefined;
+
+  const wOptions =
+    wStep && currentWizard
+      ? typeof wStep.options === "function"
+        ? wStep.options(currentWizard.answers)
+        : (wStep.options ?? [])
+      : [];
+
+  const submitWizard = async (value: string) => {
+    if (!currentWizard || !wStep) {
+      return;
+    }
+
+    const v = value.trim() || wDefault || "";
+
+    if (!v && !wStep.optional) {
+      return notify(`${wStep.prompt} is required`, "warn");
+    }
+
+    const err = wStep.validate?.(v, currentWizard.answers);
+
+    if (err) {
+      return notify(err, "warn");
+    }
+
+    const answers = { ...currentWizard.answers, [wStep.key]: v };
+    const next    = { spec: currentWizard.spec, index: currentWizard.index + 1, answers };
+
+    if (wizardStep(next) >= next.spec.steps.length) {
+      setWizard(undefined);
+
+      try {
+        const msg = await next.spec.onDone(answers);
+
+        if (msg) {
+          notify(msg, "ok");
+        }
+      } catch (e) {
+        notify((e as Error).message, "error");
+      }
+    } else {
+      setWizard(next);
+    }
+  };
+
+  // ── Submit ──────────────────────────────────────────────────────────
+  const submit = async (raw: string) => {
+    const text = raw.trim();
+
+    setLine(emptyLine);
+
+    if (wizard) {
+      return submitWizard(raw);
+    }
+
+    if (!text) {
+      return;
+    }
+
+    history.current.unshift(text);
+    historyIdx.current = -1;
+
+    try {
+      if (text.startsWith("/")) {
+        await runCommand(text, ctx);
+
+        return;
+      }
+
+      let target = activeAgent;
+
+      if (!target) {
+        // Talking from home/other views: reuse the first open window, or start the default agent.
+        target = liveWindows.length ? manager.get(liveWindows[0]!) : undefined;
+
+        if (!target) {
+          target = await manager.spawn({});
+        }
+
+        ui.openWindow(target.id);
+      }
+
+      target.send(text);
+      setScroll(0);
+    } catch (e) {
+      notify((e as Error).message, "error");
+    }
+  };
+
+  // ── Keyboard ────────────────────────────────────────────────────────
+  const listView =
+    view.kind === "status" ||
+    view.kind === "manage" ||
+    view.kind === "tasks" ||
+    view.kind === "help" ||
+    view.kind === "text";
+
+  const inputActive = Boolean(wizard) || !listView || line.value.length > 0;
+  const statusOrder = orderAgents(manager.snapshots());
+  const mRows       = view.kind === "manage" ? managerRows(view.what, manager.paths, iconMode) : [];
+
+  const cycle = (dir: 1 | -1) => {
+    const order: View[] = [
+      { kind: "home" },
+      ...liveWindows.map((id) => ({ kind: "session" as const, agentId: id })),
+      { kind: "status" },
+    ];
+
+    const idx = order.findIndex(
+      (v) => v.kind === view.kind && (v.kind !== "session" || (view.kind === "session" && v.agentId === view.agentId)),
+    );
+
+    const next = order[(idx + dir + order.length) % order.length]!;
+
+    if (next.kind === "session") {
+      ui.openWindow(next.agentId);
+    } else {
+      setView(next);
+    }
+  };
+
+  useInput((input, key) => {
+    // Global shortcuts
+    if (key.ctrl && input === "c") {
+      if (line.value) {
+        return setLine(emptyLine);
+      }
+
+      if (Date.now() - lastCtrlC.current < 1500) {
+        return quit();
+      }
+
+      lastCtrlC.current = Date.now();
+
+      return notify("Press Ctrl+C again to quit (all agents will be stopped)", "warn");
+    }
+
+    if (key.tab) {
+      return cycle(key.shift ? -1 : 1);
+    }
+
+    if (key.meta && /^[0-9]$/.test(input)) {
+      const n = Number(input);
+
+      if (n === 0) {
+        return setView({ kind: "home" });
+      }
+
+      const id = liveWindows[n - 1];
+
+      if (id) {
+        ui.openWindow(id);
+      }
+
+      return;
+    }
+
+    if (key.ctrl && input === "s") {
+      return setView({ kind: "status" });
+    }
+
+    if (key.ctrl && input === "t") {
+      return setView({ kind: "tasks" });
+    }
+
+    if (key.ctrl && input === "o") {
+      return setShowThinking((s) => !s);
+    }
+
+    if (key.ctrl && input === "n") {
+      void submit("/new");
+
+      return;
+    }
+
+    if (key.ctrl && input === "w") {
+      if (view.kind === "session" && !line.value) {
+        return ui.closeWindow(view.agentId);
+      }
+    }
+
+    if (key.escape) {
+      if (wizard) {
+        setWizard(undefined);
+
+        return notify("Cancelled", "warn");
+      }
+
+      if (line.value) {
+        return setLine(emptyLine);
+      }
+
+      if (view.kind === "session" && activeAgent?.busy) {
+        void manager.interrupt(activeAgent.id);
+
+        return notify(`Interrupted ${activeAgent.name}`, "warn");
+      }
+
+      if (view.kind === "text" || view.kind === "help") {
+        return setViewState(prevView.current);
+      }
+
+      if (view.kind !== "home" && view.kind !== "session") {
+        return setView({ kind: "home" });
+      }
+
+      return;
+    }
+
+    if (key.pageUp) {
+      return setScroll((s) => s + Math.max(3, rows - 16));
+    }
+
+    if (key.pageDown) {
+      return setScroll((s) => Math.max(0, s - Math.max(3, rows - 16)));
+    }
+
+    // Approvals: y / n / a on an empty prompt
+    const approvalTarget =
+      view.kind === "session"
+        ? activeAgent
+        : view.kind === "status"
+          ? manager.get(statusOrder[selected]?.id ?? "")
+          : undefined;
+
+    if (!line.value && !wizard && approvalTarget?.pendingPermission && ["y", "n", "a"].includes(input)) {
+      manager.resolvePermission(approvalTarget.id, input === "y" ? "yes" : input === "a" ? "always" : "no");
+
+      return;
+    }
+
+    // List views: navigation and single-key actions (until the user starts typing a /command)
+    if (listView && !inputActive) {
+      if (input.startsWith("/") || input === ":") {
+        const v = input === ":" ? "/" : input.replace(/[\r\n]+$/, "");
+
+        return setLine({ value: v, cursor: v.length });
+      }
+
+      const count = view.kind === "status" ? statusOrder.length : mRows.length;
+
+      if (key.upArrow) {
+        return view.kind === "text" ? setScroll((s) => Math.max(0, s - 1)) : setSelected((s) => Math.max(0, s - 1));
+      }
+
+      if (key.downArrow) {
+        return view.kind === "text"
+          ? setScroll((s) => s + 1)
+          : setSelected((s) => Math.min(Math.max(0, count - 1), s + 1));
+      }
+
+      if (view.kind === "status") {
+        const a = statusOrder[selected];
+
+        if (!a) {
+          return;
+        }
+
+        if (key.return) {
+          return ui.openWindow(a.id);
+        }
+
+        if (input === "x") {
+          return void manager.interrupt(a.id);
+        }
+
+        if (input === "K") {
+          return void manager.kill(a.id).then(() => notify(`Killed ${a.name}`, "warn"));
+        }
+      }
+
+      if (view.kind === "manage") {
+        const r   = mRows[selected];
+        const run = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
+
+        if (input === "n") {
+          return run(`/${view.what} new`);
+        }
+
+        if (!r) {
+          return;
+        }
+
+        if (input === "v") {
+          return run(`/${view.what} show ${r.name}`);
+        }
+
+        if (input === "d") {
+          if (r.scope === "builtin") {
+            return notify("Built-in entries cannot be deleted (override them with a file of the same name)", "warn");
+          }
+
+          return run(`/${view.what} rm ${r.name} --scope ${r.scope}`);
+        }
+
+        if (view.what === "agents" && key.return) {
+          return run(`/new ${r.name}`);
+        }
+
+        if (view.what === "mcp" && input === "e") {
+          return run(`/mcp ${r.cols[0] === "disabled" ? "enable" : "disable"} ${r.name}`);
+        }
+
+        if (view.what === "providers" && input === "t") {
+          return run(`/providers test ${r.name}`);
+        }
+      }
+
+      return;
+    }
+
+    // Prompt editing
+    if (key.return) {
+      return void submit(line.value);
+    }
+
+    if (key.upArrow || key.downArrow) {
+      if (wizard) {
+        return;
+      }
+
+      const h = history.current;
+
+      if (!h.length) {
+        return;
+      }
+
+      historyIdx.current = key.upArrow
+        ? Math.min(h.length - 1, historyIdx.current + 1)
+        : Math.max(-1, historyIdx.current - 1);
+
+      const v = historyIdx.current >= 0 ? h[historyIdx.current]! : "";
+
+      return setLine({ value: v, cursor: v.length });
+    }
+
+    const next = editLine(line, input, key);
+
+    if (next) {
+      setLine(next);
+    }
+  });
+
+  // ── Layout ──────────────────────────────────────────────────────────
+  const snapshots    = manager.snapshots();
+  const windowSnaps  = liveWindows.map((id) => manager.get(id)!.snapshot());
+  const compact      = rows < 32;
+  const headerHeight = compact ? 1 : 5;
+  const suggestions  = !wizard ? completeCommand(line.value) : [];
+  const footerHeight = 3 + (notice ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 1;
+  const bodyHeight   = Math.max(5, rows - headerHeight - 1 - footerHeight - 1);
+  const width        = Math.max(40, columns - 1);
+
+  const modelLabel = activeAgent
+    ? `${activeAgent.providerName}:${activeAgent.model} (${activeAgent.name})`
+    : (() => {
+        const p   = manager.config.defaultProvider;
+        const ref = resolveProviderRef(manager.paths, p);
+
+        return `${p}:${manager.config.defaultModel ?? ref?.def.defaultModel ?? "default"} (default)`;
+      })();
+
+  const nameOf = (id: string) => (id === "user" ? "user" : (manager.get(id)?.name ?? id));
+
+  let body: React.ReactNode;
+
+  switch (view.kind) {
+    case "home":
+      body = <HomeView manager={manager} iconMode={iconMode} />;
+      break;
+    case "session":
+      body = activeAgent ? (
+        <SessionView
+          agent={activeAgent}
+          width={width}
+          height={bodyHeight}
+          scroll={scroll}
+          showThinking={showThinking}
+          iconMode={iconMode}
+          frame={frame}
+          nameOf={nameOf}
+        />
+      ) : null;
+
+      break;
+    case "status":
+      body = (
+        <StatusBoard
+          agents={snapshots}
+          openIds={liveWindows}
+          selected={selected}
+          iconMode={iconMode}
+          frame={frame}
+          width={width}
+          nameOf={nameOf}
+        />
+      );
+
+      break;
+    case "tasks":
+      body = <TasksView manager={manager} width={width} />;
+      break;
+    case "manage":
+      body = <ManagerView what={view.what} rows={mRows} selected={selected} paths={manager.paths} />;
+      break;
+    case "help":
+      body = <HelpView />;
+      break;
+    case "text":
+      body = <TextView title={view.title} text={view.text} width={width} height={bodyHeight} scroll={scroll} />;
+      break;
+  }
+
+  const placeholder = wizard
+    ? (wDefault ?? "")
+    : listView && !inputActive
+      ? "press / to type a command"
+      : activeAgent
+        ? activeAgent.pendingPermission
+          ? "y / n / a to answer the approval, or type a message"
+          : `message ${activeAgent.name}… (/ for commands)`
+        : "message the default agent, or /new, /status, /help";
+
+  return (
+    <Box flexDirection="column" width={columns}>
+      <Banner
+        version={version}
+        cwd={manager.cwd}
+        model={modelLabel}
+        agents={agents.length}
+        working={agents.filter((a) => BUSY_STATES.has(a.state)).length}
+        pendingApprovals={manager.pendingPermissions().length}
+        compact={compact}
+      />
+      <TabBar windows={windowSnaps} view={view} iconMode={iconMode} frame={frame} />
+      <Box height={bodyHeight} flexDirection="column" overflow="hidden" paddingX={1}>
+        {body}
+      </Box>
+      {notice ? (
+        <Text
+          color={{ info: theme.info, ok: theme.ok, warn: theme.warn, error: theme.err }[notice.level]}
+          wrap="truncate"
+        >
+          {notice.level === "error" ? "✖ " : notice.level === "ok" ? "✔ " : "• "}
+          {notice.text}
+        </Text>
+      ) : null}
+      <PromptLine
+        line={line}
+        active={inputActive}
+        placeholder={placeholder}
+        label={wizard ? "?" : activeAgent ? "›" : iconMode === "emoji" ? "🦊" : ">"}
+        suggestions={suggestions}
+        wizard={
+          currentWizard && wStep
+            ? {
+                title:   currentWizard.spec.title,
+                step:    wStep,
+                index:   currentWizard.index,
+                total:   currentWizard.spec.steps.length,
+                options: wOptions,
+                def:     wDefault,
+              }
+            : undefined
+        }
+        width={width}
+      />
+    </Box>
+  );
+}

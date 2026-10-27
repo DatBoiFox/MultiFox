@@ -1,0 +1,91 @@
+import { homedir } from "node:os";
+import { join, resolve, dirname } from "node:path";
+import { existsSync } from "node:fs";
+
+export interface ScopePaths {
+  root: string;
+  config: string;
+  providers: string;
+  agents: string;
+  skills: string;
+  mcp: string;
+  icons: string;
+  themes: string;
+}
+
+export interface MultiFoxPaths {
+  global: ScopePaths & { logs: string };
+  project: ScopePaths & { state: string; sessions: string; worktrees: string };
+  projectRoot: string;
+
+  /** Whether project-scope config is trusted (see config/trust.ts). Set by loadConfig. */
+  trusted?: boolean;
+}
+
+function scope(root: string): ScopePaths {
+  return {
+    root,
+    config:    join(root, "config.yaml"),
+    providers: join(root, "providers.yaml"),
+    agents:    join(root, "agents"),
+    skills:    join(root, "skills"),
+    mcp:       join(root, "mcp.json"),
+    icons:     join(root, "icons"),
+    themes:    join(root, "themes"),
+  };
+}
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+
+  return norm(a) === norm(b);
+}
+
+/** Walk up from cwd looking for an existing .multifox dir (or a .git root); fall back to cwd. */
+export function findProjectRoot(cwd: string, globalRoot?: string): string {
+  let dir = resolve(cwd);
+  let gitRoot: string | undefined;
+
+  for (;;) {
+    const candidate = join(dir, ".multifox");
+
+    // Global homes (~/.multifox, or MULTIFOX_HOME) are not project markers.
+    const isGlobal = [globalRoot, join(homedir(), ".multifox")].some((g) => g && samePath(g, candidate));
+
+    if (existsSync(candidate) && !isGlobal) {
+      return dir;
+    }
+
+    if (!gitRoot && existsSync(join(dir, ".git"))) {
+      gitRoot = dir;
+    }
+
+    const parent = dirname(dir);
+
+    if (parent === dir) {
+      break;
+    }
+
+    dir = parent;
+  }
+
+  return gitRoot ?? resolve(cwd);
+}
+
+export function resolvePaths(cwd = process.cwd(), opts: { exactRoot?: boolean } = {}): MultiFoxPaths {
+  const globalRoot  = process.env.MULTIFOX_HOME ?? join(homedir(), ".multifox");
+  const projectRoot = opts.exactRoot ? resolve(cwd) : findProjectRoot(cwd, globalRoot);
+  const projectDir  = join(projectRoot, ".multifox");
+  const state       = join(projectDir, "state");
+
+  return {
+    global: { ...scope(globalRoot), logs: join(globalRoot, "logs") },
+    project: {
+      ...scope(projectDir),
+      state,
+      sessions:  join(state, "sessions"),
+      worktrees: join(projectDir, "worktrees"),
+    },
+    projectRoot,
+  };
+}

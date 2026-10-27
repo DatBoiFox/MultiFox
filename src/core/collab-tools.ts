@@ -1,0 +1,198 @@
+import { z } from "zod";
+import type { PortableTool } from "./types";
+import type { AgentManager } from "./agent-manager";
+import type { AgentRuntime } from "./agent-runtime";
+import { delegate } from "./orchestrator";
+
+/**
+ * Harness tools injected into every agent regardless of provider:
+ * message bus, task board, progress reporting, file locks and (for leads) delegation.
+ */
+export function createCollabTools(manager: AgentManager, self: AgentRuntime): PortableTool[] {
+  const name = (id: string) => manager.get(id)?.name ?? id;
+
+  const tools: PortableTool[] = [
+    {
+      name:        "list_agents",
+      description: "List the other agents in this MultiFox session (name, role, provider, state, current task).",
+      shape:       {},
+      async handler() {
+        const rows = manager
+          .list()
+          .filter((a) => a.id !== self.id)
+          .map(
+            (a) =>
+              `- ${a.name} [${a.spec.role}] ${a.providerName}:${a.model} state=${a.state}${a.task ? ` task="${a.task}"` : ""}`,
+          );
+
+        return rows.join("\n") || "No other agents are running.";
+      },
+    },
+    {
+      name:        "send_message",
+      description: "Send a message to another agent by name, or to '*' to broadcast. Use 'user' to message the human.",
+      shape:       { to: z.string(), text: z.string() },
+      async handler({ to, text }) {
+        if (to === "user") {
+          self.system(`📣 to user: ${text}`);
+          manager.notify(`${self.name}: ${text}`);
+
+          return "Delivered to the user.";
+        }
+
+        const target = to === "*" ? undefined : manager.find(to);
+
+        if (to !== "*" && !target) {
+          throw new Error(`No agent named '${to}'. Use list_agents.`);
+        }
+
+        manager.bus.send(self.id, target?.id ?? "*", text);
+
+        return `Message sent to ${target?.name ?? "everyone"}.`;
+      },
+    },
+    {
+      name:        "read_inbox",
+      description: "Read (and clear) pending messages sent to you by other agents.",
+      shape:       {},
+      async handler() {
+        const msgs = manager.bus.drain(self.id);
+
+        return msgs.length ? msgs.map((m) => `[${name(m.from)}] ${m.text}`).join("\n") : "Inbox is empty.";
+      },
+    },
+    {
+      name:        "list_tasks",
+      description: "List tasks on the shared task board.",
+      shape:       { status: z.enum(["open", "claimed", "in_progress", "done", "failed"]).optional() },
+      async handler({ status }) {
+        const tasks = manager.board.list(status ? { status } : undefined);
+
+        return (
+          tasks
+            .map((t) => `${t.id} [${t.status} ${t.progress}%] ${t.title}${t.owner ? ` (owner: ${name(t.owner)})` : ""}`)
+            .join("\n") || "No tasks."
+        );
+      },
+    },
+    {
+      name:        "create_task",
+      description: "Add a task to the shared task board.",
+      shape:       { title: z.string(), description: z.string().optional() },
+      async handler({ title, description }) {
+        const t = manager.board.create(title, { description, createdBy: self.id });
+
+        return `Created ${t.id}.`;
+      },
+    },
+    {
+      name:        "claim_task",
+      description: "Claim an open task so other agents know you are working on it.",
+      shape:       { id: z.string() },
+      async handler({ id }) {
+        const t = manager.board.claim(id, self.id);
+
+        self.taskId = t.id;
+        self.task   = t.title;
+        self.setProgress(t.progress);
+
+        return `Claimed ${t.id}: ${t.title}`;
+      },
+    },
+    {
+      name:        "complete_task",
+      description: "Mark a task done (or failed) with a short result summary.",
+      shape:       { id: z.string(), result: z.string(), failed: z.boolean().optional() },
+      async handler({ id, result, failed }) {
+        const t = manager.board.complete(id, result, failed);
+
+        if (self.taskId === id) {
+          self.setProgress(failed ? (self.progress ?? 0) : 100);
+        }
+
+        return `${t.id} marked ${t.status}.`;
+      },
+    },
+    {
+      name:        "report_progress",
+      description: "Report your progress (0-100) and what you are doing now. Shown on the status board.",
+      shape:       { percent: z.number().min(0).max(100), note: z.string().optional(), task_id: z.string().optional() },
+      async handler({ percent, note, task_id }) {
+        self.setProgress(percent, note);
+
+        const tid = task_id ?? self.taskId;
+
+        if (tid && manager.board.get(tid)) {
+          manager.board.progress(tid, percent);
+        }
+
+        return "Progress recorded.";
+      },
+    },
+    {
+      name: "lock_file",
+      description:
+        "Take an advisory lock on a file before editing it, so other agents do not edit it at the same time.",
+      shape: { path: z.string() },
+      async handler({ path }) {
+        const res = manager.locks.acquire(path, self.id, self.cwd);
+
+        return res.ok ? `Locked ${path}.` : `Could not lock ${path}: held by ${name(res.holder!)}.`;
+      },
+    },
+    {
+      name:        "unlock_file",
+      description: "Release a file lock you hold.",
+      shape:       { path: z.string() },
+      async handler({ path }) {
+        return manager.locks.release(path, self.id, self.cwd)
+          ? `Unlocked ${path}.`
+          : `You do not hold a lock on ${path}.`;
+      },
+    },
+  ];
+
+  if (self.spec.role === "lead") {
+    tools.push(
+      {
+        name: "delegate_task",
+        description:
+          "Spawn a helper agent (any provider) to do a task. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer.",
+        shape: {
+          title:     z.string(),
+          prompt:    z.string(),
+          agent:     z.string().optional(),
+          provider:  z.string().optional(),
+          model:     z.string().optional(),
+          workspace: z.enum(["shared", "worktree"]).optional(),
+          wait:      z.boolean().optional(),
+        },
+        async handler(args) {
+          return delegate(manager, self, args);
+        },
+      },
+      {
+        name:        "wait_for_agent",
+        description: "Wait for a helper agent to finish its current work and return its last answer.",
+        shape:       { agent: z.string() },
+        async handler({ agent }) {
+          const a = manager.find(agent);
+
+          if (!a) {
+            throw new Error(`No agent named '${agent}'`);
+          }
+
+          self.setState("waiting", `waiting for ${a.name}`);
+
+          const result = await a.waitForIdle();
+
+          self.setState("thinking");
+
+          return `${a.name} finished:\n${result ?? "(no result)"}`;
+        },
+      },
+    );
+  }
+
+  return tools;
+}

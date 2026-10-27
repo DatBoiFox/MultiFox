@@ -1,0 +1,197 @@
+import { watch, type FSWatcher } from "node:fs";
+import { EventEmitter } from "node:events";
+import { ConfigSchema, type Config } from "./schema";
+import { resolvePaths, type MultiFoxPaths } from "./paths";
+import { deepMerge, readYaml, writeYaml, ensureDir, existsSync, readText, writeText } from "../registry/fs-utils";
+import { join } from "node:path";
+import { isTrusted, preservingTrust, trustProject } from "./trust";
+
+export interface LoadedConfig {
+  config: Config;
+  paths: MultiFoxPaths;
+}
+
+/** Merge order: built-in defaults <- global <- project <- CLI overrides. */
+export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {}): LoadedConfig {
+  const paths     = resolvePaths(cwd);
+  const globalRaw = readYaml(paths.global.config) ?? {};
+
+  paths.trusted = isTrusted(paths);
+
+  const projectRaw = { ...(readYaml<Record<string, unknown>>(paths.project.config) ?? {}) };
+
+  if (!paths.trusted) {
+    // Settings that widen what agents may do automatically need trust.
+    delete projectRaw.permissions;
+    delete projectRaw.bash;
+  }
+
+  const merged = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);
+  const parsed = ConfigSchema.safeParse(merged);
+
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid MultiFox config: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+    );
+  }
+
+  return { config: parsed.data, paths };
+}
+
+export function setConfigValue(
+  paths: MultiFoxPaths,
+  key: string,
+  value: unknown,
+  scope: "global" | "project" = "project",
+): void {
+  const write = () => {
+    const file                        = scope === "global" ? paths.global.config : paths.project.config;
+    const current                     = (readYaml<Record<string, unknown>>(file) ?? {}) as Record<string, unknown>;
+    const parts                       = key.split(".");
+    let node: Record<string, unknown> = current;
+
+    for (const p of parts.slice(0, -1)) {
+      if (typeof node[p] !== "object" || node[p] === null) {
+        node[p] = {};
+      }
+
+      node = node[p] as Record<string, unknown>;
+    }
+
+    node[parts.at(-1)!] = value;
+    writeYaml(file, current);
+  };
+
+  if (scope === "project") {
+    preservingTrust(paths, write);
+  } else {
+    write();
+  }
+}
+
+/** Emits "change" when any config file in either scope changes (debounced). */
+export class ConfigWatcher extends EventEmitter {
+  private watchers: FSWatcher[] = [];
+  private timer?: NodeJS.Timeout;
+
+  constructor(paths: MultiFoxPaths) {
+    super();
+
+    for (const dir of [paths.global.root, paths.project.root]) {
+      if (!existsSync(dir)) {
+        continue;
+      }
+
+      try {
+        this.watchers.push(
+          watch(dir, { recursive: true }, (_e, file) => {
+            if (file && /state[\\/]|worktrees[\\/]/.test(String(file))) {
+              return;
+            }
+
+            clearTimeout(this.timer);
+            this.timer = setTimeout(() => this.emit("change"), 250);
+          }),
+        );
+      } catch {
+        // recursive watch unsupported: hot reload is a convenience only
+      }
+    }
+  }
+
+  close(): void {
+    clearTimeout(this.timer);
+
+    for (const w of this.watchers) {
+      w.close();
+    }
+  }
+}
+
+const PROJECT_CONFIG_TEMPLATE = `# MultiFox project config (overrides ~/.multifox/config.yaml)
+# defaultProvider: claude        # claude | copilot | <byom provider name>
+# defaultModel: claude-sonnet-5-5
+# permissions: ask               # ask | auto-edits | yolo
+# icons: auto                    # auto | emoji | ascii
+# limits:
+#   maxConcurrentAgents: 8
+#   maxDelegationDepth: 2
+#   lockTtlSeconds: 600
+`;
+
+const EXAMPLE_AGENT = `# Example agent definition. Copy and edit; file name = agent name.
+name: example
+description: Example helper agent
+provider: claude                 # claude | copilot | openai | ollama | <your BYOM provider>
+# model: claude-sonnet-5-5
+role: helper                     # lead | helper | solo
+icon: coder                      # lead | helper | scout | coder | reviewer | tester | writer | ...
+systemPrompt: |
+  You are a careful coding agent.
+skills: []
+mcp: []
+tools:
+  deny: []
+workspace: shared                # shared | worktree | path:<dir>
+`;
+
+/** Scaffold .multifox/ in the project root and the global home. Idempotent. */
+export function initProject(cwd = process.cwd()): { created: string[]; paths: MultiFoxPaths } {
+  // init always targets cwd, even if a parent directory already has a .multifox/.
+  const target            = resolvePaths(cwd, { exactRoot: true });
+  const created: string[] = [];
+
+  const mk = (dir: string) => {
+    if (!existsSync(dir)) {
+      ensureDir(dir);
+      created.push(dir);
+    }
+  };
+
+  const file = (path: string, content: string) => {
+    if (!existsSync(path)) {
+      writeText(path, content);
+      created.push(path);
+    }
+  };
+
+  for (const scope of [target.global, target.project]) {
+    mk(scope.root);
+    mk(scope.agents);
+    mk(scope.skills);
+  }
+
+  mk(target.global.logs);
+  mk(target.project.state);
+  file(target.project.config, PROJECT_CONFIG_TEMPLATE);
+
+  file(
+    target.global.config,
+    PROJECT_CONFIG_TEMPLATE.replace("project config (overrides ~/.multifox/config.yaml)", "global config"),
+  );
+
+  file(target.project.mcp, JSON.stringify({ mcpServers: {} }, null, 2) + "\n");
+  file(join(target.project.agents, "example.yaml.sample"), EXAMPLE_AGENT);
+  file(join(target.project.root, ".gitignore"), "state/\nworktrees/\n");
+
+  // Same entries in the repo's own .gitignore, when it is a git repo.
+  const repoIgnore = join(target.projectRoot, ".gitignore");
+
+  if (existsSync(join(target.projectRoot, ".git"))) {
+    const text = readText(repoIgnore) ?? "";
+
+    if (!text.includes(".multifox/state")) {
+      writeText(
+        repoIgnore,
+        `${text}${text && !text.endsWith("\n") ? "\n" : ""}.multifox/state/\n.multifox/worktrees/\n`,
+      );
+    }
+  }
+
+  // init created .multifox/ just now, so its contents are the user's own. An existing (cloned) one stays as it was.
+  if (created.includes(target.project.root)) {
+    trustProject(target);
+  }
+
+  return { created, paths: target };
+}
