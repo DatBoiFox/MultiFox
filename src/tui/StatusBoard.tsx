@@ -2,6 +2,7 @@ import { Box, Text } from "ink";
 import type { AgentSnapshot } from "../core/types";
 import { theme, stateColor, formatDuration, formatTokens, progressBar } from "./theme";
 import { agentIcon, stateBadge, type IconMode } from "./icons";
+import { Clickable, Hints, type Press } from "./Clickable";
 
 export interface StatusBoardProps {
   agents: AgentSnapshot[];
@@ -11,6 +12,10 @@ export interface StatusBoardProps {
   frame: number;
   width: number;
   nameOf: (id: string) => string;
+
+  /** Click selects a row, double click opens it. */
+  onSelect?: (index: number) => void;
+  press?: Press;
 }
 
 /** Tree order: each agent followed by the helpers it spawned. */
@@ -35,7 +40,17 @@ export function orderAgents(agents: AgentSnapshot[]): Array<AgentSnapshot & { de
 const pad = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
 
 /** Live table of every agent: icon, name, provider/model, state, task, progress, time, tokens. */
-export function StatusBoard({ agents, openIds, selected, iconMode, frame, width, nameOf }: StatusBoardProps) {
+export function StatusBoard({
+  agents,
+  openIds,
+  selected,
+  iconMode,
+  frame,
+  width,
+  nameOf,
+  onSelect,
+  press,
+}: StatusBoardProps) {
   const ascii     = iconMode === "ascii";
   const wide      = width >= 120;
   const provWidth = wide ? 26 : 18;
@@ -73,20 +88,33 @@ export function StatusBoard({ agents, openIds, selected, iconMode, frame, width,
         const task = a.detail && busy ? a.detail : (a.task ?? (a.parentId ? `helper of ${nameOf(a.parentId)}` : ""));
 
         return (
-          <Text key={a.id} inverse={i === selected} wrap="truncate">
-            <Text color={openIds.includes(a.id) ? theme.fox : theme.muted}>
-              {openIds.includes(a.id) ? " ▸ " : "   "}
+          <Clickable key={a.id} onClick={() => onSelect?.(i)} onDoubleClick={() => press?.("", { return: true })}>
+            <Text inverse={i === selected} wrap="truncate">
+              <Text color={openIds.includes(a.id) ? theme.fox : theme.muted}>
+                {openIds.includes(a.id) ? " ▸ " : "   "}
+              </Text>
+              <Text bold>{pad(name, 22)}</Text>{" "}
+              <Text color={theme.muted}>{pad(`${a.provider}:${a.model}`, provWidth)}</Text>{" "}
+              <Text color={a.pendingPermission ? theme.warn : stateColor[a.state]}>{pad(state, 16)}</Text>{" "}
+              {pad(task, taskWidth)} <Text color={theme.fox}>{progressBar(a.progress, 10, ascii)}</Text>{" "}
+              {pad(a.progress !== undefined ? `${a.progress}%` : "", 4)} {pad(formatDuration(a.activeMs), 8)}
+              {wide ? <Text color={theme.muted}> {formatTokens(a.inputTokens + a.outputTokens)}</Text> : null}
             </Text>
-            <Text bold>{pad(name, 22)}</Text>{" "}
-            <Text color={theme.muted}>{pad(`${a.provider}:${a.model}`, provWidth)}</Text>{" "}
-            <Text color={a.pendingPermission ? theme.warn : stateColor[a.state]}>{pad(state, 16)}</Text>{" "}
-            {pad(task, taskWidth)} <Text color={theme.fox}>{progressBar(a.progress, 10, ascii)}</Text>{" "}
-            {pad(a.progress !== undefined ? `${a.progress}%` : "", 4)} {pad(formatDuration(a.activeMs), 8)}
-            {wide ? <Text color={theme.muted}> {formatTokens(a.inputTokens + a.outputTokens)}</Text> : null}
-          </Text>
+          </Clickable>
         );
       })}
-      <Text color={theme.muted}>{"\n"}↑/↓ select · Enter open window · x stop · K kill · y/n approve · Esc back</Text>
+      <Text> </Text>
+      <Hints
+        items={[
+          { keys: "↑/↓", label: "select" },
+          { keys: "Enter", label: "open window", onPress: press && (() => press("", { return: true })) },
+          { keys: "x", label: "stop", onPress: press && (() => press("x")) },
+          { keys: "K", label: "kill", onPress: press && (() => press("K")) },
+          { keys: "y", label: "approve", onPress: press && (() => press("y")) },
+          { keys: "n", label: "deny", onPress: press && (() => press("n")) },
+          { keys: "Esc", label: "back", onPress: press && (() => press("", { escape: true })) },
+        ]}
+      />
     </Box>
   );
 }

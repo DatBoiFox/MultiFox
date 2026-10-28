@@ -1,5 +1,6 @@
 import { Box, Text } from "ink";
 import { theme } from "./theme";
+import { Clickable } from "./Clickable";
 import type { Command, WizardStep } from "../commands/types";
 
 export interface LineState {
@@ -80,9 +81,32 @@ export interface PromptLineProps {
   suggestions: Command[];
   wizard?: { title: string; step: WizardStep; index: number; total: number; options: string[]; def?: string };
   width: number;
+
+  /** Click on a command suggestion. */
+  onPickSuggestion?: (command: Command) => void;
+
+  /** Click on a wizard option. */
+  onPickOption?: (option: string) => void;
+
+  /** Click inside the input box; column is the character index in the line. */
+  onClickInput?: (column: number) => void;
 }
 
-export function PromptLine({ line, active, placeholder, label, suggestions, wizard, width }: PromptLineProps) {
+/** Terminal cells taken by the label (emoji are two cells wide). */
+const cells = (s: string) => [...s].reduce((n, ch) => n + ((ch.codePointAt(0) ?? 0) >= 0x1f000 ? 2 : 1), 0);
+
+export function PromptLine({
+  line,
+  active,
+  placeholder,
+  label,
+  suggestions,
+  wizard,
+  width,
+  onPickSuggestion,
+  onPickOption,
+  onClickInput,
+}: PromptLineProps) {
   const before = line.value.slice(0, line.cursor);
   const at     = line.value[line.cursor] ?? " ";
   const after  = line.value.slice(line.cursor + 1);
@@ -106,13 +130,25 @@ export function PromptLine({ line, active, placeholder, label, suggestions, wiza
             {wizard.step.optional ? <Text color={theme.muted}> (optional)</Text> : null}
           </Text>
           {wizard.options.length ? (
-            <Text color={theme.muted} wrap="truncate">
-              options: {wizard.options.join(", ")}
-            </Text>
+            <Box flexWrap="wrap">
+              <Text color={theme.muted}>options: </Text>
+              {wizard.options.map((o, i) => (
+                <Clickable key={o} onClick={() => onPickOption?.(o)}>
+                  <Text color={onPickOption ? theme.accent : theme.muted}>{o}</Text>
+                  {i < wizard.options.length - 1 ? <Text color={theme.muted}>, </Text> : null}
+                </Clickable>
+              ))}
+            </Box>
           ) : null}
         </Box>
       ) : null}
-      <Box borderStyle="round" borderColor={active ? theme.fox : theme.muted} paddingX={1} width={width}>
+      <Clickable
+        borderStyle="round"
+        borderColor={active ? theme.fox : theme.muted}
+        paddingX={1}
+        width={width}
+        onClick={({ x }) => onClickInput?.(Math.max(0, Math.min(line.value.length, x - 2 - cells(label) - 1)))}
+      >
         <Text color={theme.fox}>{label} </Text>
         {line.value.length === 0 ? (
           <Text>
@@ -126,13 +162,15 @@ export function PromptLine({ line, active, placeholder, label, suggestions, wiza
             {after}
           </Text>
         )}
-      </Box>
+      </Clickable>
       {suggestions.length ? (
         <Box flexDirection="column" paddingX={2}>
           {suggestions.map((c, i) => (
-            <Text key={c.name} color={i === 0 ? theme.accent : theme.muted} wrap="truncate">
-              {c.usage.padEnd(50)} {c.description}
-            </Text>
+            <Clickable key={c.name} onClick={() => onPickSuggestion?.(c)}>
+              <Text color={i === 0 ? theme.accent : theme.muted} wrap="truncate">
+                {c.usage.padEnd(50)} {c.description}
+              </Text>
+            </Clickable>
           ))}
         </Box>
       ) : null}

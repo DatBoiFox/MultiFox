@@ -35,7 +35,8 @@ program
   .option("-a, --agent <name>", "default agent template for this run")
   .option("--permissions <mode>", "ask | auto-edits | yolo")
   .option("--ascii", "force ASCII icons")
-  .option("--no-alt-screen", "render in the main terminal buffer");
+  .option("--no-alt-screen", "render in the main terminal buffer")
+  .option("--no-mouse", "keyboard only (keeps the terminal's own click-drag selection)");
 
 function overrides(opts: Record<string, unknown>): Partial<Config> {
   const o: Partial<Config> = {};
@@ -72,11 +73,13 @@ program.action(async () => {
   const opts = globalOpts();
   const dir  = cwd();
 
-  const [{ render }, React, { App }, icons] = await Promise.all([
+  const [{ render }, React, { App }, icons, mouse, { MouseProvider }] = await Promise.all([
     import("ink"),
     import("react"),
     import("./tui/App"),
     import("./tui/icons"),
+    import("./tui/mouse"),
+    import("./tui/Clickable"),
   ]);
 
   let loaded    = loadConfig(dir, overrides(opts));
@@ -114,16 +117,42 @@ program.action(async () => {
     await manager.shutdown();
   };
 
-  const app = render(
-    React.createElement(App, { manager, version: VERSION, iconMode, reload, onExit: () => void shutdown() }),
-    {
-      exitOnCtrlC:     false,
-      alternateScreen: opts.altScreen !== false,
-      maxFps:          20,
-    },
+  const altScreen = opts.altScreen !== false;
+  const useMouse  = opts.mouse !== false && loaded.config.mouse && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+
+  mouse.mouseLog(
+    `startup v${VERSION} · mouse ${useMouse ? "on" : "off"} (flag ${opts.mouse !== false}, config ${loaded.config.mouse}, stdin tty ${Boolean(process.stdin.isTTY)}, stdout tty ${Boolean(process.stdout.isTTY)}) · alt screen ${altScreen}`,
   );
 
+  const mouseInput = useMouse ? mouse.createMouseStdin(process.stdin) : undefined;
+
+  const appEl = React.createElement(App, {
+    manager,
+    version: VERSION,
+    iconMode,
+    reload,
+    onExit: () => void shutdown(),
+  });
+
+  const tree = mouseInput
+    ? React.createElement(MouseProvider, { events: mouseInput.events, altScreen, children: appEl })
+    : appEl;
+
+  const app = render(tree, {
+    exitOnCtrlC:     false,
+    alternateScreen: altScreen,
+    maxFps:          20,
+    ...(mouseInput
+      ? { stdin: mouseInput.stdin, stdout: altScreen ? mouse.anchorAltScreen(process.stdout) : process.stdout }
+      : {}),
+  });
+
+  const disableMouse = mouseInput ? mouse.enableMouse(process.stdout) : undefined;
+
   await app.waitUntilExit();
+
+  disableMouse?.();
+
   await shutdown();
 
   process.exit(0);

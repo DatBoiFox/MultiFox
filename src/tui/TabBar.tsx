@@ -3,18 +3,25 @@ import type { AgentSnapshot } from "../core/types";
 import type { View } from "../commands/types";
 import { theme, stateColor } from "./theme";
 import { agentIcon, type IconMode } from "./icons";
+import { Clickable } from "./Clickable";
 
 export interface TabBarProps {
   windows: AgentSnapshot[];
   view: View;
   iconMode: IconMode;
   frame: number;
+
+  /** Click on a tab: "home", "status", "tasks" or an agent id. */
+  onSelect?: (tab: string) => void;
+
+  /** Middle click on an agent tab. */
+  onClose?: (agentId: string) => void;
 }
 
 const BUSY = new Set(["thinking", "tool", "starting"]);
 
-/** Window tabs: [0 home] [1 agent] … [S status]. Alt+<n> jumps, Tab cycles. */
-export function TabBar({ windows, view, iconMode, frame }: TabBarProps) {
+/** Window tabs: [0 home] [1 agent] … [S status]. Alt+<n> jumps, Tab cycles, click switches. */
+export function TabBar({ windows, view, iconMode, frame, onSelect, onClose }: TabBarProps) {
   const activeId = view.kind === "session" ? view.agentId : undefined;
 
   const dot = (s: AgentSnapshot) => {
@@ -35,29 +42,29 @@ export function TabBar({ windows, view, iconMode, frame }: TabBarProps) {
 
   return (
     <Box flexWrap="wrap">
-      <Tab label="0 home" active={view.kind === "home"} />
+      <Tab label="0 home" active={view.kind === "home"} onClick={() => onSelect?.("home")} />
       {windows.map((w, i) => (
-        <Box key={w.id} marginRight={1}>
+        <Clickable key={w.id} marginRight={1} onClick={() => onSelect?.(w.id)} onMiddleClick={() => onClose?.(w.id)}>
           <Text inverse={w.id === activeId} color={w.id === activeId ? theme.fox : undefined}>
             {" "}
             {i + 1} {agentIcon(w, iconMode)} {w.name}{" "}
           </Text>
           {dot(w)}
-        </Box>
+        </Clickable>
       ))}
-      <Tab label="S status" active={view.kind === "status"} />
-      <Tab label="T tasks" active={view.kind === "tasks"} />
+      <Tab label="S status" active={view.kind === "status"} onClick={() => onSelect?.("status")} />
+      <Tab label="T tasks" active={view.kind === "tasks"} onClick={() => onSelect?.("tasks")} />
     </Box>
   );
 }
 
-function Tab({ label, active }: { label: string; active: boolean }) {
+function Tab({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
   return (
-    <Box marginRight={1}>
+    <Clickable marginRight={1} onClick={onClick}>
       <Text inverse={active} color={active ? theme.fox : theme.muted}>
         {" "}
         {label}{" "}
       </Text>
-    </Box>
+    </Clickable>
   );
 }

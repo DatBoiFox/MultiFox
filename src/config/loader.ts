@@ -113,6 +113,7 @@ const PROJECT_CONFIG_TEMPLATE = `# MultiFox project config (overrides ~/.multifo
 # defaultModel: claude-sonnet-5-5
 # permissions: ask               # ask | auto-edits | yolo
 # icons: auto                    # auto | emoji | ascii
+# mouse: true                    # click tabs, rows and buttons; Shift+drag still selects text
 # limits:
 #   maxConcurrentAgents: 8
 #   maxDelegationDepth: 2

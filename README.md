@@ -70,6 +70,15 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 | `y` / `n` / `a` | approve / deny / always-allow a pending tool call |
 | `Ctrl+C` ×2 | quit and stop all agents |
 
+**Mouse.** Everything above can also be done with the mouse, and whatever is clickable lights up under the pointer:
+- Click a tab to switch to it. Middle-click an agent tab to close its window.
+- Click a row to select it, and double-click it to open (same as `Enter`).
+- Footer key hints are buttons, and so are the `[y] [a] [n]` approval choices, wizard options and command suggestions.
+- Clicking the input box places the cursor.
+- The wheel scrolls transcripts and moves the selection in lists.
+
+Use `Shift+drag` to select text while mouse mode is on. To turn mouse mode off, start with `--no-mouse` or set `mouse: false` in the config. It needs a terminal with SGR mouse reporting: Windows Terminal, iTerm2, kitty, WezTerm, GNOME Terminal and most others.
+
 The **status board** shows one row per agent:
 - fox icon
 - name
@@ -217,5 +226,5 @@ Source layout:
 | `src/providers` | adapters + tool policy |
 | `src/registry` | agents/skills/mcp/providers files |
 | `src/config` | paths, schema, loader |
-| `src/tui` | Ink UI |
+| `src/tui` | Ink UI (`mouse.ts` input parsing, `Clickable.tsx` click/wheel routing) |
 | `src/commands` | slash commands + wizards |

@@ -11,6 +11,9 @@ export const theme = {
   info:     "cyan",
   user:     "#7fb3ff",
   tool:     "magenta",
+
+  /** Background under the mouse pointer on clickable elements. */
+  hover: "#4a2d12",
 } as const;
 
 export const stateColor: Record<AgentState, string> = {

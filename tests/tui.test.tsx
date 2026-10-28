@@ -5,7 +5,9 @@ import { render } from "ink-testing-library";
 import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
+import { EventEmitter } from "node:events";
 import { App } from "../src/tui/App";
+import { MouseProvider } from "../src/tui/Clickable";
 import { Banner } from "../src/tui/Banner";
 import { StatusBoard } from "../src/tui/StatusBoard";
 import type { AgentSnapshot } from "../src/core/types";
@@ -174,5 +176,142 @@ describe("App", () => {
     });
 
     expect(lastFrame()).toContain("Saved provider lmstudio");
+  });
+});
+
+describe("Mouse", () => {
+  const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+  const setup = async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const events = new EventEmitter();
+
+    const r = render(
+      <MouseProvider events={events}>
+        <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />
+      </MouseProvider>,
+    );
+
+    /** Click the first cell of `text` on screen (on the first line that also contains `on`). */
+    const click = async (text: string, on = text) => {
+      const lines = strip(r.lastFrame()!).split("\n");
+      const y     = lines.findIndex((l) => l.includes(text) && l.includes(on));
+
+      expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      events.emit("mouse", { kind: "down", button: "left", x: lines[y]!.indexOf(text), y });
+      await wait(40);
+    };
+
+    const wheel = async (dir: "up" | "down") => {
+      events.emit("mouse", { kind: "wheel", button: "none", dir, x: 0, y: 0 });
+      await wait(40);
+    };
+
+    await wait(50);
+
+    return { ...r, click, wheel };
+  };
+
+  it("switches views by clicking the tabs", async () => {
+    const { lastFrame, click } = await setup();
+
+    await click("S status");
+    expect(lastFrame()).toContain("No agents yet");
+    await click("T tasks");
+    expect(lastFrame()).toContain("Task board");
+    await click("0 home");
+    expect(lastFrame()).toContain("Welcome to the den");
+  });
+
+  it("fills the prompt from home examples and runs status hints as buttons", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    await click("/new mock");
+    expect(strip(lastFrame()!)).toMatch(/> \/new mock/);
+    stdin.write("\r");
+    await wait(300);
+    expect(lastFrame()).toContain("1 (^.^)? mock");
+    await click("S status");
+    expect(lastFrame()).toContain("mock:mock-fox-1");
+
+    // Double click on a row opens its window, like Enter.
+    await click("mock:mock-fox-1");
+    await click("mock:mock-fox-1");
+    expect(lastFrame()).toContain("message mock");
+    await click("S status");
+    await click("Esc back");
+    expect(lastFrame()).toContain("Welcome to the den");
+  });
+
+  it("selects manager rows with a click and the wheel", async () => {
+    const { lastFrame, stdin, click, wheel } = await setup();
+
+    stdin.write("/agents");
+    await wait(30);
+    stdin.write("\r");
+    await wait(60);
+
+    // "v view" shows the selected row; compare what it opens.
+    const viewSelected = async () => {
+      await click("v view");
+
+      const title = strip(lastFrame()!)
+        .split("\n")
+        .find((l) => l.includes("to close"))!;
+
+      await click("Esc", "to close");
+
+      return title;
+    };
+
+    const first = await viewSelected();
+
+    expect(lastFrame()).toContain("start agent");
+    await wheel("down");
+
+    const second = await viewSelected();
+
+    expect(second).not.toBe(first);
+    await wheel("up");
+    expect(await viewSelected()).toBe(first);
+
+    // A single click on a row selects it.
+    const name = /agents · (\S+)/.exec(second)![1]!;
+
+    await click(name, "  ");
+    expect(await viewSelected()).toBe(second);
+  });
+
+  it("picks wizard options with a click", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/providers add");
+    await wait(30);
+    stdin.write("\r");
+    await wait(60);
+    stdin.write("lmstudio");
+    await wait(30);
+    stdin.write("\r");
+    await wait(60);
+    expect(strip(lastFrame()!)).toContain("options: ");
+
+    const before = strip(lastFrame()!);
+
+    const option = before
+      .split("\n")
+      .find((l) => l.includes("options: "))!
+      .split("options: ")[1]!
+      .split(",")[0]!
+      .trim();
+
+    await click(option, "options: ");
+    expect(strip(lastFrame()!)).not.toBe(before);
+    expect(strip(lastFrame()!)).toContain("(3/");
   });
 });

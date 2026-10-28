@@ -8,6 +8,7 @@ import { listProviders } from "../registry/providers";
 import { mask } from "../config/secrets";
 import { theme, shortPath } from "./theme";
 import { agentIcon, type IconMode } from "./icons";
+import { Clickable, Hints, type Press } from "./Clickable";
 
 export interface ManagerRow {
   name: string;
@@ -64,11 +65,31 @@ const HEADERS: Record<ManageKind, string[]> = {
   providers: ["TYPE", "DEFAULT MODEL", "BASE URL", "KEY"],
 };
 
-const HINTS: Record<ManageKind, string> = {
-  agents:    "Enter start agent · n new · v view · d delete · Esc back",
-  skills:    "n new · v view · d delete · Esc back   (edit SKILL.md files directly for long instructions)",
-  mcp:       "n add · v view · e enable/disable · d delete · Esc back",
-  providers: "n add BYOM provider · t test · v view · d delete · Esc back",
+/** Footer actions per registry: [keys, label, key input (Enter when empty)]. */
+const HINTS: Record<ManageKind, Array<[string, string, string]>> = {
+  agents: [
+    ["Enter", "start agent", ""],
+    ["n", "new", "n"],
+    ["v", "view", "v"],
+    ["d", "delete", "d"],
+  ],
+  skills: [
+    ["n", "new", "n"],
+    ["v", "view", "v"],
+    ["d", "delete", "d"],
+  ],
+  mcp: [
+    ["n", "add", "n"],
+    ["v", "view", "v"],
+    ["e", "enable/disable", "e"],
+    ["d", "delete", "d"],
+  ],
+  providers: [
+    ["n", "add BYOM provider", "n"],
+    ["t", "test", "t"],
+    ["v", "view", "v"],
+    ["d", "delete", "d"],
+  ],
 };
 
 const WIDTHS: Record<ManageKind, number[]> = {
@@ -80,17 +101,18 @@ const WIDTHS: Record<ManageKind, number[]> = {
 
 const fit = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
 
-export function ManagerView({
-  what,
-  rows,
-  selected,
-  paths,
-}: {
+export interface ManagerViewProps {
   what: ManageKind;
   rows: ManagerRow[];
   selected: number;
   paths: MultiFoxPaths;
-}) {
+
+  /** Click selects a row, double click runs Enter. */
+  onSelect?: (index: number) => void;
+  press?: Press;
+}
+
+export function ManagerView({ what, rows, selected, paths, onSelect, press }: ManagerViewProps) {
   const dir = { agents: "agents/", skills: "skills/<name>/SKILL.md", mcp: "mcp.json", providers: "providers.yaml" }[
     what
   ];
@@ -112,19 +134,35 @@ export function ManagerView({
       </Text>
       {rows.length ? (
         rows.map((r, i) => (
-          <Text key={`${r.scope}-${r.name}`} inverse={i === selected} wrap="truncate">
-            {"  "}
-            <Text bold>{fit(`${r.icon ? r.icon + " " : ""}${r.name}`, 20)}</Text>{" "}
-            <Text color={theme.muted}>{fit(r.scope, 8)}</Text>{" "}
-            {r.cols.map((c, j) => fit(c, WIDTHS[what][j]!)).join(" ")}
-          </Text>
+          <Clickable
+            key={`${r.scope}-${r.name}`}
+            onClick={() => onSelect?.(i)}
+            onDoubleClick={() => press?.("", { return: true })}
+          >
+            <Text inverse={i === selected} wrap="truncate">
+              {"  "}
+              <Text bold>{fit(`${r.icon ? r.icon + " " : ""}${r.name}`, 20)}</Text>{" "}
+              <Text color={theme.muted}>{fit(r.scope, 8)}</Text>{" "}
+              {r.cols.map((c, j) => fit(c, WIDTHS[what][j]!)).join(" ")}
+            </Text>
+          </Clickable>
         ))
       ) : (
         <Text color={theme.muted}> (none yet — press n to create one)</Text>
       )}
-      <Text color={theme.muted}>
-        {"\n"}↑/↓ select · {HINTS[what]}
-      </Text>
+      <Text> </Text>
+      <Hints
+        items={[
+          { keys: "↑/↓", label: "select" },
+          ...HINTS[what].map(([keys, label, input]) => ({
+            keys,
+            label,
+            onPress: press && (() => press(input, input ? {} : { return: true })),
+          })),
+          { keys: "Esc", label: "back", onPress: press && (() => press("", { escape: true })) },
+        ]}
+        suffix={what === "skills" ? "   (edit SKILL.md files directly for long instructions)" : undefined}
+      />
     </Box>
   );
 }

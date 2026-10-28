@@ -85,7 +85,10 @@ export const ConfigSchema = z.object({
   defaultAgent:    z.string().optional(),
   permissions:     PermissionModeSchema.default("ask"),
   icons:           z.enum(["auto", "emoji", "ascii"]).default("auto"),
-  theme:           z.string().default("fox"),
+
+  /** Click, double click and wheel in the TUI (needs a terminal with SGR mouse reporting). */
+  mouse: z.boolean().default(true),
+  theme: z.string().default("fox"),
   limits: z
     .object({
       maxConcurrentAgents: z.number().int().positive().default(8),

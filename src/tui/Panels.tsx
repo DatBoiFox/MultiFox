@@ -6,8 +6,26 @@ import { commands } from "../commands";
 import { theme, formatDuration, progressBar, shortPath } from "./theme";
 import { wrap } from "./SessionView";
 import type { IconMode } from "./icons";
+import { Clickable, Hints, type Press } from "./Clickable";
 
-export function HomeView({ manager, iconMode }: { manager: AgentManager; iconMode: IconMode }) {
+const EXAMPLES: Array<[string, string]> = [
+  ["/new lead", "orchestrator that delegates to helpers"],
+  ["/new claude", "one agent per provider (or /new copilot)"],
+  ["/new ollama:qwen3-coder", "any BYOM provider:model"],
+  ["/new coder --worktree", "helper in its own git worktree"],
+  ["/new mock", "offline demo agent"],
+];
+
+export interface HomeViewProps {
+  manager: AgentManager;
+  iconMode: IconMode;
+
+  /** Put a command in the prompt without running it. */
+  fill?: (text: string) => void;
+  press?: Press;
+}
+
+export function HomeView({ manager, iconMode, fill, press }: HomeViewProps) {
   const c         = manager.config;
   const noProject = !existsSync(manager.paths.project.root);
   const untrusted = !projectTrusted(manager.paths);
@@ -22,27 +40,41 @@ export function HomeView({ manager, iconMode }: { manager: AgentManager; iconMod
         Type a message to talk to the default agent (
         <Text color={theme.accent}>{c.defaultAgent ?? c.defaultProvider}</Text>), or start specific ones:
       </Text>
-      <Text color={theme.muted}> /new lead orchestrator that delegates to helpers</Text>
-      <Text color={theme.muted}> /new claude | /new copilot one agent per provider</Text>
-      <Text color={theme.muted}> /new ollama:qwen3-coder any BYOM provider:model</Text>
-      <Text color={theme.muted}> /new coder --worktree helper in its own git worktree</Text>
-      <Text color={theme.muted}> /new mock offline demo agent</Text>
+      {EXAMPLES.map(([cmd, what]) => (
+        <Clickable key={cmd} onClick={() => fill?.(cmd)}>
+          <Text color={theme.muted}>
+            {"  "}
+            {cmd.padEnd(27)}
+            {what}
+          </Text>
+        </Clickable>
+      ))}
       <Text> </Text>
-      <Text>
-        <Text color={theme.accent}>Tab</Text> cycle windows · <Text color={theme.accent}>Alt+1..9</Text> jump ·{" "}
-        <Text color={theme.accent}>Ctrl+S</Text> status · <Text color={theme.accent}>Ctrl+T</Text> tasks ·{" "}
-        <Text color={theme.accent}>Esc</Text> interrupt · <Text color={theme.accent}>/help</Text> all commands
-      </Text>
+      <Hints
+        items={[
+          { keys: "Tab", label: "cycle windows", onPress: press && (() => press("", { tab: true })) },
+          { keys: "Alt+1..9", label: "jump" },
+          { keys: "Ctrl+S", label: "status", onPress: press && (() => press("s", { ctrl: true })) },
+          { keys: "Ctrl+T", label: "tasks", onPress: press && (() => press("t", { ctrl: true })) },
+          { keys: "Ctrl+N", label: "new agent", onPress: press && (() => press("n", { ctrl: true })) },
+          { keys: "Esc", label: "interrupt" },
+          { keys: "/help", label: "all commands", onPress: fill && (() => fill("/help")) },
+        ]}
+      />
       {untrusted ? (
-        <Text color={theme.warn}>
-          {"\n"}⚠ This project's .multifox config is not trusted: its MCP servers, providers, permissions and shell
-          settings are ignored. Review {shortPath(manager.paths.project.root, 50)} and run /trust to enable them.
-        </Text>
+        <Clickable onClick={() => fill?.("/trust")}>
+          <Text color={theme.warn}>
+            {"\n"}⚠ This project's .multifox config is not trusted: its MCP servers, providers, permissions and shell
+            settings are ignored. Review {shortPath(manager.paths.project.root, 50)} and run /trust to enable them.
+          </Text>
+        </Clickable>
       ) : null}
       {noProject ? (
-        <Text color={theme.warn}>
-          {"\n"}No .multifox/ in this project yet. Run /init to create config, agents, skills and mcp.json here.
-        </Text>
+        <Clickable onClick={() => fill?.("/init")}>
+          <Text color={theme.warn}>
+            {"\n"}No .multifox/ in this project yet. Run /init to create config, agents, skills and mcp.json here.
+          </Text>
+        </Clickable>
       ) : null}
     </Box>
   );
@@ -121,7 +153,7 @@ export function TasksView({ manager, width }: { manager: AgentManager; width: nu
   );
 }
 
-export function HelpView() {
+export function HelpView({ fill }: { fill?: (text: string) => void }) {
   const groups = [...new Set(commands.map((c) => c.group))];
 
   return (
@@ -134,10 +166,12 @@ export function HelpView() {
           {commands
             .filter((c) => c.group === g)
             .map((c) => (
-              <Text key={c.name}>
-                <Text color={theme.accent}>{c.usage.padEnd(58)}</Text>
-                <Text color={theme.muted}>{c.description}</Text>
-              </Text>
+              <Clickable key={c.name} onClick={() => fill?.(`/${c.name} `)}>
+                <Text>
+                  <Text color={theme.accent}>{c.usage.padEnd(58)}</Text>
+                  <Text color={theme.muted}>{c.description}</Text>
+                </Text>
+              </Clickable>
             ))}
         </Box>
       ))}
@@ -152,32 +186,41 @@ export function HelpView() {
         Esc interrupt agent / back · PgUp/PgDn scroll · Ctrl+O toggle thinking · y/n/a answer approvals (empty input) ·
         Ctrl+C twice to quit
       </Text>
+      <Text color={theme.muted}>
+        Mouse: click tabs, rows, buttons and key hints · double click opens a row · wheel scrolls · Shift+drag selects
+        text · --no-mouse turns it off
+      </Text>
     </Box>
   );
 }
 
-export function TextView({
-  title,
-  text,
-  width,
-  height,
-  scroll,
-}: {
+export interface TextViewProps {
   title: string;
   text: string;
   width: number;
   height: number;
   scroll: number;
-}) {
+  onClose?: () => void;
+}
+
+export function TextView({ title, text, width, height, scroll, onClose }: TextViewProps) {
   const lines = wrap(text, width - 2);
   const body  = Math.max(3, height - 2);
   const start = Math.min(scroll, Math.max(0, lines.length - body));
 
   return (
     <Box flexDirection="column" height={height}>
-      <Text bold color={theme.fox}>
-        {title} <Text color={theme.muted}>(Esc to close{lines.length > body ? ", PgUp/PgDn to scroll" : ""})</Text>
-      </Text>
+      <Box>
+        <Text bold color={theme.fox}>
+          {title}{" "}
+        </Text>
+        <Clickable onClick={onClose}>
+          <Text color={theme.muted}>
+            (<Text color={onClose ? theme.accent : theme.muted}>Esc</Text> to close
+            {lines.length > body ? ", PgUp/PgDn or wheel to scroll" : ""})
+          </Text>
+        </Clickable>
+      </Box>
       {lines.slice(start, start + body).map((l, i) => (
         <Text
           key={i}

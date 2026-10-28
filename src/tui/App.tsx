@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useApp, useInput, useWindowSize } from "ink";
+import { Box, Text, useApp, useInput, useWindowSize, type Key } from "ink";
 import type { AgentManager } from "../core/agent-manager";
 import type { CommandContext, UiController, View, WizardSpec } from "../commands/types";
 import { runCommand, completeCommand } from "../commands";
@@ -12,6 +12,7 @@ import { ManagerView, managerRows } from "./Manager";
 import { PromptLine, editLine, emptyLine, type LineState } from "./PromptLine";
 import { theme } from "./theme";
 import type { IconMode } from "./icons";
+import { Clickable, useWheel, type Press } from "./Clickable";
 import { resolveProviderRef } from "../registry/providers";
 
 export interface AppProps {
@@ -34,6 +35,9 @@ interface WizardState {
 }
 
 const BUSY_STATES = new Set(["thinking", "tool", "starting"]);
+
+// Unset fields read as "not pressed".
+const NO_KEY = {} as Key;
 
 export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const { exit }                        = useApp();
@@ -297,7 +301,8 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     }
   };
 
-  useInput((input, key) => {
+  // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
+  const handleKey = (input: string, key: Key, clicked = false) => {
     // Global shortcuts
     if (key.ctrl && input === "c") {
       if (line.value) {
@@ -401,14 +406,14 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
           ? manager.get(statusOrder[selected]?.id ?? "")
           : undefined;
 
-    if (!line.value && !wizard && approvalTarget?.pendingPermission && ["y", "n", "a"].includes(input)) {
+    if ((clicked || !line.value) && !wizard && approvalTarget?.pendingPermission && ["y", "n", "a"].includes(input)) {
       manager.resolvePermission(approvalTarget.id, input === "y" ? "yes" : input === "a" ? "always" : "no");
 
       return;
     }
 
     // List views: navigation and single-key actions (until the user starts typing a /command)
-    if (listView && !inputActive) {
+    if (listView && (clicked || !inputActive)) {
       if (input.startsWith("/") || input === ":") {
         const v = input === ":" ? "/" : input.replace(/[\r\n]+$/, "");
 
@@ -517,6 +522,36 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     if (next) {
       setLine(next);
     }
+  };
+
+  useInput((input, key) => handleKey(input, key));
+
+  // ── Mouse ───────────────────────────────────────────────────────────
+  const press: Press = (input, key = {}) => handleKey(input, { ...NO_KEY, ...key }, true);
+  const fill         = (text: string) => setLine({ value: text, cursor: text.length });
+
+  const selectTab = (tab: string) => {
+    if (tab === "home" || tab === "status" || tab === "tasks") {
+      setView({ kind: tab });
+    } else {
+      ui.openWindow(tab);
+    }
+  };
+
+  const selectRow = (count: number) => (i: number) => setSelected(Math.max(0, Math.min(count - 1, i)));
+
+  useWheel((dir) => {
+    const step = dir === "up" ? 3 : -3;
+
+    if (view.kind === "session") {
+      setScroll((s) => Math.max(0, s + step));
+    } else if (view.kind === "text") {
+      setScroll((s) => Math.max(0, s - step));
+    } else if (view.kind === "status" || view.kind === "manage") {
+      const count = view.kind === "status" ? statusOrder.length : mRows.length;
+
+      setSelected((s) => Math.max(0, Math.min(count - 1, s + (dir === "up" ? -1 : 1))));
+    }
   });
 
   // ── Layout ──────────────────────────────────────────────────────────
@@ -544,7 +579,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
   switch (view.kind) {
     case "home":
-      body = <HomeView manager={manager} iconMode={iconMode} />;
+      body = <HomeView manager={manager} iconMode={iconMode} fill={fill} press={press} />;
       break;
     case "session":
       body = activeAgent ? (
@@ -557,6 +592,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
           iconMode={iconMode}
           frame={frame}
           nameOf={nameOf}
+          onApprove={(answer) => manager.resolvePermission(activeAgent.id, answer)}
         />
       ) : null;
 
@@ -571,6 +607,8 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
           frame={frame}
           width={width}
           nameOf={nameOf}
+          onSelect={selectRow(statusOrder.length)}
+          press={press}
         />
       );
 
@@ -579,13 +617,33 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       body = <TasksView manager={manager} width={width} />;
       break;
     case "manage":
-      body = <ManagerView what={view.what} rows={mRows} selected={selected} paths={manager.paths} />;
+      body = (
+        <ManagerView
+          what={view.what}
+          rows={mRows}
+          selected={selected}
+          paths={manager.paths}
+          onSelect={selectRow(mRows.length)}
+          press={press}
+        />
+      );
+
       break;
     case "help":
-      body = <HelpView />;
+      body = <HelpView fill={fill} />;
       break;
     case "text":
-      body = <TextView title={view.title} text={view.text} width={width} height={bodyHeight} scroll={scroll} />;
+      body = (
+        <TextView
+          title={view.title}
+          text={view.text}
+          width={width}
+          height={bodyHeight}
+          scroll={scroll}
+          onClose={() => press("", { escape: true })}
+        />
+      );
+
       break;
   }
 
@@ -610,18 +668,27 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         pendingApprovals={manager.pendingPermissions().length}
         compact={compact}
       />
-      <TabBar windows={windowSnaps} view={view} iconMode={iconMode} frame={frame} />
+      <TabBar
+        windows={windowSnaps}
+        view={view}
+        iconMode={iconMode}
+        frame={frame}
+        onSelect={selectTab}
+        onClose={ui.closeWindow}
+      />
       <Box height={bodyHeight} flexDirection="column" overflow="hidden" paddingX={1}>
         {body}
       </Box>
       {notice ? (
-        <Text
-          color={{ info: theme.info, ok: theme.ok, warn: theme.warn, error: theme.err }[notice.level]}
-          wrap="truncate"
-        >
-          {notice.level === "error" ? "✖ " : notice.level === "ok" ? "✔ " : "• "}
-          {notice.text}
-        </Text>
+        <Clickable onClick={() => setNotice(undefined)}>
+          <Text
+            color={{ info: theme.info, ok: theme.ok, warn: theme.warn, error: theme.err }[notice.level]}
+            wrap="truncate"
+          >
+            {notice.level === "error" ? "✖ " : notice.level === "ok" ? "✔ " : "• "}
+            {notice.text}
+          </Text>
+        </Clickable>
       ) : null}
       <PromptLine
         line={line}
@@ -642,6 +709,11 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
             : undefined
         }
         width={width}
+        onPickSuggestion={(c) => fill(`/${c.name} `)}
+        onPickOption={(o) => void submit(o)}
+        onClickInput={(column) =>
+          listView && !inputActive ? fill("/") : setLine((l) => ({ ...l, cursor: Math.min(l.value.length, column) }))
+        }
       />
     </Box>
   );

@@ -3,6 +3,7 @@ import type { AgentRuntime } from "../core/agent-runtime";
 import type { TranscriptEntry } from "../core/types";
 import { theme, stateColor, formatDuration, formatTokens, shortPath, progressBar } from "./theme";
 import { agentIcon, stateBadge, type IconMode } from "./icons";
+import { Clickable } from "./Clickable";
 
 export interface Line {
   text: string;
@@ -133,9 +134,20 @@ export interface SessionViewProps {
   iconMode: IconMode;
   frame: number;
   nameOf: (id: string) => string;
+  onApprove?: (answer: "yes" | "no" | "always") => void;
 }
 
-export function SessionView({ agent, width, height, scroll, showThinking, iconMode, frame, nameOf }: SessionViewProps) {
+export function SessionView({
+  agent,
+  width,
+  height,
+  scroll,
+  showThinking,
+  iconMode,
+  frame,
+  nameOf,
+  onApprove,
+}: SessionViewProps) {
   const s          = agent.snapshot();
   const lines      = toLines(agent.transcript, width - 2, { showThinking, nameOf });
   const bodyHeight = Math.max(3, height - 2 - (s.pendingPermission ? 4 : 0));
@@ -187,10 +199,23 @@ export function SessionView({ agent, width, height, scroll, showThinking, iconMo
             </Text>
             <Text color={theme.muted}>{summarize(s.pendingPermission.input, width - 30)}</Text>
           </Text>
-          <Text>
-            <Text color={theme.ok}>[y]</Text> yes <Text color={theme.info}>[a]</Text> always this session{" "}
-            <Text color={theme.err}>[n]</Text> no
-          </Text>
+          <Box>
+            <Clickable marginRight={1} onClick={() => onApprove?.("yes")}>
+              <Text>
+                <Text color={theme.ok}>[y]</Text> yes
+              </Text>
+            </Clickable>
+            <Clickable marginRight={1} onClick={() => onApprove?.("always")}>
+              <Text>
+                <Text color={theme.info}>[a]</Text> always this session
+              </Text>
+            </Clickable>
+            <Clickable onClick={() => onApprove?.("no")}>
+              <Text>
+                <Text color={theme.err}>[n]</Text> no
+              </Text>
+            </Clickable>
+          </Box>
         </Box>
       ) : null}
     </Box>
