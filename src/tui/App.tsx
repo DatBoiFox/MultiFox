@@ -286,6 +286,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       { kind: "home" },
       ...liveWindows.map((id) => ({ kind: "session" as const, agentId: id })),
       { kind: "status" },
+      { kind: "tasks" },
     ];
 
     const idx = order.findIndex(
@@ -300,6 +301,9 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       setView(next);
     }
   };
+
+  const suggestions = !wizard ? completeCommand(line.value) : [];
+  const fill        = (text: string) => setLine({ value: text, cursor: text.length });
 
   // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
   const handleKey = (input: string, key: Key, clicked = false) => {
@@ -316,6 +320,11 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       lastCtrlC.current = Date.now();
 
       return notify("Press Ctrl+C again to quit (all agents will be stopped)", "warn");
+    }
+
+    // Tab completes the highlighted /command suggestion; otherwise it cycles windows.
+    if (key.tab && !key.shift && !clicked && suggestions.length) {
+      return fill(`/${suggestions[0]!.name} `);
     }
 
     if (key.tab) {
@@ -528,7 +537,6 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
   // ── Mouse ───────────────────────────────────────────────────────────
   const press: Press = (input, key = {}) => handleKey(input, { ...NO_KEY, ...key }, true);
-  const fill         = (text: string) => setLine({ value: text, cursor: text.length });
 
   const selectTab = (tab: string) => {
     if (tab === "home" || tab === "status" || tab === "tasks") {
@@ -562,7 +570,6 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   // Block characters draw on far more terminals than emoji, so only an explicit ascii choice (--ascii / icons: ascii) gets the plain fox.
   const asciiBanner  = manager.config.icons === "ascii";
   const headerHeight = bannerHeight(compact);
-  const suggestions  = !wizard ? completeCommand(line.value) : [];
   const footerHeight = 3 + (notice ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 1;
   const bodyHeight   = Math.max(5, rows - headerHeight - 1 - footerHeight - 1);
   const width        = Math.max(40, columns - 1);

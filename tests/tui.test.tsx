@@ -155,6 +155,54 @@ describe("App", () => {
     expect(lastFrame()).toContain("mock:mock-fox-1");
   });
 
+  it("completes the highlighted /command suggestion with Tab", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("/mode");
+    await wait(30);
+    expect(lastFrame()).toContain("/model [model]");
+    stdin.write("\t");
+    await wait(50);
+    expect(lastFrame()).toContain("/model ");
+    expect(lastFrame()).not.toContain("/model [model]"); // suggestions close once the command is filled in
+    expect(lastFrame()).toContain("Welcome to the den");
+    expect(lastFrame()).not.toContain("PROVIDER:MODEL");
+  });
+
+  it("cycles home → status → tasks → home with Tab", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("\t");
+    await wait(50);
+    expect(lastFrame()).toContain("No agents yet.");
+    stdin.write("\t");
+    await wait(50);
+    expect(lastFrame()).toContain("No tasks.");
+    stdin.write("\t");
+    await wait(50);
+    expect(lastFrame()).toContain("Welcome to the den");
+  });
+
   it("scrolls the banner away as a session fills the screen", async () => {
     const lines = process.env.LINES;
 
