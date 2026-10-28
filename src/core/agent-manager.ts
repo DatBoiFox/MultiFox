@@ -18,6 +18,7 @@ import { expandRecord } from "../config/secrets";
 import { writeJson } from "../registry/fs-utils";
 import { projectTrusted } from "../config/trust";
 import { getAdapter, type ProviderContext } from "../providers/provider";
+import { UsageService } from "../usage/service";
 
 export interface SpawnOptions {
   /** Agent template name, or a provider ref like "claude", "ollama:llama3.3". */
@@ -50,6 +51,9 @@ export class AgentManager extends EventEmitter {
   readonly bus: MessageBus;
   readonly board: TaskBoard;
   readonly locks: FileLocks;
+
+  /** Provider health and usage limits shown in the Den. */
+  readonly usage: UsageService;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, Set<string>>();
@@ -73,6 +77,8 @@ export class AgentManager extends EventEmitter {
     this.locks    = new FileLocks(stateDir, config.limits.lockTtlSeconds * 1000);
     this.board.on("change", () => this.changed());
     this.locks.on("change", () => this.changed());
+    this.usage = new UsageService({ paths: () => this.paths, config: () => this.config });
+    this.usage.on("change", () => this.changed());
 
     this.bus.on("message", (m) => {
       this.emit("message", m);
@@ -135,7 +141,7 @@ export class AgentManager extends EventEmitter {
     const ref  = resolveProviderRef(this.paths, spec.provider);
 
     if (!ref) {
-      throw new Error(`Unknown provider '${spec.provider}'. Add it with /providers or 'multifox provider add'.`);
+      throw new Error(`Unknown provider '${spec.provider}'. Add it with /den add or 'multifox provider add'.`);
     }
 
     const model =
@@ -226,7 +232,8 @@ export class AgentManager extends EventEmitter {
 
           return res.ok ? res : { ok: false, holder: this.agents.get(res.holder!)?.name ?? res.holder };
         },
-        emit: (ev) => runtime.handleEvent(ev),
+        emit:          (ev) => runtime.handleEvent(ev),
+        recordHeaders: (headers) => this.usage.recordHeaders(ref.name, headers),
       };
 
       runtime.attach(await adapter.createSession(ctx));
@@ -254,7 +261,7 @@ export class AgentManager extends EventEmitter {
         if (resolveProviderRef(this.paths, opts.agent)) {
           providerFromRef = opts.agent;
         } else {
-          throw new Error(`No agent or provider named '${opts.agent}'. See /agents and /providers.`);
+          throw new Error(`No agent or provider named '${opts.agent}'. See /agents and /den.`);
         }
       }
     } else if (this.config.defaultAgent) {

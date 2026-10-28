@@ -107,6 +107,15 @@ export const ConfigSchema = z.object({
       passSecrets: z.boolean().default(false),
     })
     .default({ timeoutMs: 120000, passSecrets: false }),
+  den: z
+    .object({
+      /** Providers whose live quota probe is on (reads the provider CLI's login, read-only). */
+      liveQuota: z.array(z.string()).default([]),
+
+      /** Re-check providers every few minutes while the Den is open. */
+      autoRefresh: z.boolean().default(true),
+    })
+    .default({ liveQuota: [], autoRefresh: true }),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

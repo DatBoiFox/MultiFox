@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeAll } from "vitest";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { render } from "ink-testing-library";
 import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
@@ -179,7 +180,7 @@ describe("App", () => {
     expect(lastFrame()).not.toContain("PROVIDER:MODEL");
   });
 
-  it("cycles home → status → tasks → home with Tab", async () => {
+  it("cycles home → status → tasks → den → home with Tab", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
 
@@ -198,6 +199,9 @@ describe("App", () => {
     stdin.write("\t");
     await wait(50);
     expect(lastFrame()).toContain("No tasks.");
+    stdin.write("\t");
+    await wait(50);
+    expect(lastFrame()).toContain("Den · Providers");
     stdin.write("\t");
     await wait(50);
     expect(lastFrame()).toContain("Welcome to the den");
@@ -248,7 +252,7 @@ describe("App", () => {
     }
   });
 
-  it("adds a BYOM provider through the /providers add wizard", async () => {
+  it("connects a custom provider through the /providers add wizard", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
 
@@ -269,9 +273,9 @@ describe("App", () => {
 
     await wait(50);
     await answer("/providers add");
-    expect(lastFrame()).toContain("Add provider (BYOM)");
+    expect(lastFrame()).toContain("Connect provider");
+    await answer("custom"); // preset
     await answer("lmstudio"); // name
-    await answer(""); // adapter: default openai-compat
     await answer("http://localhost:1234/v1"); // base URL
     await answer(""); // api key: default ${env:LMSTUDIO_API_KEY}
     await answer("qwen3"); // default model
@@ -286,7 +290,94 @@ describe("App", () => {
       defaultModel: "qwen3",
     });
 
-    expect(lastFrame()).toContain("Saved provider lmstudio");
+    expect(lastFrame()).toContain("Connected lmstudio");
+    expect(lastFrame()).toContain("Den · Providers");
+  });
+
+  it("connects from a preset and masks a typed API key", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project);
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    const answer = async (text: string) => {
+      stdin.write(text);
+      await wait(30);
+      stdin.write("\r");
+      await wait(60);
+    };
+
+    await wait(50);
+    await answer("/den add openrouter");
+    expect(lastFrame()).toContain("Connect provider · openrouter");
+    await answer(""); // name: openrouter
+    await answer(""); // base URL from the preset
+    stdin.write("sk-or-secret");
+    await wait(30);
+    expect(lastFrame()).not.toContain("sk-or-secret");
+    expect(lastFrame()).toContain("••••••••••••");
+    stdin.write("\r");
+    await wait(60);
+    await answer(""); // model
+    await answer(""); // scope
+
+    const { listProviders } = await import("../src/registry/providers");
+
+    expect(listProviders(paths).find((p) => p.name === "openrouter")?.def).toMatchObject({
+      type:         "openai-compat",
+      baseURL:      "https://openrouter.ai/api/v1",
+      apiKey:       "sk-or-secret",
+      defaultModel: "openrouter/auto",
+    });
+  });
+
+  it("opens the Den with /den, /providers and Ctrl+D, and Tab completes /den", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("/de");
+    await wait(30);
+    stdin.write("\t");
+    await wait(30);
+    expect(lastFrame()).toContain("/den ");
+    stdin.write("\r");
+    await wait(80);
+
+    const out = lastFrame()!;
+
+    expect(out).toContain("Den · Providers");
+    expect(out).toContain("+ Connect provider");
+    expect(out).toContain("claude");
+    expect(out).toContain("copilot");
+    expect(out).not.toMatch(/\* mock|~ mock/); // the built-in mock stays hidden
+    stdin.write("\u001b");
+    await wait(50);
+    expect(lastFrame()).toContain("Welcome to the den");
+    stdin.write("\u0004"); // Ctrl+D
+    await wait(50);
+    expect(lastFrame()).toContain("Den · Providers");
+    stdin.write("\u001b");
+    await wait(50);
+    stdin.write("/providers");
+    await wait(30);
+    stdin.write("\r");
+    await wait(50);
+    expect(lastFrame()).toContain("Den · Providers");
   });
 });
 
@@ -406,10 +497,6 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(60);
-    stdin.write("lmstudio");
-    await wait(30);
-    stdin.write("\r");
-    await wait(60);
     expect(strip(lastFrame()!)).toContain("options: ");
 
     const before = strip(lastFrame()!);
@@ -423,6 +510,58 @@ describe("Mouse", () => {
 
     await click(option, "options: ");
     expect(strip(lastFrame()!)).not.toBe(before);
-    expect(strip(lastFrame()!)).toContain("(3/");
+    expect(strip(lastFrame()!)).toContain("(2/");
+  });
+
+  it("drives the Den with clicks: tab, rows, details and connect presets", async () => {
+    const { lastFrame, click } = await setup();
+
+    await click("D den");
+    expect(lastFrame()).toContain("Den · Providers");
+    await wait(150); // let the provider checks finish
+    // A click selects a provider row and the detail pane follows it.
+    await click("copilot", "GitHub login");
+    expect(strip(lastFrame()!)).toContain("copilot · copilot · builtin");
+
+    // A double click opens the details page, like Enter.
+    await click("copilot", "GitHub login");
+    expect(lastFrame()).toContain("Den · copilot");
+    await click("Esc", "to close");
+    expect(lastFrame()).toContain("Den · Providers");
+
+    // The connect row shows presets; clicking one starts the wizard with it picked.
+    await click("+ Connect provider");
+    expect(lastFrame()).toContain("Connect a provider");
+    await click("[ollama]");
+    expect(lastFrame()).toContain("Connect provider · ollama");
+  });
+
+  it("toggles the live quota probe and refreshes from the Den", async () => {
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+
+    process.env.CLAUDE_CONFIG_DIR = join(tmpdir(), "mfox-no-claude-login"); // never touch the real login
+
+    try {
+      const { lastFrame, click, wheel } = await setup();
+
+      await click("D den");
+      expect(strip(lastFrame()!)).toMatch(/claude · claude/);
+      await wheel("down");
+      expect(strip(lastFrame()!)).toContain("copilot · copilot");
+      await wheel("up");
+      expect(strip(lastFrame()!)).toMatch(/claude · claude/);
+      await click("[l]");
+      expect(manager!.config.den.liveQuota).toContain("claude");
+      await click("l live quota");
+      expect(manager!.config.den.liveQuota).not.toContain("claude");
+      await click("r refresh");
+      expect(lastFrame()).toContain("Den · Providers");
+    } finally {
+      if (prev === undefined) {
+        delete process.env.CLAUDE_CONFIG_DIR;
+      } else {
+        process.env.CLAUDE_CONFIG_DIR = prev;
+      }
+    }
   });
 });

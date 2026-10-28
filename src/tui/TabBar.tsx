@@ -11,7 +11,7 @@ export interface TabBarProps {
   iconMode: IconMode;
   frame: number;
 
-  /** Click on a tab: "home", "status", "tasks" or an agent id. */
+  /** Click on a tab: "home", "status", "tasks", "den" or an agent id. */
   onSelect?: (tab: string) => void;
 
   /** Middle click on an agent tab. */
@@ -20,7 +20,7 @@ export interface TabBarProps {
 
 const BUSY = new Set(["thinking", "tool", "starting"]);
 
-/** Window tabs: [0 home] [1 agent] … [S status]. Alt+<n> jumps, Tab cycles, click switches. */
+/** Window tabs: [0 home] [1 agent] … [S status] [T tasks] [D den]. Alt+<n> jumps, Tab cycles, click switches. */
 export function TabBar({ windows, view, iconMode, frame, onSelect, onClose }: TabBarProps) {
   const activeId = view.kind === "session" ? view.agentId : undefined;
 
@@ -54,6 +54,7 @@ export function TabBar({ windows, view, iconMode, frame, onSelect, onClose }: Ta
       ))}
       <Tab label="S status" active={view.kind === "status"} onClick={() => onSelect?.("status")} />
       <Tab label="T tasks" active={view.kind === "tasks"} onClick={() => onSelect?.("tasks")} />
+      <Tab label="D den" active={view.kind === "den"} onClick={() => onSelect?.("den")} />
     </Box>
   );
 }

@@ -7,6 +7,7 @@ export type View =
   | { kind: "session"; agentId: string }
   | { kind: "status" }
   | { kind: "tasks" }
+  | { kind: "den" }
   | { kind: "manage"; what: ManageKind }
   | { kind: "help" }
   | { kind: "text"; title: string; text: string };
@@ -19,6 +20,9 @@ export interface WizardStep {
   optional?: boolean;
   when?: (answers: Record<string, string>) => boolean;
   validate?: (value: string, answers: Record<string, string>) => string | undefined;
+
+  /** Mask what is typed (API keys). */
+  secret?: boolean;
 }
 
 export interface WizardSpec {

@@ -168,43 +168,121 @@ export function mcpWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
   };
 }
 
-export function providerWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
+interface Preset {
+  /** Suggested provider name. */
+  name: string;
+  type: "openai-compat" | "claude" | "copilot";
+  baseURL?: string;
+
+  /** Env var the key is read from, or a literal placeholder key for local servers. */
+  keyEnv?: string;
+  literalKey?: string;
+  model?: string;
+}
+
+/** Ready-made settings for the connect wizard; "custom" asks for everything. */
+export const PROVIDER_PRESETS: Record<string, Preset> = {
+  claude:  { name: "claude", type: "claude", model: "claude-sonnet-5-5" },
+  copilot: { name: "copilot", type: "copilot" },
+  openai: {
+    name:    "openai",
+    type:    "openai-compat",
+    baseURL: "https://api.openai.com/v1",
+    keyEnv:  "OPENAI_API_KEY",
+    model:   "gpt-5",
+  },
+  openrouter: {
+    name:    "openrouter",
+    type:    "openai-compat",
+    baseURL: "https://openrouter.ai/api/v1",
+    keyEnv:  "OPENROUTER_API_KEY",
+    model:   "openrouter/auto",
+  },
+  ollama: {
+    name:       "ollama",
+    type:       "openai-compat",
+    baseURL:    "http://localhost:11434/v1",
+    literalKey: "ollama",
+    model:      "qwen3-coder",
+  },
+  lmstudio: { name: "lmstudio", type: "openai-compat", baseURL: "http://localhost:1234/v1", literalKey: "lm-studio" },
+  azure: {
+    name:    "azure",
+    type:    "openai-compat",
+    baseURL: "https://<resource>.openai.azure.com/openai/v1",
+    keyEnv:  "AZURE_OPENAI_API_KEY",
+  },
+  custom: { name: "", type: "openai-compat" },
+};
+
+/** Connect a provider from a preset: Claude, Copilot, OpenAI, OpenRouter, local servers or any OpenAI-compatible endpoint. */
+export function connectWizard(paths: MultiFoxPaths, done: (name: string) => void, picked?: string): WizardSpec {
+  const preset = (a: Record<string, string>) =>
+    PROVIDER_PRESETS[a.preset ?? picked ?? "custom"] ?? PROVIDER_PRESETS.custom!;
+
+  const isCompat = (a: Record<string, string>) => preset(a).type === "openai-compat";
+
   return {
-    title: "Add provider (BYOM)",
+    title: picked ? `Connect provider · ${picked}` : "Connect provider",
     steps: [
-      { key: "name", prompt: "Provider name (e.g. lmstudio, openrouter, azure)", validate: validName },
-      { key: "type", prompt: "Adapter", options: ["openai-compat", "claude", "copilot"], default: "openai-compat" },
       {
-        key:    "baseURL",
-        prompt: "Base URL (e.g. http://localhost:1234/v1)",
-        when:   (a) => a.type === "openai-compat",
+        key:     "preset",
+        prompt:  "What do you want to connect?",
+        options: Object.keys(PROVIDER_PRESETS),
+        default: "openai",
+        when:    () => !picked,
+        validate: (v) =>
+          v in PROVIDER_PRESETS ? undefined : `Pick one of: ${Object.keys(PROVIDER_PRESETS).join(", ")}`,
+      },
+      {
+        key:      "name",
+        prompt:   "Name it (used in /new <name>)",
+        default:  (a) => preset(a).name || undefined,
+        validate: validName,
+      },
+      {
+        key:      "baseURL",
+        prompt:   "Base URL (OpenAI-compatible, usually ends in /v1)",
+        when:     isCompat,
+        default:  (a) => preset(a).baseURL,
+        validate: (v) => (/^https?:\/\/[^<>\s]+$/.test(v) ? undefined : "Enter a full http(s) URL"),
       },
       {
         key:      "apiKey",
-        prompt:   "API key — prefer a reference like ${env:MY_KEY}",
+        prompt:   "API key: paste it, or keep the ${env:…} reference (recommended)",
+        secret:   true,
         optional: true,
-        default: (a) =>
-          a.type === "openai-compat" ? `\${env:${a.name!.toUpperCase().replace(/-/g, "_")}_API_KEY}` : undefined,
+        when:     (a) => isCompat(a) && !preset(a).literalKey,
+        default:  (a) => `\${env:${preset(a).keyEnv ?? `${a.name!.toUpperCase().replace(/-/g, "_")}_API_KEY`}}`,
       },
-      { key: "defaultModel", prompt: "Default model", optional: true },
+      {
+        key:      "apiKey",
+        prompt:   "GitHub token (blank = use the Copilot CLI login)",
+        secret:   true,
+        optional: true,
+        when:     (a) => preset(a).type === "copilot",
+      },
+      { key: "defaultModel", prompt: "Default model", optional: true, default: (a) => preset(a).model },
       { key: "scope", prompt: "Save to", options: ["global", "project"], default: "global" },
     ],
     onDone(a) {
+      const p = preset(a);
+
       const file = saveProvider(
         paths,
         a.name!,
         {
-          type:         a.type as "openai-compat",
-          baseURL:      a.baseURL || undefined,
-          apiKey:       a.apiKey || undefined,
+          type:         p.type,
+          baseURL:      p.type === "openai-compat" ? a.baseURL : undefined,
+          apiKey:       a.apiKey || p.literalKey || undefined,
           defaultModel: a.defaultModel || undefined,
         },
         a.scope as "global",
       );
 
-      done();
+      done(a.name!);
 
-      return `Saved provider ${a.name} → ${file}. Test with /providers test ${a.name}, start with /new ${a.name}`;
+      return `Connected ${a.name} → ${file}. Start it with /new ${a.name}`;
     },
   };
 }

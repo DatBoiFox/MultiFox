@@ -1,6 +1,6 @@
 import type { Command, CommandContext, ManageKind } from "./types";
 import { parseArgs, stripFlags, textAfter } from "./parse";
-import { agentWizard, mcpWizard, providerWizard, skillWizard } from "./wizards";
+import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard } from "./wizards";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
 import { listMcp, removeMcp, setMcpDisabled } from "../registry/mcp";
@@ -10,6 +10,8 @@ import { getAdapter } from "../providers/provider";
 import { trustProject, untrustProject } from "../config/trust";
 import { AGENT_NAME_RE } from "../config/schema";
 import YAML from "yaml";
+import type { ProviderStatus } from "../usage/types";
+import { formatReset } from "../usage/resets";
 
 const VALUE_FLAGS = ["name", "model", "provider", "workspace", "scope", "permissions"];
 
@@ -177,6 +179,77 @@ export const commands: Command[] = [
     description: "Go to the home screen",
     run(_a, ctx) {
       ctx.ui.setView({ kind: "home" });
+    },
+  },
+
+  // Before /deny so that Tab on "/de" completes /den.
+  {
+    name:    "den",
+    aliases: ["providers", "provider"],
+    group:   "Manage",
+    usage:   "/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | rm <name>]",
+    description:
+      "Providers dashboard: connected models, usage limits and resets; connect Claude, Copilot, OpenAI, OpenRouter, Ollama or any BYOM",
+    async run(args, ctx) {
+      const [sub, name, value] = args.positional;
+      const usage              = ctx.manager.usage;
+
+      if (sub === "test") {
+        const ref = name && resolveProviderRef(ctx.manager.paths, name);
+
+        if (!ref) {
+          throw new Error("Usage: /den test <name> [model]");
+        }
+
+        ctx.ui.notify(`Testing ${ref.name}…`);
+
+        const adapter = await getAdapter(ref.def.type);
+        const res     = adapter.test ? await adapter.test(ref.def, value ?? ref.model) : "no test available";
+
+        void usage.refresh(ref.name, true);
+        ctx.ui.setView({ kind: "text", title: `Provider test · ${ref.name}`, text: res });
+
+        return;
+      }
+
+      if (sub === "refresh") {
+        void usage.refresh(name, true);
+        ctx.ui.setView({ kind: "den" });
+
+        return;
+      }
+
+      if (sub === "live") {
+        if (!name || (value !== "on" && value !== "off")) {
+          throw new Error("Usage: /den live <name> on|off");
+        }
+
+        setLiveQuota(ctx, name, value === "on");
+
+        return;
+      }
+
+      if (sub === "show") {
+        const p = name && usage.providers().find((x) => x.name === name);
+
+        if (!p) {
+          throw new Error(`Usage: /den show <name>`);
+        }
+
+        ctx.ui.setView({
+          kind:  "text",
+          title: `Den · ${p.name}`,
+          text:  describeProvider(usage.status(p), YAML.stringify({ [p.name]: p.def })),
+        });
+
+        return;
+      }
+
+      if (sub === "rm" || sub === "remove") {
+        usage.forget(name ?? "");
+      }
+
+      manage("providers", args, ctx);
     },
   },
   {
@@ -364,34 +437,6 @@ export const commands: Command[] = [
     },
   },
   {
-    name:        "providers",
-    aliases:     ["provider"],
-    group:       "Manage",
-    usage:       "/providers [add | rm <name> | test <name> [model]]",
-    description: "Model providers: Claude, Copilot, and BYOM (any OpenAI-compatible endpoint)",
-    async run(args, ctx) {
-      if (args.positional[0] === "test") {
-        const name = args.positional[1];
-        const ref  = name && resolveProviderRef(ctx.manager.paths, name);
-
-        if (!ref) {
-          throw new Error("Usage: /providers test <name> [model]");
-        }
-
-        ctx.ui.notify(`Testing ${ref.name}…`);
-
-        const adapter = await getAdapter(ref.def.type);
-        const res     = adapter.test ? await adapter.test(ref.def, args.positional[2] ?? ref.model) : "no test available";
-
-        ctx.ui.setView({ kind: "text", title: `Provider test · ${ref.name}`, text: res });
-
-        return;
-      }
-
-      manage("providers", args, ctx);
-    },
-  },
-  {
     name:        "config",
     group:       "Manage",
     usage:       "/config [key value] [--global]",
@@ -483,6 +528,55 @@ export const commands: Command[] = [
   },
 ];
 
+/** Turn the live quota probe for a provider on or off (global config). */
+function setLiveQuota(ctx: CommandContext, name: string, on: boolean): void {
+  const cfg  = ctx.manager.config;
+  const list = cfg.den.liveQuota.filter((n) => n !== name).concat(on ? [name] : []);
+
+  setConfigValue(ctx.manager.paths, "den.liveQuota", list, "global");
+  cfg.den.liveQuota = list;
+  ctx.reload();
+  void ctx.manager.usage.refresh(name, true);
+  ctx.ui.notify(on ? `Live quota on for ${name}` : `Live quota off for ${name}`, "ok");
+}
+
+/** Plain-text detail page for one provider. */
+function describeProvider(s: ProviderStatus, yaml: string): string {
+  const lines = [
+    `${s.name} · ${s.type} · ${s.scope}${s.plan ? ` · ${s.plan}` : ""}`,
+    `State: ${s.state}${s.error ? ` (${s.error})` : ""}`,
+    "",
+  ];
+
+  for (const m of s.meters) {
+    const pct = m.usedPercent === undefined ? "" : ` ${Math.round(m.usedPercent)}% used`;
+
+    lines.push(
+      `${m.label}:${pct}${m.detail ? ` · ${m.detail}` : ""}${m.resetsAt ? ` · ${formatReset(m.resetsAt, Date.now(), m.resetVerb)}` : ""}${m.note ? ` · ${m.note}` : ""}`,
+    );
+  }
+
+  if (s.meters.length) {
+    lines.push("");
+  }
+
+  for (const [k, v] of s.facts) {
+    lines.push(`${k}: ${v}`);
+  }
+
+  if (s.live !== "unsupported") {
+    lines.push(`Live quota: ${s.live} (${s.liveSource})`);
+  }
+
+  if (s.models?.length) {
+    lines.push("", `Models (${s.models.length}):`, ...s.models.map((m) => `  ${m}`));
+  }
+
+  lines.push("", "Config:", yaml);
+
+  return lines.join("\n");
+}
+
 function manage(
   what: ManageKind,
   { positional, flags }: { positional: string[]; flags: Record<string, string | true> },
@@ -492,12 +586,35 @@ function manage(
   const paths       = ctx.manager.paths;
   const scope       = scopeOf(flags);
 
+  // Providers live in the Den.
+  const home = (): void => ctx.ui.setView(what === "providers" ? { kind: "den" } : { kind: "manage", what });
+
   if (!sub) {
-    return ctx.ui.setView({ kind: "manage", what });
+    return home();
+  }
+
+  if (what === "providers" && (sub === "new" || sub === "add" || sub === "connect")) {
+    if (name && !(name in PROVIDER_PRESETS)) {
+      throw new Error(`Unknown preset '${name}'. Try: ${Object.keys(PROVIDER_PRESETS).join(", ")}`);
+    }
+
+    ctx.ui.startWizard(
+      connectWizard(
+        paths,
+        (saved) => {
+          ctx.reload();
+          ctx.ui.setView({ kind: "den" });
+          void ctx.manager.usage.refresh(saved, true);
+        },
+        name,
+      ),
+    );
+
+    return;
   }
 
   if (sub === "new" || sub === "add") {
-    const wiz = { agents: agentWizard, skills: skillWizard, mcp: mcpWizard, providers: providerWizard }[what];
+    const wiz = { agents: agentWizard, skills: skillWizard, mcp: mcpWizard }[what as Exclude<ManageKind, "providers">];
 
     ctx.ui.startWizard(wiz(paths, () => ctx.reload()));
 
@@ -519,7 +636,7 @@ function manage(
             : removeProvider(paths, name, scope === "project" && !flags.scope && !flags.global ? "global" : scope);
 
     ctx.ui.notify(ok ? `Removed ${name}` : `${name} not found in ${scope} scope`, ok ? "ok" : "warn");
-    ctx.ui.setView({ kind: "manage", what });
+    home();
 
     return;
   }

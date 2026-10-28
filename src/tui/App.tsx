@@ -9,6 +9,7 @@ import { SessionView, toLines, transcriptRows } from "./SessionView";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
+import { DenView, denRows } from "./DenView";
 import { PromptLine, editLine, emptyLine, type LineState } from "./PromptLine";
 import { theme } from "./theme";
 import type { IconMode } from "./icons";
@@ -77,6 +78,26 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       clearInterval(timer);
     };
   }, [manager]);
+
+  // The Den checks providers when it opens and then every few minutes while it stays open.
+  useEffect(() => {
+    if (view.kind !== "den") {
+      return;
+    }
+
+    void manager.usage.refresh();
+
+    const tick = setInterval(() => setTick((t) => t + 1), 15_000);
+
+    const poll = manager.config.den.autoRefresh
+      ? setInterval(() => void manager.usage.refresh(undefined, true), 5 * 60_000)
+      : undefined;
+
+    return () => {
+      clearInterval(tick);
+      clearInterval(poll);
+    };
+  }, [view.kind, manager]);
 
   useEffect(() => {
     if (!notice) {
@@ -274,12 +295,15 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     view.kind === "status" ||
     view.kind === "manage" ||
     view.kind === "tasks" ||
+    view.kind === "den" ||
     view.kind === "help" ||
     view.kind === "text";
 
   const inputActive = Boolean(wizard) || !listView || line.value.length > 0;
   const statusOrder = orderAgents(manager.snapshots());
   const mRows       = view.kind === "manage" ? managerRows(view.what, manager.paths, iconMode) : [];
+  const dRows       = view.kind === "den" ? denRows(manager) : [];
+  const runCmd      = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
 
   const cycle = (dir: 1 | -1) => {
     const order: View[] = [
@@ -287,6 +311,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       ...liveWindows.map((id) => ({ kind: "session" as const, agentId: id })),
       { kind: "status" },
       { kind: "tasks" },
+      { kind: "den" },
     ];
 
     const idx = order.findIndex(
@@ -353,6 +378,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
     if (key.ctrl && input === "t") {
       return setView({ kind: "tasks" });
+    }
+
+    if (key.ctrl && input === "d") {
+      return setView({ kind: "den" });
     }
 
     if (key.ctrl && input === "o") {
@@ -429,7 +458,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         return setLine({ value: v, cursor: v.length });
       }
 
-      const count = view.kind === "status" ? statusOrder.length : mRows.length;
+      const count = view.kind === "status" ? statusOrder.length : view.kind === "den" ? dRows.length : mRows.length;
 
       if (key.upArrow) {
         return view.kind === "text" ? setScroll((s) => Math.max(0, s - 1)) : setSelected((s) => Math.max(0, s - 1));
@@ -494,7 +523,49 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         }
 
         if (view.what === "providers" && input === "t") {
-          return run(`/providers test ${r.name}`);
+          return run(`/den test ${r.name}`);
+        }
+      }
+
+      if (view.kind === "den") {
+        const r = dRows[selected];
+
+        if (input === "c" || input === "n" || (key.return && r?.kind === "connect")) {
+          return runCmd("/den add");
+        }
+
+        if (input === "r") {
+          return void manager.usage.refresh(undefined, true);
+        }
+
+        if (r?.kind !== "provider") {
+          return;
+        }
+
+        const s = r.status;
+
+        if (key.return) {
+          return runCmd(`/den show ${s.name}`);
+        }
+
+        if (input === "t") {
+          return runCmd(`/den test ${s.name}`);
+        }
+
+        if (input === "l") {
+          if (s.live === "unsupported") {
+            return notify(`${s.name} has no live quota probe; its limits come from response headers`, "warn");
+          }
+
+          return runCmd(`/den live ${s.name} ${s.live === "on" ? "off" : "on"}`);
+        }
+
+        if (input === "d") {
+          if (s.scope === "builtin") {
+            return notify("Built-in providers cannot be removed (override them with /den add)", "warn");
+          }
+
+          return runCmd(`/den rm ${s.name} --scope ${s.scope}`);
         }
       }
 
@@ -539,7 +610,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const press: Press = (input, key = {}) => handleKey(input, { ...NO_KEY, ...key }, true);
 
   const selectTab = (tab: string) => {
-    if (tab === "home" || tab === "status" || tab === "tasks") {
+    if (tab === "home" || tab === "status" || tab === "tasks" || tab === "den") {
       setView({ kind: tab });
     } else {
       ui.openWindow(tab);
@@ -555,8 +626,8 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       setScroll((s) => Math.max(0, s + step));
     } else if (view.kind === "text") {
       setScroll((s) => Math.max(0, s - step));
-    } else if (view.kind === "status" || view.kind === "manage") {
-      const count = view.kind === "status" ? statusOrder.length : mRows.length;
+    } else if (view.kind === "status" || view.kind === "manage" || view.kind === "den") {
+      const count = view.kind === "status" ? statusOrder.length : view.kind === "den" ? dRows.length : mRows.length;
 
       setSelected((s) => Math.max(0, Math.min(count - 1, s + (dir === "up" ? -1 : 1))));
     }
@@ -648,6 +719,21 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       break;
     case "tasks":
       body = <TasksView manager={manager} width={width} />;
+      break;
+    case "den":
+      body = (
+        <DenView
+          rows={dRows}
+          selected={selected}
+          snapshots={snapshots}
+          width={width}
+          ascii={iconMode === "ascii"}
+          onSelect={selectRow(dRows.length)}
+          onConnect={(preset) => runCmd(`/den add${preset ? ` ${preset}` : ""}`)}
+          press={press}
+        />
+      );
+
       break;
     case "manage":
       body = (

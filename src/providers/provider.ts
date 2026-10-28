@@ -29,6 +29,9 @@ export interface ProviderContext {
   /** Advisory file-lock check before a write. */
   checkWrite(path: string): { ok: boolean; holder?: string };
   emit(event: AgentEvent): void;
+
+  /** Pass response headers so the Den can show rate limits (only rate-limit headers are kept). */
+  recordHeaders?(headers: Headers): void;
 }
 
 export interface ProviderSession {

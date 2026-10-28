@@ -50,7 +50,21 @@ multifox provider add openrouter --base-url https://openrouter.ai/api/v1 --api-k
 multifox provider test lmstudio
 ```
 
-In the TUI, `/providers` then `n` opens the same wizard.
+### The Den: providers dashboard
+
+`/den` (or `/providers`, `Ctrl+D`, or the `D den` tab) opens the Den. It lists every provider with its health, plan, usage limits and reset times, models and what this session spent on it. From there you can connect new providers (`c`, or `/den add [claude|copilot|openai|openrouter|ollama|lmstudio|azure|custom]`), test (`t`), refresh (`r`) and remove (`d`) them. The wizard masks typed keys, but `${env:VAR}` references are still the recommended way to store them.
+
+What each card shows:
+
+| Provider | Shown by default | With live quota (`l`, opt-in) |
+|---|---|---|
+| `claude` | Auth mode and plan from the Claude Code login | 5-hour session and weekly limits and extra-usage credits |
+| `copilot` | Where the GitHub token comes from | Plan and premium-request quota with reset date |
+| OpenAI and other BYOM endpoints | Reachability, latency, models, plus per-minute rate limits taken from the headers of real requests | — |
+| OpenRouter | Credit limit, remaining balance and spend (official `/api/v1/key`) | — |
+| Ollama | Installed models, and loaded models with VRAM use and unload time | — |
+
+The live quota probes use undocumented endpoints (`api.anthropic.com/api/oauth/usage`, `api.github.com/copilot_internal/user`), so they are off until you turn them on per provider. They read the existing CLI login read-only and never refresh or store tokens. Turning one on writes the provider name to `den.liveQuota` in the global `config.yaml`. Anthropic and OpenAI have no API for credit balances, so the Den points you to their consoles instead.
 
 For BYOM agents, MultiFox runs the agent loop itself. It provides built-in tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `bash`), the collaboration tools and any MCP servers you attach. Claude and Copilot bring their own tools; MultiFox adds the collaboration tools to them.
 
@@ -60,10 +74,10 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 
 | Key | Action |
 |---|---|
-| `Tab` / `Shift+Tab` | cycle home → agent windows → status |
+| `Tab` / `Shift+Tab` | cycle home → agent windows → status → tasks → den |
 | `Alt+1..9`, `Alt+0` | jump to window *n* / home |
 | `Ctrl+N` / `Ctrl+W` | new agent window / close window (the agent keeps running) |
-| `Ctrl+S` / `Ctrl+T` | status board / task board + locks + message bus |
+| `Ctrl+S` / `Ctrl+T` / `Ctrl+D` | status board / task board + locks + message bus / Den (providers) |
 | `Esc` | interrupt the agent in the window, or go back |
 | `PgUp` / `PgDn` | scroll the transcript |
 | `Ctrl+O` | show or hide thinking |

@@ -107,9 +107,11 @@ export function PromptLine({
   onPickOption,
   onClickInput,
 }: PromptLineProps) {
-  const before = line.value.slice(0, line.cursor);
-  const at     = line.value[line.cursor] ?? " ";
-  const after  = line.value.slice(line.cursor + 1);
+  // Secret wizard steps show dots, unless the value is an ${env:NAME} reference.
+  const shown  = wizard?.step.secret && !line.value.startsWith("${") ? "•".repeat(line.value.length) : line.value;
+  const before = shown.slice(0, line.cursor);
+  const at     = shown[line.cursor] ?? " ";
+  const after  = shown.slice(line.cursor + 1);
 
   return (
     <Box flexDirection="column">

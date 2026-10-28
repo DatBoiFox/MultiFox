@@ -82,16 +82,20 @@ class OpenAICompatSession implements ProviderSession {
     for (let turn = 0; turn < ctx.maxTurns; turn++) {
       ctx.emit({ type: "status", state: "thinking" });
 
-      const stream = await this.api.chat.completions.create(
-        {
-          model,
-          messages:       this.messages,
-          tools:          tools.length ? tools : undefined,
-          stream:         true,
-          stream_options: { include_usage: true },
-        },
-        { signal: this.abort.signal },
-      );
+      const { data: stream, response } = await this.api.chat.completions
+        .create(
+          {
+            model,
+            messages:       this.messages,
+            tools:          tools.length ? tools : undefined,
+            stream:         true,
+            stream_options: { include_usage: true },
+          },
+          { signal: this.abort.signal },
+        )
+        .withResponse();
+
+      ctx.recordHeaders?.(response.headers);
 
       let text    = "";
       const calls = new Map<number, { id: string; name: string; args: string }>();
