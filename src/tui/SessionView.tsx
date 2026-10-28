@@ -124,6 +124,11 @@ export function toLines(
   return lines;
 }
 
+/** Transcript rows a session view of this height has, below its two header lines. */
+export function transcriptRows(height: number, pendingPermission: boolean): number {
+  return Math.max(3, height - 2 - (pendingPermission ? 4 : 0));
+}
+
 export interface SessionViewProps {
   agent: AgentRuntime;
   width: number;
@@ -133,12 +138,25 @@ export interface SessionViewProps {
   iconMode: IconMode;
   frame: number;
   nameOf: (id: string) => string;
+
+  /** Precomputed toLines() output, when the caller already needed it. */
+  lines?: Line[];
 }
 
-export function SessionView({ agent, width, height, scroll, showThinking, iconMode, frame, nameOf }: SessionViewProps) {
+export function SessionView({
+  agent,
+  width,
+  height,
+  scroll,
+  showThinking,
+  iconMode,
+  frame,
+  nameOf,
+  lines: given,
+}: SessionViewProps) {
   const s          = agent.snapshot();
-  const lines      = toLines(agent.transcript, width - 2, { showThinking, nameOf });
-  const bodyHeight = Math.max(3, height - 2 - (s.pendingPermission ? 4 : 0));
+  const lines      = given ?? toLines(agent.transcript, width - 2, { showThinking, nameOf });
+  const bodyHeight = transcriptRows(height, Boolean(s.pendingPermission));
   const maxScroll  = Math.max(0, lines.length - bodyHeight);
   const offset     = Math.min(scroll, maxScroll);
   const visible    = lines.slice(Math.max(0, lines.length - bodyHeight - offset), lines.length - offset);

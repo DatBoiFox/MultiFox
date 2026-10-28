@@ -6,7 +6,7 @@ import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
 import { App } from "../src/tui/App";
-import { Banner } from "../src/tui/Banner";
+import { Banner, FOX_BLOCKS, bannerHeight } from "../src/tui/Banner";
 import { StatusBoard } from "../src/tui/StatusBoard";
 import type { AgentSnapshot } from "../src/core/types";
 
@@ -40,11 +40,29 @@ describe("Banner", () => {
 
     const out = lastFrame()!;
 
-    expect(out).toContain("/\\     /\\");
+    expect(out).toContain(FOX_BLOCKS[2]);
     expect(out).toContain("MultiFox");
     expect(out).toContain("v1.2.3");
     expect(out).toContain("/work/den");
     expect(out).toContain("claude:claude-sonnet-5-5");
+  });
+
+  it("shows the plain fox in ascii mode", () => {
+    const props = { version: "1", cwd: "/w", model: "m", agents: 0, working: 0, pendingApprovals: 0 };
+
+    expect(render(<Banner {...props} ascii />).lastFrame()).toContain("/\\     /\\");
+    expect(bannerHeight(true)).toBe(1);
+    expect(bannerHeight(false)).toBe(FOX_BLOCKS.length);
+  });
+
+  it("scrolls rows off the top and disappears once fully scrolled", () => {
+    const props  = { version: "1", cwd: "/w", model: "m", agents: 0, working: 0, pendingApprovals: 0 };
+    const partly = render(<Banner {...props} scrolled={2} />).lastFrame()!;
+
+    expect(partly.split("\n")).toHaveLength(FOX_BLOCKS.length - 2);
+    expect(partly).not.toContain(FOX_BLOCKS[0]);
+    expect(partly).toContain(FOX_BLOCKS[2]);
+    expect(render(<Banner {...props} scrolled={FOX_BLOCKS.length} />).lastFrame()).toBe("");
   });
 });
 
@@ -133,6 +151,51 @@ describe("App", () => {
     await wait(150);
     expect(lastFrame()).toContain("PROVIDER:MODEL");
     expect(lastFrame()).toContain("mock:mock-fox-1");
+  });
+
+  it("scrolls the banner away as a session fills the screen", async () => {
+    const lines = process.env.LINES;
+
+    process.env.LINES = "40"; // tall enough for the full banner (the test stdout has no rows)
+
+    try {
+      env = tempEnv();
+      mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+      const { config, paths } = loadConfig(env.project);
+
+      manager = new AgentManager(config, paths, env.project);
+
+      const { lastFrame, stdin } = render(
+        <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+      );
+
+      const send = async (text: string) => {
+        stdin.write(text);
+        await wait(30);
+        stdin.write("\r");
+        await wait(200);
+        await manager!.find("mock")!.waitForIdle();
+        await wait(150);
+      };
+
+      await wait(50);
+      await send("/new mock hello");
+      expect(lastFrame()).toContain(FOX_BLOCKS[0]);
+
+      for (let i = 0; i < 4; i++) {
+        await send(`again ${i}`);
+      }
+
+      expect(lastFrame()).not.toContain(FOX_BLOCKS[0]);
+      expect(lastFrame()).not.toContain("multi-agent harness");
+    } finally {
+      if (lines === undefined) {
+        delete process.env.LINES;
+      } else {
+        process.env.LINES = lines;
+      }
+    }
   });
 
   it("adds a BYOM provider through the /providers add wizard", async () => {
