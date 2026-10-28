@@ -3,6 +3,8 @@ import type { AgentState } from "../core/types";
 export const theme = {
   fox:      "#ff8c1a",
   foxLight: "#ffb366",
+  foxDark:  "#b34d00",
+  foxCream: "#fff0dc",
   accent:   "#ffd166",
   muted:    "gray",
   ok:       "green",

@@ -3,9 +3,9 @@ import { Box, Text, useApp, useInput, useWindowSize, type Key } from "ink";
 import type { AgentManager } from "../core/agent-manager";
 import type { CommandContext, UiController, View, WizardSpec } from "../commands/types";
 import { runCommand, completeCommand } from "../commands";
-import { Banner } from "./Banner";
+import { Banner, bannerHeight } from "./Banner";
 import { TabBar } from "./TabBar";
-import { SessionView } from "./SessionView";
+import { SessionView, toLines, transcriptRows } from "./SessionView";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
@@ -555,10 +555,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   });
 
   // ── Layout ──────────────────────────────────────────────────────────
-  const snapshots    = manager.snapshots();
-  const windowSnaps  = liveWindows.map((id) => manager.get(id)!.snapshot());
-  const compact      = rows < 32;
-  const headerHeight = compact ? 1 : 5;
+  const snapshots   = manager.snapshots();
+  const windowSnaps = liveWindows.map((id) => manager.get(id)!.snapshot());
+  const compact     = rows < 32;
+
+  // Block characters draw on far more terminals than emoji, so only an explicit ascii choice (--ascii / icons: ascii) gets the plain fox.
+  const asciiBanner  = manager.config.icons === "ascii";
+  const headerHeight = bannerHeight(compact);
   const suggestions  = !wizard ? completeCommand(line.value) : [];
   const footerHeight = 3 + (notice ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 1;
   const bodyHeight   = Math.max(5, rows - headerHeight - 1 - footerHeight - 1);
@@ -575,6 +578,28 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
   const nameOf = (id: string) => (id === "user" ? "user" : (manager.get(id)?.name ?? id));
 
+  // In a session the banner sits on top of the transcript, so it scrolls off as output grows
+  // (and comes back when scrolling up), handing its rows to the transcript.
+  const sessionLines =
+    view.kind === "session" && activeAgent
+      ? toLines(activeAgent.transcript, width - 2, { showThinking, nameOf })
+      : undefined;
+
+  const bannerScrolled =
+    sessionLines && activeAgent
+      ? Math.min(
+          headerHeight,
+          Math.max(
+            0,
+            sessionLines.length -
+              scroll -
+              transcriptRows(bodyHeight, Boolean(activeAgent.snapshot().pendingPermission)),
+          ),
+        )
+      : 0;
+
+  const mainHeight = bodyHeight + bannerScrolled;
+
   let body: React.ReactNode;
 
   switch (view.kind) {
@@ -586,9 +611,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         <SessionView
           agent={activeAgent}
           width={width}
-          height={bodyHeight}
+          height={mainHeight}
           scroll={scroll}
           showThinking={showThinking}
+          lines={sessionLines}
           iconMode={iconMode}
           frame={frame}
           nameOf={nameOf}
@@ -667,6 +693,8 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         working={agents.filter((a) => BUSY_STATES.has(a.state)).length}
         pendingApprovals={manager.pendingPermissions().length}
         compact={compact}
+        ascii={asciiBanner}
+        scrolled={bannerScrolled}
       />
       <TabBar
         windows={windowSnaps}
@@ -676,7 +704,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         onSelect={selectTab}
         onClose={ui.closeWindow}
       />
-      <Box height={bodyHeight} flexDirection="column" overflow="hidden" paddingX={1}>
+      <Box height={mainHeight} flexDirection="column" overflow="hidden" paddingX={1}>
         {body}
       </Box>
       {notice ? (
