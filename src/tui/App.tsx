@@ -5,6 +5,7 @@ import type { CommandContext, UiController, View, WizardSpec } from "../commands
 import { runCommand, completeCommand } from "../commands";
 import { Banner, bannerHeight } from "./Banner";
 import { TabBar } from "./TabBar";
+import { AgentRail, RAIL_WIDTH, railRows, moveRailCursor, type AgentRow } from "./AgentRail";
 import { SessionView, toLines, transcriptRows } from "./SessionView";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
@@ -46,17 +47,22 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const [, setTick]                     = useState(0);
   const [frame, setFrame]               = useState(0);
   const [view, setViewState]            = useState<View>({ kind: "home" });
-  const [windows, setWindows]           = useState<string[]>([]);
   const [line, setLine]                 = useState<LineState>(emptyLine);
   const [notice, setNotice]             = useState<Notice>();
   const [scroll, setScroll]             = useState(0);
   const [selected, setSelected]         = useState(0);
   const [showThinking, setShowThinking] = useState(false);
   const [wizard, setWizard]             = useState<WizardState>();
-  const history                         = useRef<string[]>([]);
-  const historyIdx                      = useRef(-1);
-  const lastCtrlC                       = useRef(0);
-  const prevView                        = useRef<View>({ kind: "home" });
+
+  // Agent rail: undefined follows the terminal width; Ctrl+B sets it explicitly.
+  const [railPref, setRailPref]     = useState<boolean>();
+  const [railFocus, setRailFocus]   = useState(false);
+  const [railCursor, setRailCursor] = useState<string>();
+  const [folds, setFolds]           = useState<Record<string, boolean>>({});
+  const history                     = useRef<string[]>([]);
+  const historyIdx                  = useRef(-1);
+  const lastCtrlC                   = useRef(0);
+  const prevView                    = useRef<View>({ kind: "home" });
 
   // Re-render on manager changes (throttled in the manager) and animate while agents work.
   useEffect(() => {
@@ -109,17 +115,19 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     return () => clearTimeout(t);
   }, [notice]);
 
-  // Drop windows whose agents were killed.
-  const agents      = manager.list();
-  const liveWindows = windows.filter((id) => manager.get(id));
+  const agents = manager.list();
 
   useEffect(() => {
-    if (liveWindows.length !== windows.length) {
-      setWindows(liveWindows);
-    }
-
+    // Leave the window of an agent that was killed.
     if (view.kind === "session" && !manager.get(view.agentId)) {
       setViewState({ kind: "home" });
+    }
+
+    // Output that arrives while a window is on screen has been seen.
+    const shown = view.kind === "session" ? manager.get(view.agentId) : undefined;
+
+    if (shown?.unread) {
+      shown.unread = 0;
     }
   });
 
@@ -141,8 +149,6 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const ui: UiController = useMemo(
     () => ({
       openWindow: (id) => {
-        setWindows((w) => (w.includes(id) ? w : [...w, id]));
-
         const a = manager.get(id);
 
         if (a) {
@@ -152,7 +158,6 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         setView({ kind: "session", agentId: id });
       },
       closeWindow: (id) => {
-        setWindows((w) => w.filter((x) => x !== id));
         setViewState((v) => (v.kind === "session" && v.agentId === id ? { kind: "home" } : v));
       },
       setView,
@@ -273,8 +278,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       let target = activeAgent;
 
       if (!target) {
-        // Talking from home/other views: reuse the first open window, or start the default agent.
-        target = liveWindows.length ? manager.get(liveWindows[0]!) : undefined;
+        // Talking from home/other views: reuse the first agent, or start the default one.
+        const first = orderAgents(manager.snapshots())[0];
+
+        target = first ? manager.get(first.id) : undefined;
 
         if (!target) {
           target = await manager.spawn({});
@@ -299,7 +306,33 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     view.kind === "help" ||
     view.kind === "text";
 
-  const inputActive = Boolean(wizard) || !listView || line.value.length > 0;
+  // The rail is where agents are picked: it opens by itself once there are agents; Ctrl+B gives it the keys or hides it.
+  const railFits  = columns - RAIL_WIDTH >= 60;
+  const railShown = railFits && (railPref ?? agents.length > 0);
+  const railKeys  = railShown && railFocus;
+  const activeId  = view.kind === "session" ? view.agentId : undefined;
+
+  // Built even while the rail is hidden: its numbering drives Alt+1..9.
+  const rRows     = railRows(manager.snapshots(), { activeId, folds });
+  const agentRows = rRows.filter((r): r is AgentRow => r.kind === "agent");
+
+  const cursorRow =
+    agentRows.find((r) => r.key === railCursor) ?? agentRows.find((r) => r.agent.id === activeId) ?? agentRows[0];
+
+  // Opening an agent hands the keys back to the prompt, ready to message it.
+  const openFromRail = (r: AgentRow) => {
+    setRailCursor(r.key);
+    setRailFocus(false);
+    ui.openWindow(r.agent.id);
+  };
+
+  const foldRail = (r: AgentRow, open = r.fold !== "open") => {
+    if (r.fold) {
+      setFolds((f) => ({ ...f, [r.agent.id]: open }));
+    }
+  };
+
+  const inputActive = Boolean(wizard) || (!listView && !railKeys) || line.value.length > 0;
   const statusOrder = orderAgents(manager.snapshots());
   const mRows       = view.kind === "manage" ? managerRows(view.what, manager.paths, iconMode) : [];
   const dRows       = view.kind === "den" ? denRows(manager) : [];
@@ -308,7 +341,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const cycle = (dir: 1 | -1) => {
     const order: View[] = [
       { kind: "home" },
-      ...liveWindows.map((id) => ({ kind: "session" as const, agentId: id })),
+      ...orderAgents(manager.snapshots()).map((a) => ({ kind: "session" as const, agentId: a.id })),
       { kind: "status" },
       { kind: "tasks" },
       { kind: "den" },
@@ -347,7 +380,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       return notify("Press Ctrl+C again to quit (all agents will be stopped)", "warn");
     }
 
-    // Tab completes the highlighted /command suggestion; otherwise it cycles windows.
+    // Tab completes the highlighted /command suggestion; otherwise it cycles home → agents → views.
     if (key.tab && !key.shift && !clicked && suggestions.length) {
       return fill(`/${suggestions[0]!.name} `);
     }
@@ -363,10 +396,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         return setView({ kind: "home" });
       }
 
-      const id = liveWindows[n - 1];
+      const row = agentRows.find((r) => r.n === n);
 
-      if (id) {
-        ui.openWindow(id);
+      if (row) {
+        ui.openWindow(row.agent.id);
       }
 
       return;
@@ -386,6 +419,22 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
     if (key.ctrl && input === "o") {
       return setShowThinking((s) => !s);
+    }
+
+    if (key.ctrl && input === "b") {
+      if (railKeys) {
+        setRailPref(false);
+
+        return setRailFocus(false);
+      }
+
+      if (!railFits) {
+        return setView({ kind: "status" });
+      }
+
+      setRailPref(true);
+
+      return setRailFocus(true);
     }
 
     if (key.ctrl && input === "n") {
@@ -409,6 +458,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
       if (line.value) {
         return setLine(emptyLine);
+      }
+
+      if (railKeys) {
+        return setRailFocus(false);
       }
 
       if (view.kind === "session" && activeAgent?.busy) {
@@ -437,8 +490,9 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     }
 
     // Approvals: y / n / a on an empty prompt
-    const approvalTarget =
-      view.kind === "session"
+    const approvalTarget = railKeys
+      ? manager.get(cursorRow?.agent.id ?? "")
+      : view.kind === "session"
         ? activeAgent
         : view.kind === "status"
           ? manager.get(statusOrder[selected]?.id ?? "")
@@ -450,12 +504,49 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       return;
     }
 
+    const startCommand = (input: string) => {
+      const v = input === ":" ? "/" : input.replace(/[\r\n]+$/, "");
+
+      setLine({ value: v, cursor: v.length });
+    };
+
+    // Agent rail: navigation while it has the keys (until the user starts typing a /command)
+    if (railKeys && (clicked || !inputActive)) {
+      if (input.startsWith("/") || input === ":") {
+        return startCommand(input);
+      }
+
+      if (key.upArrow || key.downArrow) {
+        return setRailCursor(moveRailCursor(rRows, cursorRow?.key, key.upArrow ? -1 : 1));
+      }
+
+      if (!cursorRow) {
+        return;
+      }
+
+      if (key.return) {
+        return openFromRail(cursorRow);
+      }
+
+      if (key.leftArrow) {
+        return foldRail(cursorRow, false);
+      }
+
+      if (key.rightArrow) {
+        return foldRail(cursorRow, true);
+      }
+
+      if (input === " ") {
+        return foldRail(cursorRow);
+      }
+
+      return;
+    }
+
     // List views: navigation and single-key actions (until the user starts typing a /command)
     if (listView && (clicked || !inputActive)) {
       if (input.startsWith("/") || input === ":") {
-        const v = input === ":" ? "/" : input.replace(/[\r\n]+$/, "");
-
-        return setLine({ value: v, cursor: v.length });
+        return startCommand(input);
       }
 
       const count = view.kind === "status" ? statusOrder.length : view.kind === "den" ? dRows.length : mRows.length;
@@ -608,18 +699,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
   // ── Mouse ───────────────────────────────────────────────────────────
   const press: Press = (input, key = {}) => handleKey(input, { ...NO_KEY, ...key }, true);
+  const selectRow    = (count: number) => (i: number) => setSelected(Math.max(0, Math.min(count - 1, i)));
 
-  const selectTab = (tab: string) => {
-    if (tab === "home" || tab === "status" || tab === "tasks" || tab === "den") {
-      setView({ kind: tab });
-    } else {
-      ui.openWindow(tab);
-    }
-  };
+  useWheel((dir, e) => {
+    if (railShown && e.x < RAIL_WIDTH) {
+      return;
+    } // the rail scrolls itself
 
-  const selectRow = (count: number) => (i: number) => setSelected(Math.max(0, Math.min(count - 1, i)));
-
-  useWheel((dir) => {
     const step = dir === "up" ? 3 : -3;
 
     if (view.kind === "session") {
@@ -634,9 +720,8 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   });
 
   // ── Layout ──────────────────────────────────────────────────────────
-  const snapshots   = manager.snapshots();
-  const windowSnaps = liveWindows.map((id) => manager.get(id)!.snapshot());
-  const compact     = rows < 32;
+  const snapshots = manager.snapshots();
+  const compact   = rows < 32;
 
   // Block characters draw on far more terminals than emoji, so only an explicit ascii choice (--ascii / icons: ascii) gets the plain fox.
   const asciiBanner  = manager.config.icons === "ascii";
@@ -644,6 +729,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const footerHeight = 3 + (notice ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 1;
   const bodyHeight   = Math.max(5, rows - headerHeight - 1 - footerHeight - 1);
   const width        = Math.max(40, columns - 1);
+  const contentWidth = width - (railShown ? RAIL_WIDTH : 0);
 
   const modelLabel = activeAgent
     ? `${activeAgent.providerName}:${activeAgent.model} (${activeAgent.name})`
@@ -660,7 +746,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   // (and comes back when scrolling up), handing its rows to the transcript.
   const sessionLines =
     view.kind === "session" && activeAgent
-      ? toLines(activeAgent.transcript, width - 2, { showThinking, nameOf })
+      ? toLines(activeAgent.transcript, contentWidth - 2, { showThinking, nameOf })
       : undefined;
 
   const bannerScrolled =
@@ -688,7 +774,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       body = activeAgent ? (
         <SessionView
           agent={activeAgent}
-          width={width}
+          width={contentWidth}
           height={mainHeight}
           scroll={scroll}
           showThinking={showThinking}
@@ -705,11 +791,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       body = (
         <StatusBoard
           agents={snapshots}
-          openIds={liveWindows}
           selected={selected}
           iconMode={iconMode}
           frame={frame}
-          width={width}
+          width={contentWidth}
           nameOf={nameOf}
           onSelect={selectRow(statusOrder.length)}
           press={press}
@@ -718,7 +803,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
       break;
     case "tasks":
-      body = <TasksView manager={manager} width={width} />;
+      body = <TasksView manager={manager} width={contentWidth} />;
       break;
     case "den":
       body = (
@@ -726,7 +811,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
           rows={dRows}
           selected={selected}
           snapshots={snapshots}
-          width={width}
+          width={contentWidth}
           ascii={iconMode === "ascii"}
           onSelect={selectRow(dRows.length)}
           onConnect={(preset) => runCmd(`/den add${preset ? ` ${preset}` : ""}`)}
@@ -756,7 +841,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         <TextView
           title={view.title}
           text={view.text}
-          width={width}
+          width={contentWidth}
           height={bodyHeight}
           scroll={scroll}
           onClose={() => press("", { escape: true })}
@@ -768,13 +853,15 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
   const placeholder = wizard
     ? (wDefault ?? "")
-    : listView && !inputActive
-      ? "press / to type a command"
-      : activeAgent
-        ? activeAgent.pendingPermission
-          ? "y / n / a to answer the approval, or type a message"
-          : `message ${activeAgent.name}… (/ for commands)`
-        : "message the default agent, or /new, /status, /help";
+    : railKeys && !inputActive
+      ? "agents: ↑/↓ select · Enter open · ←/→ fold · Esc to type"
+      : listView && !inputActive
+        ? "press / to type a command"
+        : activeAgent
+          ? activeAgent.pendingPermission
+            ? "y / n / a to answer the approval, or type a message"
+            : `message ${activeAgent.name}… (/ for commands)`
+          : "message the default agent, or /new, /status, /help";
 
   return (
     <Box flexDirection="column" width={columns}>
@@ -789,16 +876,25 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         ascii={asciiBanner}
         scrolled={bannerScrolled}
       />
-      <TabBar
-        windows={windowSnaps}
-        view={view}
-        iconMode={iconMode}
-        frame={frame}
-        onSelect={selectTab}
-        onClose={ui.closeWindow}
-      />
-      <Box height={mainHeight} flexDirection="column" overflow="hidden" paddingX={1}>
-        {body}
+      <TabBar view={view} onSelect={(tab) => setView({ kind: tab })} />
+      <Box height={mainHeight} overflow="hidden">
+        {railShown ? (
+          <AgentRail
+            rows={rRows}
+            activeId={activeId}
+            focused={railKeys}
+            cursor={cursorRow?.key}
+            height={mainHeight}
+            iconMode={iconMode}
+            frame={frame}
+            onOpen={openFromRail}
+            onFold={(r) => foldRail(r)}
+            press={press}
+          />
+        ) : null}
+        <Box flexDirection="column" flexGrow={1} overflow="hidden" paddingX={1}>
+          {body}
+        </Box>
       </Box>
       {notice ? (
         <Clickable onClick={() => setNotice(undefined)}>
@@ -833,7 +929,11 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         onPickSuggestion={(c) => fill(`/${c.name} `)}
         onPickOption={(o) => void submit(o)}
         onClickInput={(column) =>
-          listView && !inputActive ? fill("/") : setLine((l) => ({ ...l, cursor: Math.min(l.value.length, column) }))
+          railKeys && !inputActive
+            ? setRailFocus(false)
+            : listView && !inputActive
+              ? fill("/")
+              : setLine((l) => ({ ...l, cursor: Math.min(l.value.length, column) }))
         }
       />
     </Box>

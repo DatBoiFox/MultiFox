@@ -74,9 +74,10 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 
 | Key | Action |
 |---|---|
-| `Tab` / `Shift+Tab` | cycle home → agent windows → status → tasks → den |
-| `Alt+1..9`, `Alt+0` | jump to window *n* / home |
-| `Ctrl+N` / `Ctrl+W` | new agent window / close window (the agent keeps running) |
+| `Tab` / `Shift+Tab` | cycle home → each agent → status → tasks → den |
+| `Alt+1..9`, `Alt+0` | jump to agent *n* (the number next to it in the rail) / home |
+| `Ctrl+N` / `Ctrl+W` | new agent / leave its window (the agent keeps running) |
+| `Ctrl+B` | focus the agents rail (`↑/↓` select, `Enter` open, `←/→` fold a team, `Esc` back); press again to hide it |
 | `Ctrl+S` / `Ctrl+T` / `Ctrl+D` | status board / task board + locks + message bus / Den (providers) |
 | `Esc` | interrupt the agent in the window, or go back |
 | `PgUp` / `PgDn` | scroll the transcript |
@@ -84,8 +85,11 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 | `y` / `n` / `a` | approve / deny / always-allow a pending tool call |
 | `Ctrl+C` ×2 | quit and stop all agents |
 
+**Agents rail.** Agents are not tabs: a sidebar lists every agent grouped by team (each lead followed by its helpers), and that is where you switch between them. Agents that wait for an approval, hit an error or have replies you haven't read are pinned under *Needs you*. A team whose helpers are all quiet folds itself up and opens again when one of them gets busy. It opens once there are agents and the terminal has room for it (86+ columns); `Ctrl+B` hides it again.
+
 **Mouse.** Everything above can also be done with the mouse, and whatever is clickable lights up under the pointer:
-- Click a tab to switch to it. Middle-click an agent tab to close its window.
+- Click a tab to switch view.
+- Click an agent in the rail to open it, and click `▾`/`▸` to fold or unfold a team.
 - Click a row to select it, and double-click it to open (same as `Enter`).
 - Footer key hints are buttons, and so are the `[y] [a] [n]` approval choices, wizard options and command suggestions.
 - Clicking the input box places the cursor.

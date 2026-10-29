@@ -11,7 +11,25 @@ import { App } from "../src/tui/App";
 import { MouseProvider } from "../src/tui/Clickable";
 import { Banner, FOX_BLOCKS, bannerHeight } from "../src/tui/Banner";
 import { StatusBoard } from "../src/tui/StatusBoard";
+import { TabBar } from "../src/tui/TabBar";
+import { AgentRail, railRows, moveRailCursor } from "../src/tui/AgentRail";
 import type { AgentSnapshot } from "../src/core/types";
+
+const snap = (over: Partial<AgentSnapshot> & { id: string }): AgentSnapshot => ({
+  name:         over.id,
+  role:         "solo",
+  provider:     "mock",
+  model:        "mock-fox-1",
+  state:        "idle",
+  cwd:          "/x",
+  startedAt:    0,
+  activeMs:     0,
+  inputTokens:  0,
+  outputTokens: 0,
+  costUsd:      0,
+  unread:       0,
+  ...over,
+});
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let env: ReturnType<typeof tempEnv> | undefined;
@@ -101,15 +119,7 @@ describe("StatusBoard", () => {
     };
 
     const { lastFrame } = render(
-      <StatusBoard
-        agents={[helper, base]}
-        openIds={["a1"]}
-        selected={0}
-        iconMode="ascii"
-        frame={0}
-        width={96}
-        nameOf={(id) => id}
-      />,
+      <StatusBoard agents={[helper, base]} selected={0} iconMode="ascii" frame={0} width={96} nameOf={(id) => id} />,
     );
 
     const out = lastFrame()!;
@@ -122,7 +132,128 @@ describe("StatusBoard", () => {
   });
 });
 
+describe("TabBar", () => {
+  it("shows only the view tabs; agents live in the rail", () => {
+    const out = render(<TabBar view={{ kind: "session", agentId: "a1" }} />).lastFrame()!;
+
+    expect(out.trimEnd()).toBe(" 0 home   S status   T tasks   D den");
+  });
+});
+
+describe("AgentRail", () => {
+  const lead   = snap({ id: "lead", role: "lead" });
+  const coder  = snap({ id: "coder", role: "helper", parentId: "lead" });
+  const tester = snap({ id: "tester", role: "helper", parentId: "lead" });
+  const solo   = snap({ id: "solo", unread: 3 });
+  const keys   = (rows: ReturnType<typeof railRows>) => rows.map((r) => r.key);
+
+  it("folds quiet teams and opens them when a helper gets busy or is overridden", () => {
+    const quiet = railRows([lead, coder, tester]);
+
+    expect(keys(quiet)).toEqual(["h:agents", "t:lead"]);
+    expect(quiet[1]).toMatchObject({ fold: "closed", hidden: 2 });
+
+    expect(keys(railRows([lead, { ...coder, state: "tool" }, tester]))).toEqual([
+      "h:agents",
+      "t:lead",
+      "t:coder",
+      "t:tester",
+    ]);
+
+    expect(keys(railRows([lead, coder, tester], { activeId: "tester" }))).toContain("t:tester");
+
+    expect(keys(railRows([lead, { ...coder, state: "tool" }], { folds: { lead: false } }))).toEqual([
+      "h:agents",
+      "t:lead",
+    ]);
+
+    expect(keys(railRows([lead, coder], { folds: { lead: true } }))).toEqual(["h:agents", "t:lead", "t:coder"]);
+  });
+
+  it("puts approvals, errors and unread replies from top-level agents under NEEDS YOU", () => {
+    const pending = { ...coder, pendingPermission: { id: "p", toolName: "bash", input: {} } };
+    const rows    = railRows([lead, pending, { ...tester, state: "error" as const, unread: 5 }, solo]);
+
+    expect(keys(rows).slice(0, 5)).toEqual(["h:needs", "n:coder", "n:tester", "n:solo", "gap"]);
+
+    expect(rows.filter((r) => r.kind === "agent" && r.reason).map((r) => r.kind === "agent" && r.reason)).toEqual([
+      "approve",
+      "error",
+      "new",
+    ]);
+
+    // Unread helpers and the agent on screen don't count.
+    expect(keys(railRows([lead, { ...coder, unread: 2 }, solo], { activeId: "solo" }))).not.toContain("h:needs");
+  });
+
+  it("moves the cursor over agent rows only", () => {
+    const rows = railRows([lead, { ...coder, state: "tool" }, solo]);
+
+    expect(moveRailCursor(rows, undefined, 1)).toBe("n:solo");
+    expect(moveRailCursor(rows, "n:solo", 1)).toBe("t:lead");
+    expect(moveRailCursor(rows, "t:solo", 1)).toBe("t:solo");
+    expect(moveRailCursor(rows, "n:solo", -1)).toBe("n:solo");
+  });
+
+  it("renders the sections, folds and reasons", () => {
+    const rows = railRows([lead, coder, tester, solo]);
+
+    const out = render(
+      <AgentRail
+        rows={rows}
+        focused={false}
+        height={10}
+        iconMode="ascii"
+        frame={0}
+        onOpen={() => undefined}
+        onFold={() => undefined}
+      />,
+    ).lastFrame()!;
+
+    expect(out).toContain("! NEEDS YOU 1");
+    expect(out).toMatch(/solo\s+new/);
+    expect(out).toContain("AGENTS 4");
+    expect(out).toMatch(/1 > · lead\s+\+2/);
+    expect(out).toMatch(/2\s+· solo/);
+  });
+});
+
 describe("App", () => {
+  it("lists agents in the rail and switches with Ctrl+B, the arrows, Enter and Alt+<n>", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+    await manager.spawn({ agent: "mock", name: "alpha" });
+    await manager.spawn({ agent: "mock", name: "beta" });
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    expect(lastFrame()).toContain("AGENTS 2");
+    expect(lastFrame()).toMatch(/2\s+· beta/);
+    stdin.write("\u0002"); // Ctrl+B gives the rail the keys
+    await wait(50);
+    expect(lastFrame()).toContain("agents: ↑/↓ select");
+    stdin.write("\u001b[B"); // ↓
+    await wait(30);
+    stdin.write("\r");
+    await wait(80);
+    expect(lastFrame()).toContain("message beta");
+    stdin.write("\u001b1"); // Alt+1
+    await wait(80);
+    expect(lastFrame()).toContain("message alpha");
+    stdin.write("\u0002");
+    await wait(30);
+    stdin.write("\u0002"); // focused → hidden
+    await wait(50);
+    expect(lastFrame()).not.toContain("AGENTS 2");
+  });
+
   it("starts a mock agent with /new, shows its window, status board and reply", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
@@ -147,7 +278,7 @@ describe("App", () => {
 
     await agent.waitForIdle();
     await wait(250);
-    expect(lastFrame()).toContain("1 (^.^)? mock");
+    expect(lastFrame()).toMatch(/1\s+· mock/);
     expect(lastFrame()).toContain("Mock agent");
 
     stdin.write("\u0013"); // Ctrl+S → status board
@@ -438,7 +569,7 @@ describe("Mouse", () => {
     expect(strip(lastFrame()!)).toMatch(/> \/new mock/);
     stdin.write("\r");
     await wait(300);
-    expect(lastFrame()).toContain("1 (^.^)? mock");
+    expect(lastFrame()).toMatch(/1\s+· mock/);
     await click("S status");
     expect(lastFrame()).toContain("mock:mock-fox-1");
 
@@ -488,6 +619,44 @@ describe("Mouse", () => {
 
     await click(name, "  ");
     expect(await viewSelected()).toBe(second);
+  });
+
+  it("opens agents by clicking them in the rail", async () => {
+    const { lastFrame, click } = await setup();
+
+    await manager!.spawn({ agent: "mock", name: "alpha" });
+    await manager!.spawn({ agent: "mock", name: "beta" });
+    await click("0 home"); // re-render with the new agents
+
+    expect(
+      strip(lastFrame()!)
+        .split("\n")
+        .find((l) => l.includes("D den")),
+    ).not.toContain("beta");
+
+    await click("beta", "│");
+    expect(lastFrame()).toContain("message beta");
+    await click("alpha", "│");
+    expect(lastFrame()).toContain("message alpha");
+  });
+
+  it("folds and unfolds a team by clicking its arrow in the rail", async () => {
+    const { lastFrame, click } = await setup();
+    const boss                 = await manager!.spawn({ agent: "mock", name: "boss", role: "lead" });
+
+    await manager!.spawn({ agent: "mock", name: "minion", role: "helper", parentId: boss.id });
+    await click("0 home"); // re-render with the new agents
+    expect(strip(lastFrame()!)).toMatch(/> · boss\s+\+1/);
+    expect(lastFrame()).not.toContain("minion");
+    await click(">", "boss");
+    expect(strip(lastFrame()!)).toMatch(/v · boss/);
+    expect(lastFrame()).toContain("minion");
+    await click("v", "boss");
+    expect(lastFrame()).not.toContain("minion");
+
+    // A click on the name opens the agent.
+    await click("boss", "+1");
+    expect(lastFrame()).toContain("message boss");
   });
 
   it("picks wizard options with a click", async () => {

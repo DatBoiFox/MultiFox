@@ -52,12 +52,13 @@ export function HomeView({ manager, iconMode, fill, press }: HomeViewProps) {
       <Text> </Text>
       <Hints
         items={[
-          { keys: "Tab", label: "cycle windows", onPress: press && (() => press("", { tab: true })) },
+          { keys: "Tab", label: "cycle agents", onPress: press && (() => press("", { tab: true })) },
           { keys: "Alt+1..9", label: "jump" },
           { keys: "Ctrl+S", label: "status", onPress: press && (() => press("s", { ctrl: true })) },
           { keys: "Ctrl+T", label: "tasks", onPress: press && (() => press("t", { ctrl: true })) },
           { keys: "Ctrl+D", label: "den", onPress: press && (() => press("d", { ctrl: true })) },
           { keys: "Ctrl+N", label: "new agent", onPress: press && (() => press("n", { ctrl: true })) },
+          { keys: "Ctrl+B", label: "agents", onPress: press && (() => press("b", { ctrl: true })) },
           { keys: "Esc", label: "interrupt" },
           { keys: "/help", label: "all commands", onPress: fill && (() => fill("/help")) },
         ]}
@@ -180,8 +181,8 @@ export function HelpView({ fill }: { fill?: (text: string) => void }) {
         Keys
       </Text>
       <Text color={theme.muted}>
-        Tab/Shift+Tab cycle windows · Alt+0..9 jump (0 = home) · Ctrl+N new agent window · Ctrl+W close window · Ctrl+S
-        status · Ctrl+T tasks · Ctrl+D den (providers)
+        Tab/Shift+Tab cycle agents and views · Alt+0..9 jump to an agent by its rail number (0 = home) · Ctrl+N new
+        agent · Ctrl+W leave window · Ctrl+B agents rail · Ctrl+S status · Ctrl+T tasks · Ctrl+D den (providers)
       </Text>
       <Text color={theme.muted}>
         Esc interrupt agent / back · PgUp/PgDn scroll · Ctrl+O toggle thinking · y/n/a answer approvals (empty input) ·

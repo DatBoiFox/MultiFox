@@ -251,8 +251,8 @@ export function Clickable({ onClick, onDoubleClick, onMiddleClick, children, ...
   );
 }
 
-/** Subscribe to wheel events anywhere on screen. */
-export function useWheel(handler: (dir: "up" | "down") => void) {
+/** Subscribe to wheel events anywhere on screen; `e.x` tells which column the pointer is over. */
+export function useWheel(handler: (dir: "up" | "down", e: MouseEvent) => void) {
   const registry = useContext(MouseContext);
   const latest   = useRef(handler);
 
@@ -265,7 +265,7 @@ export function useWheel(handler: (dir: "up" | "down") => void) {
 
     const onMouse = (e: MouseEvent) => {
       if (e.kind === "wheel" && e.dir) {
-        latest.current(e.dir);
+        latest.current(e.dir, e);
       }
     };
 

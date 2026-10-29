@@ -73,7 +73,7 @@ export const commands: Command[] = [
     name:        "close",
     group:       "Agents & windows",
     usage:       "/close [agent]",
-    description: "Close a window. The agent keeps running (see /status); use /kill to stop it",
+    description: "Leave an agent's window. The agent keeps running (see the rail or /status); use /kill to stop it",
     run({ positional }, ctx) {
       ctx.ui.closeWindow(active(ctx, positional[0]).id);
     },

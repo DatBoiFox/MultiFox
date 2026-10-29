@@ -6,7 +6,6 @@ import { Clickable, Hints, type Press } from "./Clickable";
 
 export interface StatusBoardProps {
   agents: AgentSnapshot[];
-  openIds: string[];
   selected: number;
   iconMode: IconMode;
   frame: number;
@@ -40,17 +39,7 @@ export function orderAgents(agents: AgentSnapshot[]): Array<AgentSnapshot & { de
 const pad = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
 
 /** Live table of every agent: icon, name, provider/model, state, task, progress, time, tokens. */
-export function StatusBoard({
-  agents,
-  openIds,
-  selected,
-  iconMode,
-  frame,
-  width,
-  nameOf,
-  onSelect,
-  press,
-}: StatusBoardProps) {
+export function StatusBoard({ agents, selected, iconMode, frame, width, nameOf, onSelect, press }: StatusBoardProps) {
   const ascii     = iconMode === "ascii";
   const wide      = width >= 120;
   const provWidth = wide ? 26 : 18;
@@ -90,9 +79,7 @@ export function StatusBoard({
         return (
           <Clickable key={a.id} onClick={() => onSelect?.(i)} onDoubleClick={() => press?.("", { return: true })}>
             <Text inverse={i === selected} wrap="truncate">
-              <Text color={openIds.includes(a.id) ? theme.fox : theme.muted}>
-                {openIds.includes(a.id) ? " ▸ " : "   "}
-              </Text>
+              {"   "}
               <Text bold>{pad(name, 22)}</Text>{" "}
               <Text color={theme.muted}>{pad(`${a.provider}:${a.model}`, provWidth)}</Text>{" "}
               <Text color={a.pendingPermission ? theme.warn : stateColor[a.state]}>{pad(state, 16)}</Text>{" "}
