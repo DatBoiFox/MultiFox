@@ -3,7 +3,7 @@ import type { AgentSnapshot } from "../core/types";
 import { theme, stateColor } from "./theme";
 import type { IconMode } from "./icons";
 import { Clickable, Hints, type Press } from "./Clickable";
-import { StateDot, attention, type Attention } from "./AgentRail";
+import { StateDot, archivedIds, attention, type Attention } from "./AgentRail";
 import { orderAgents } from "./StatusBoard";
 import type { Line } from "./SessionView";
 
@@ -53,12 +53,16 @@ export function fuzzyScore(term: string, text: string): number | undefined {
 export interface SwitcherMatch {
   agent: AgentSnapshot;
   reason?: Attention;
+  archived?: boolean;
 }
 
-/** Words an agent can be found by besides its name: provider:model, task, state and why it needs the user. */
-function fields(a: AgentSnapshot, reason?: Attention): Array<[string, number]> {
-  const state = [a.state, BUSY.has(a.state) ? "busy" : "", a.role].filter(Boolean).join(" ");
-  const why   = reason === "approve" ? "approve approval pending" : reason === "new" ? "new unread" : (reason ?? "");
+/** Words an agent can be found by besides its name: provider:model, task, state, group and why it needs the user. */
+function fields(a: AgentSnapshot, reason?: Attention, archived?: boolean): Array<[string, number]> {
+  const state = [a.state, BUSY.has(a.state) ? "busy" : "", a.role, a.pinned ? "pinned" : "", archived ? "archived" : ""]
+    .filter(Boolean)
+    .join(" ");
+
+  const why = reason === "approve" ? "approve approval pending" : reason === "new" ? "new unread" : (reason ?? "");
 
   return [
     [a.name, 3],
@@ -66,20 +70,25 @@ function fields(a: AgentSnapshot, reason?: Attention): Array<[string, number]> {
     [a.task ?? "", 1],
     [state, 1],
     [why, 1],
+    [[a.group, a.worktree].filter(Boolean).join(" "), 1],
   ];
 }
 
 /**
  * Agents matching every word of the query, best match first. Without a query the
- * agents that need the user come first, then the rest in tree order.
+ * agents that need the user come first, then pinned ones, the rest in tree order and archived ones last.
  */
 export function switcherMatches(agents: AgentSnapshot[], query: string, activeId?: string): SwitcherMatch[] {
-  const base = orderAgents(agents).map(({ depth: _depth, ...a }) => ({
-    agent:  a as AgentSnapshot,
-    reason: attention(a, agents, activeId),
+  const archived = archivedIds(agents);
+
+  const base: SwitcherMatch[] = orderAgents(agents).map(({ depth: _depth, ...a }) => ({
+    agent:    a as AgentSnapshot,
+    reason:   attention(a, agents, activeId),
+    archived: archived.has(a.id) || undefined,
   }));
 
-  const ordered = [...base.filter((m) => m.reason), ...base.filter((m) => !m.reason)];
+  const rank    = (m: SwitcherMatch) => (m.reason ? 0 : m.archived ? 3 : m.agent.pinned ? 1 : 2);
+  const ordered = [0, 1, 2, 3].flatMap((r) => base.filter((m) => rank(m) === r));
   const terms   = query.trim().split(/\s+/).filter(Boolean);
 
   if (!terms.length) {
@@ -93,7 +102,7 @@ export function switcherMatches(agents: AgentSnapshot[], query: string, activeId
 
     for (const term of terms) {
       const best = Math.max(
-        ...fields(m.agent, m.reason).map(([text, weight]) => (fuzzyScore(term, text) ?? -1) * weight),
+        ...fields(m.agent, m.reason, m.archived).map(([text, weight]) => (fuzzyScore(term, text) ?? -1) * weight),
       );
 
       if (best < 0) {
@@ -207,6 +216,8 @@ export function Switcher({
                 <Box flexShrink={0}>
                   {m.reason ? (
                     <Text color={REASON[m.reason].color}> {REASON[m.reason].label}</Text>
+                  ) : m.archived ? (
+                    <Text color={theme.muted}> archived</Text>
                   ) : (
                     <Text color={stateColor[a.state]}> {a.state}</Text>
                   )}

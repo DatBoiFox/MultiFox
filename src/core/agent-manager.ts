@@ -31,6 +31,9 @@ export interface SpawnOptions {
   role?: AgentRole;
   permissions?: PermissionMode;
   prompt?: string;
+
+  /** Rail group; helpers inherit their lead's. */
+  group?: string;
 }
 
 export interface PendingPermission {
@@ -185,6 +188,7 @@ export class AgentManager extends EventEmitter {
       parentId:   parent?.id,
       depth:      parent ? parent.depth + 1 : 0,
       worktree,
+      group: opts.group ?? parent?.group,
     });
 
     this.agents.set(id, runtime);

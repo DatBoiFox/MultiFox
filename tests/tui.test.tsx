@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, beforeAll } from "vitest";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { render } from "ink-testing-library";
+import { render, cleanup } from "ink-testing-library";
 import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
@@ -41,6 +41,7 @@ beforeAll(() => {
 });
 
 afterEach(async () => {
+  cleanup();
   await manager?.shutdown();
   env?.cleanup();
   env     = undefined;
@@ -175,7 +176,7 @@ describe("AgentRail", () => {
     const pending = { ...coder, pendingPermission: { id: "p", toolName: "bash", input: {} } };
     const rows    = railRows([lead, pending, { ...tester, state: "error" as const, unread: 5 }, solo]);
 
-    expect(keys(rows).slice(0, 5)).toEqual(["h:needs", "n:coder", "n:tester", "n:solo", "gap"]);
+    expect(keys(rows).slice(0, 5)).toEqual(["h:needs", "n:coder", "n:tester", "n:solo", "gap:needs"]);
 
     expect(rows.filter((r) => r.kind === "agent" && r.reason).map((r) => r.kind === "agent" && r.reason)).toEqual([
       "approve",
@@ -185,6 +186,55 @@ describe("AgentRail", () => {
 
     // Unread helpers and the agent on screen don't count.
     expect(keys(railRows([lead, { ...coder, unread: 2 }, solo], { activeId: "solo" }))).not.toContain("h:needs");
+  });
+
+  it("lists pinned agents first and keeps archived teams in their own section", () => {
+    const rows = railRows([
+      { ...lead, archived: true },
+      coder,
+      tester,
+      { ...solo, unread: 0, pinned: true },
+      snap({ id: "other" }),
+    ]);
+
+    expect(keys(rows)).toEqual([
+      "h:pinned",
+      "p:solo",
+      "gap:pinned",
+      "h:agents",
+      "t:solo",
+      "t:other",
+      "gap:archived",
+      "h:archived",
+    ]);
+
+    // The pinned row and its tree row share one Alt number.
+    expect(rows.filter((r) => r.kind === "agent").map((r) => r.kind === "agent" && r.n)).toEqual([1, 1, 2]);
+    expect(rows.find((r) => r.key === "h:agents")).toMatchObject({ count: 2 });
+    expect(rows.find((r) => r.key === "h:archived")).toMatchObject({ count: 3 });
+
+    const open = railRows([{ ...lead, archived: true }, coder, tester], { showArchived: true });
+
+    expect(keys(open).slice(-3)).toEqual(["a:lead", "a:coder", "a:tester"]);
+  });
+
+  it("groups agents by state, provider, group or worktree", () => {
+    const agents = [
+      snap({ id: "a", provider: "claude", group: "web", state: "thinking" }),
+      snap({ id: "b", provider: "ollama", worktree: "mfox/b", state: "error" }),
+      snap({ id: "c", provider: "claude", group: "api", pendingPermission: { id: "p", toolName: "bash", input: {} } }),
+      snap({ id: "d", provider: "mock" }),
+    ];
+
+    const groups = (groupBy: "state" | "provider" | "group" | "worktree") =>
+      railRows(agents, { groupBy })
+        .filter((r) => r.key.startsWith("g:") || r.key.startsWith("t:"))
+        .map((r) => (r.kind === "header" ? `[${r.label}]` : r.kind === "agent" ? r.agent.id : ""));
+
+    expect(groups("state")).toEqual(["[waiting]", "c", "[error]", "b", "[working]", "a", "[idle]", "d"]);
+    expect(groups("provider")).toEqual(["[claude]", "a", "c", "[mock]", "d", "[ollama]", "b"]);
+    expect(groups("group")).toEqual(["[api]", "c", "[web]", "a", "[ungrouped]", "b", "d"]);
+    expect(groups("worktree")).toEqual(["[mfox/b]", "b", "[shared workspace]", "a", "c", "d"]);
   });
 
   it("moves the cursor over agent rows only", () => {
@@ -252,6 +302,19 @@ describe("Switcher", () => {
     expect(names("unread")).toEqual(["solo"]);
     expect(names("code")[0]).toBe("coder");
     expect(names("nothing-like-this")).toEqual([]);
+  });
+
+  it("lists pinned agents after the ones that need you and archived ones last", () => {
+    const agents = [
+      snap({ id: "old", archived: true }),
+      snap({ id: "plain" }),
+      snap({ id: "fav", pinned: true }),
+      snap({ id: "loud", state: "error" }),
+    ];
+
+    expect(switcherMatches(agents, "").map((m) => m.agent.name)).toEqual(["loud", "fav", "plain", "old"]);
+    expect(switcherMatches(agents, "archived").map((m) => m.agent.name)).toEqual(["old"]);
+    expect(switcherMatches(agents, "pinned").map((m) => m.agent.name)).toEqual(["fav"]);
   });
 });
 
@@ -366,6 +429,90 @@ describe("App", () => {
     stdin.write("\u0002"); // focused → hidden
     await wait(50);
     expect(lastFrame()).not.toContain("AGENTS 2");
+  });
+
+  it("organizes agents with /new --group, /groupby, /pin, /rename and /archive", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+
+    const run = async (cmd: string) => {
+      stdin.write(cmd);
+      await wait(30);
+      stdin.write("\r");
+      await wait(150);
+    };
+
+    await run("/new mock --group web --name front");
+    await run("/new mock --name back");
+    await run("/groupby group");
+    expect(lastFrame()).toMatch(/AGENTS 2\s+group/);
+    expect(lastFrame()).toContain("- web 1");
+    expect(lastFrame()).toContain("- ungrouped 1");
+    await run("/pin front");
+    expect(lastFrame()).toContain("PINNED 1");
+    await run("/rename back api");
+    expect(manager.find("api")).toBeDefined();
+    expect(lastFrame()).toContain("Renamed back to api");
+    await run("/archive --idle");
+    expect(lastFrame()).toContain("Archived 1 idle agent");
+    expect(lastFrame()).toContain("ARCHIVED 1");
+    expect(manager.find("front")!.archived).toBe(true);
+    expect(manager.find("api")!.archived).toBe(false); // the agent on screen stays
+    // Opening an archived agent restores it.
+    await run("/open front");
+    expect(manager.find("front")!.archived).toBe(false);
+    expect(lastFrame()).not.toContain("ARCHIVED");
+  });
+
+  it("pins, archives, regroups and renames from the focused rail", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    for (const name of ["alpha", "beta"]) {
+      (await manager.spawn({ agent: "mock", name })).unread = 0;
+    }
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("\u0002"); // Ctrl+B
+    await wait(50);
+    stdin.write("p"); // cursor starts on alpha
+    await wait(50);
+    expect(lastFrame()).toContain("PINNED 1");
+    expect(manager.find("alpha")!.pinned).toBe(true);
+    stdin.write("g");
+    await wait(50);
+    expect(lastFrame()).toMatch(/AGENTS 2\s+state/);
+    stdin.write("\u001b[B"); // ↓ to alpha in the tree
+    await wait(30);
+    stdin.write("\u001b[B"); // ↓ to beta
+    await wait(30);
+    stdin.write("z");
+    await wait(50);
+    expect(manager.find("beta")!.archived).toBe(true);
+    expect(lastFrame()).toContain("ARCHIVED 1");
+    stdin.write("\u001b[A"); // ↑ back to alpha
+    await wait(30);
+    stdin.write("r");
+    await wait(50);
+    expect(lastFrame()).toContain("/rename alpha ");
   });
 
   it("starts a mock agent with /new, shows its window, status board and reply", async () => {
@@ -783,6 +930,30 @@ describe("Mouse", () => {
     await click("0 home"); // re-render with the new agents
     await click("^G");
     expect(lastFrame()).toContain("message beta");
+  });
+
+  it("cycles the rail grouping, expands archived agents and pins with clicks", async () => {
+    const { lastFrame, click } = await setup();
+
+    for (const name of ["alpha", "beta"]) {
+      (await manager!.spawn({ agent: "mock", name })).unread = 0;
+    }
+
+    manager!.find("beta")!.organize({ archived: true });
+    await click("0 home"); // re-render with the new agents
+    await click("team", "AGENTS");
+    expect(lastFrame()).toMatch(/AGENTS 1\s+state/);
+    expect(lastFrame()).not.toContain("beta");
+    await click("ARCHIVED 1");
+    expect(lastFrame()).toContain("beta");
+
+    // With the rail focused, a click selects a row and the hints act on it.
+    await click("^B");
+    await click("alpha", "│");
+    expect(lastFrame()).not.toContain("message alpha");
+    await click("p pin");
+    expect(manager!.find("alpha")!.pinned).toBe(true);
+    expect(lastFrame()).toContain("PINNED 1");
   });
 
   it("folds and unfolds a team by clicking its arrow in the rail", async () => {

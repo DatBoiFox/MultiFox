@@ -124,4 +124,12 @@ export interface AgentSnapshot {
   parentId?: string;
   pendingPermission?: { id: string; toolName: string; input: unknown };
   unread: number;
+
+  /** Git worktree branch, when the agent works in its own worktree. */
+  worktree?: string;
+
+  /** User-chosen group (/new --group, /group). */
+  group?: string;
+  pinned?: boolean;
+  archived?: boolean;
 }

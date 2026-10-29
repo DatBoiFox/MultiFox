@@ -2,6 +2,10 @@ import type { AgentManager } from "../core/agent-manager";
 
 export type ManageKind = "agents" | "skills" | "mcp" | "providers";
 
+/** How the agents rail groups agents. */
+export type GroupBy = "team" | "state" | "provider" | "group" | "worktree";
+export const GROUP_MODES: GroupBy[] = ["team", "state", "provider", "group", "worktree"];
+
 export type View =
   | { kind: "home" }
   | { kind: "session"; agentId: string }
@@ -39,6 +43,9 @@ export interface UiController {
   activeAgentId(): string | undefined;
   notify(message: string, level?: "info" | "ok" | "warn" | "error"): void;
   startWizard(spec: WizardSpec): void;
+
+  /** Change how the agents rail groups agents. */
+  groupBy(mode: GroupBy): void;
   exit(): void;
 }
 

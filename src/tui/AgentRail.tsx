@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import type { AgentSnapshot } from "../core/types";
+import type { GroupBy } from "../commands/types";
 import { theme, stateColor } from "./theme";
 import type { IconMode } from "./icons";
 import { Clickable, Hints, useWheel, type Press } from "./Clickable";
+import { orderAgents } from "./StatusBoard";
 
 /** Columns the rail takes, including its right border. */
 export const RAIL_WIDTH = 26;
@@ -31,25 +33,37 @@ export function StateDot({ agent, iconMode, frame }: { agent: AgentSnapshot; ico
 export type Attention = "approve" | "error" | "new";
 
 export type RailRow =
-  | { kind: "header"; key: string; label: string; count: number; tone: "warn" | "muted" }
+  | {
+      kind: "header";
+      key: string;
+      label: string;
+      count: number;
+      tone: "warn" | "muted";
+
+      /** A group inside the agents section (group-by modes other than team). */
+      sub?: boolean;
+    }
   | { kind: "gap"; key: string }
   | {
       kind: "agent";
 
-      /** Unique per row: an agent can show up in "needs you" and in the tree. */
+      /** Unique per row: an agent can show up in "needs you", "pinned" and the tree. */
       key: string;
       agent: AgentSnapshot;
       depth: number;
       reason?: Attention;
 
-      /** Set when the agent has helpers. */
+      /** Set when the agent has helpers (team mode). */
       fold?: "open" | "closed";
 
       /** Helpers hidden under a closed fold. */
       hidden?: number;
 
-      /** Alt+<n> shortcut, for the first nine agents in the tree. */
+      /** Alt+<n> shortcut, for the first nine agents. */
       n?: number;
+
+      /** Row in the archived section. */
+      archived?: boolean;
     };
 
 export type AgentRow = Extract<RailRow, { kind: "agent" }>;
@@ -60,6 +74,10 @@ export interface RailOptions {
 
   /** Folds the user opened (true) or closed (false). Others follow the team's activity. */
   folds?: Record<string, boolean>;
+  groupBy?: GroupBy;
+
+  /** List the archived agents instead of just counting them. */
+  showArchived?: boolean;
 }
 
 /**
@@ -84,12 +102,78 @@ export function attention(a: AgentSnapshot, all: AgentSnapshot[], activeId?: str
   return undefined;
 }
 
-/** "Needs you" section on top, then each team as a tree: lead first, its helpers indented below. */
+/** Agents that are archived themselves or sit in an archived team. */
+export function archivedIds(agents: AgentSnapshot[]): Set<string> {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const out  = new Set<string>();
+
+  for (const a of agents) {
+    for (
+      let x: AgentSnapshot | undefined = a, hops = 0;
+      x && hops < 50;
+      x = x.parentId ? byId.get(x.parentId) : undefined, hops++
+    ) {
+      if (x.archived) {
+        out.add(a.id);
+        break;
+      }
+    }
+  }
+
+  return out;
+}
+
+const STATE_GROUPS = ["waiting", "error", "working", "idle", "stopped"];
+
+/** The group an agent falls in for a group-by mode other than team. */
+function bucketOf(a: AgentSnapshot, by: Exclude<GroupBy, "team">): string {
+  switch (by) {
+    case "state":
+      return a.pendingPermission
+        ? "waiting"
+        : a.state === "error"
+          ? "error"
+          : BUSY.has(a.state)
+            ? "working"
+            : a.state === "stopped"
+              ? "stopped"
+              : "idle";
+    case "provider":
+      return a.provider;
+    case "group":
+      return a.group ?? "";
+    case "worktree":
+      return a.worktree ?? "";
+  }
+}
+
+const bucketLabel = (name: string, by: Exclude<GroupBy, "team">) =>
+  name ? name : by === "group" ? "ungrouped" : "shared workspace";
+
+/**
+ * "Needs you" on top, then pinned agents, then every other agent as a team tree
+ * (lead first, its helpers indented below) or in groups, and archived agents last.
+ */
 export function railRows(agents: AgentSnapshot[], opts: RailOptions = {}): RailRow[] {
   const rows: RailRow[] = [];
-  const children        = (id: string) => agents.filter((x) => x.parentId === id);
+  const by              = opts.groupBy ?? "team";
+  const archived        = archivedIds(agents);
+  const live            = agents.filter((a) => !archived.has(a.id));
+  const children        = (id: string) => live.filter((x) => x.parentId === id);
   const descendants     = (id: string): AgentSnapshot[] => children(id).flatMap((c) => [c, ...descendants(c.id)]);
-  const needs           = agents.map((a) => ({ a, reason: attention(a, agents, opts.activeId) })).filter((x) => x.reason);
+
+  // The first nine agents get Alt+<n>; an agent listed twice keeps one number.
+  const numbers = new Map<string, number>();
+
+  const n = (a: AgentSnapshot) => {
+    if (!numbers.has(a.id) && numbers.size < 9) {
+      numbers.set(a.id, numbers.size + 1);
+    }
+
+    return numbers.get(a.id);
+  };
+
+  const needs = agents.map((a) => ({ a, reason: attention(a, agents, opts.activeId) })).filter((x) => x.reason);
 
   if (needs.length) {
     rows.push({ kind: "header", key: "h:needs", label: "NEEDS YOU", count: needs.length, tone: "warn" });
@@ -98,47 +182,98 @@ export function railRows(agents: AgentSnapshot[], opts: RailOptions = {}): RailR
       rows.push({ kind: "agent", key: `n:${a.id}`, agent: a, depth: 0, reason });
     }
 
-    rows.push({ kind: "gap", key: "gap" });
+    rows.push({ kind: "gap", key: "gap:needs" });
   }
 
-  rows.push({ kind: "header", key: "h:agents", label: "AGENTS", count: agents.length, tone: "muted" });
+  const pinned = live.filter((a) => a.pinned);
 
-  let shortcut = 0;
-  const n      = () => (shortcut < 9 ? ++shortcut : undefined);
+  if (pinned.length) {
+    rows.push({ kind: "header", key: "h:pinned", label: "PINNED", count: pinned.length, tone: "muted" });
 
-  const add = (a: AgentSnapshot, depth: number) => {
-    const sub = descendants(a.id);
-
-    if (!sub.length) {
-      return void rows.push({ kind: "agent", key: `t:${a.id}`, agent: a, depth, n: n() });
+    for (const a of pinned) {
+      rows.push({ kind: "agent", key: `p:${a.id}`, agent: a, depth: 0, n: n(a) });
     }
 
-    // Quiet teams fold up on their own and open again when a helper gets busy, needs approval or is being viewed.
-    const lively = sub.some(
-      (x) => BUSY.has(x.state) || x.pendingPermission || x.state === "error" || x.id === opts.activeId,
-    );
+    rows.push({ kind: "gap", key: "gap:pinned" });
+  }
 
-    const open = opts.folds?.[a.id] ?? lively;
+  rows.push({ kind: "header", key: "h:agents", label: "AGENTS", count: live.length, tone: "muted" });
 
-    rows.push({
-      kind:  "agent",
-      key:   `t:${a.id}`,
-      agent: a,
-      depth,
-      fold:   open ? "open" : "closed",
-      hidden: open ? undefined : sub.length,
-      n:      n(),
-    });
+  if (by === "team") {
+    const add = (a: AgentSnapshot, depth: number) => {
+      const sub = descendants(a.id);
 
-    if (open) {
-      for (const c of children(a.id)) {
-        add(c, depth + 1);
+      if (!sub.length) {
+        return void rows.push({ kind: "agent", key: `t:${a.id}`, agent: a, depth, n: n(a) });
+      }
+
+      // Quiet teams fold up on their own and open again when a helper gets busy, needs approval or is being viewed.
+      const lively = sub.some(
+        (x) => BUSY.has(x.state) || x.pendingPermission || x.state === "error" || x.id === opts.activeId,
+      );
+
+      const open = opts.folds?.[a.id] ?? lively;
+
+      rows.push({
+        kind:  "agent",
+        key:   `t:${a.id}`,
+        agent: a,
+        depth,
+        fold:   open ? "open" : "closed",
+        hidden: open ? undefined : sub.length,
+        n:      n(a),
+      });
+
+      if (open) {
+        for (const c of children(a.id)) {
+          add(c, depth + 1);
+        }
+      }
+    };
+
+    for (const a of live.filter((x) => !x.parentId || !live.some((p) => p.id === x.parentId))) {
+      add(a, 0);
+    }
+  } else {
+    const ordered = orderAgents(live);
+    const names   = [...new Set(ordered.map((a) => bucketOf(a, by)))];
+
+    // States in a fixed order, everything else alphabetically with the unnamed bucket last.
+    if (by === "state") {
+      names.sort((x, y) => STATE_GROUPS.indexOf(x) - STATE_GROUPS.indexOf(y));
+    } else {
+      names.sort((x, y) => (!x ? 1 : !y ? -1 : x.localeCompare(y)));
+    }
+
+    for (const name of names) {
+      const members = ordered.filter((a) => bucketOf(a, by) === name);
+
+      rows.push({
+        kind:  "header",
+        key:   `g:${name}`,
+        label: bucketLabel(name, by),
+        count: members.length,
+        tone:  "muted",
+        sub:   true,
+      });
+
+      for (const a of members) {
+        rows.push({ kind: "agent", key: `t:${a.id}`, agent: a, depth: 0, n: n(a) });
       }
     }
-  };
+  }
 
-  for (const a of agents.filter((x) => !x.parentId || !agents.some((p) => p.id === x.parentId))) {
-    add(a, 0);
+  const gone = agents.filter((a) => archived.has(a.id));
+
+  if (gone.length) {
+    rows.push({ kind: "gap", key: "gap:archived" });
+    rows.push({ kind: "header", key: "h:archived", label: "ARCHIVED", count: gone.length, tone: "muted" });
+
+    if (opts.showArchived) {
+      for (const a of gone) {
+        rows.push({ kind: "agent", key: `a:${a.id}`, agent: a, depth: 0, archived: true });
+      }
+    }
   }
 
   return rows;
@@ -177,16 +312,27 @@ export interface AgentRailProps {
   height: number;
   iconMode: IconMode;
   frame: number;
+  groupBy?: GroupBy;
+  showArchived?: boolean;
 
-  /** Click on an agent row. */
+  /** Click on an agent row (double click while the rail has focus). */
   onOpen: (row: AgentRow) => void;
+
+  /** Click on an agent row while the rail has focus: move the cursor there. */
+  onSelect?: (row: AgentRow) => void;
 
   /** Click on a ▾/▸ fold. */
   onFold: (row: AgentRow) => void;
+
+  /** Click on the group-by mode (same as `g`). */
+  onCycleGroup?: () => void;
+
+  /** Click on the archived header. */
+  onToggleArchived?: () => void;
   press?: Press;
 }
 
-/** Sidebar listing every agent grouped by team, with the agents that need the user on top. */
+/** Sidebar listing every agent grouped by team (or state, provider, group, worktree), with the agents that need the user on top. */
 export function AgentRail({
   rows,
   activeId,
@@ -195,13 +341,18 @@ export function AgentRail({
   height,
   iconMode,
   frame,
+  groupBy = "team",
+  showArchived,
   onOpen,
+  onSelect,
   onFold,
+  onCycleGroup,
+  onToggleArchived,
   press,
 }: AgentRailProps) {
   const ascii         = iconMode === "ascii";
   const inner         = RAIL_WIDTH - 2; // border + right padding
-  const hintRows      = focused ? 2 : 0;
+  const hintRows      = focused ? 4 : 0;
   const visible       = Math.max(1, height - hintRows);
   const maxTop        = Math.max(0, rows.length - visible);
   const [top, setTop] = useState(0);
@@ -230,6 +381,59 @@ export function AgentRail({
 
   const start = Math.min(top, maxTop);
 
+  const header = (r: Extract<RailRow, { kind: "header" }>) => {
+    if (r.sub) {
+      return (
+        <Text color={theme.accent} wrap="truncate">
+          {ascii ? "- " : "─ "}
+          {r.label} <Text color={theme.muted}>{r.count}</Text>
+        </Text>
+      );
+    }
+
+    const title = (
+      <Text bold color={r.tone === "warn" ? theme.warn : theme.muted} wrap="truncate">
+        {r.tone === "warn" ? (ascii ? "! " : "⚑ ") : ""}
+        {r.label} {r.count}
+      </Text>
+    );
+
+    if (r.key === "h:archived") {
+      return (
+        <Clickable flexGrow={1} onClick={onToggleArchived}>
+          {title}
+          <Text color={theme.muted}> {showArchived ? (ascii ? "v" : "▾") : ascii ? ">" : "▸"}</Text>
+        </Clickable>
+      );
+    }
+
+    return (
+      <>
+        {title}
+        <Box flexGrow={1} />
+        {r.key === "h:needs" ? (
+          <Clickable onClick={press && (() => press("g", { ctrl: true }))}>
+            <Text color={theme.accent}>^G</Text>
+          </Clickable>
+        ) : r.key === "h:agents" ? (
+          <>
+            <Clickable onClick={onCycleGroup}>
+              <Text color={theme.info}>{groupBy}</Text>
+            </Clickable>
+            <Text> </Text>
+            <Clickable onClick={press && (() => press("k", { ctrl: true }))}>
+              <Text color={theme.accent}>^K</Text>
+            </Clickable>
+            <Text> </Text>
+            <Clickable onClick={press && (() => press("b", { ctrl: true }))}>
+              <Text color={theme.accent}>^B</Text>
+            </Clickable>
+          </>
+        ) : null}
+      </>
+    );
+  };
+
   return (
     <Box
       flexDirection="column"
@@ -245,7 +449,9 @@ export function AgentRail({
       paddingRight={1}
     >
       <Box flexDirection="column" height={visible} overflow="hidden">
-        {rows.length <= 1 ? <Text color={theme.muted}>No agents yet</Text> : null}
+        {rows.every((r) => r.kind !== "agent") && !rows.some((r) => r.key === "h:archived") ? (
+          <Text color={theme.muted}>No agents yet</Text>
+        ) : null}
         {rows.slice(start, start + visible).map((r) => {
           if (r.kind === "gap") {
             return <Text key={r.key}> </Text>;
@@ -254,26 +460,7 @@ export function AgentRail({
           if (r.kind === "header") {
             return (
               <Box key={r.key} width={inner}>
-                <Text bold color={r.tone === "warn" ? theme.warn : theme.muted} wrap="truncate">
-                  {r.tone === "warn" ? (ascii ? "! " : "⚑ ") : ""}
-                  {r.label} {r.count}
-                </Text>
-                <Box flexGrow={1} />
-                {r.key === "h:needs" ? (
-                  <Clickable onClick={press && (() => press("g", { ctrl: true }))}>
-                    <Text color={theme.accent}>^G</Text>
-                  </Clickable>
-                ) : (
-                  <>
-                    <Clickable onClick={press && (() => press("k", { ctrl: true }))}>
-                      <Text color={theme.accent}>^K</Text>
-                    </Clickable>
-                    <Text> </Text>
-                    <Clickable onClick={press && (() => press("b", { ctrl: true }))}>
-                      <Text color={theme.accent}>^B</Text>
-                    </Clickable>
-                  </>
-                )}
+                {header(r)}
               </Box>
             );
           }
@@ -294,8 +481,17 @@ export function AgentRail({
               ) : (
                 <Text> </Text>
               )}
-              <Clickable flexGrow={1} onClick={() => onOpen(r)}>
-                <Text inverse={selected} color={active ? theme.fox : undefined} bold={active} wrap="truncate">
+              <Clickable
+                flexGrow={1}
+                onClick={() => (focused && onSelect ? onSelect(r) : onOpen(r))}
+                onDoubleClick={() => onOpen(r)}
+              >
+                <Text
+                  inverse={selected}
+                  color={active ? theme.fox : r.archived ? theme.muted : undefined}
+                  bold={active}
+                  wrap="truncate"
+                >
                   {" "}
                   <StateDot agent={a} iconMode={iconMode} frame={frame} /> {a.name}
                 </Text>
@@ -318,6 +514,10 @@ export function AgentRail({
             items={[
               { keys: "Enter", label: "open", onPress: press && (() => press("", { return: true })) },
               { keys: "←→", label: "fold" },
+              { keys: "p", label: "pin", onPress: press && (() => press("p")) },
+              { keys: "r", label: "rename", onPress: press && (() => press("r")) },
+              { keys: "z", label: "archive", onPress: press && (() => press("z")) },
+              { keys: "g", label: "group", onPress: press && (() => press("g")) },
               { keys: "Esc", label: "back", onPress: press && (() => press("", { escape: true })) },
             ]}
           />

@@ -18,6 +18,7 @@ export interface RuntimeInit {
   parentId?: string;
   depth: number;
   worktree?: Worktree;
+  group?: string;
 }
 
 /**
@@ -48,6 +49,11 @@ export class AgentRuntime extends EventEmitter {
   outputTokens = 0;
   costUsd = 0;
   unread = 0;
+
+  /** How the user organizes agents in the rail; session only. */
+  group?: string;
+  pinned = false;
+  archived = false;
   lastResult?: string;
   autoWakes = 0;
   pendingPermission?: { id: string; toolName: string; input: unknown };
@@ -70,12 +76,30 @@ export class AgentRuntime extends EventEmitter {
     this.parentId     = init.parentId;
     this.depth        = init.depth;
     this.worktree     = init.worktree;
+    this.group        = init.group;
     this.sessionDir   = init.sessionDir;
 
     if (this.sessionDir) {
       ensureDir(this.sessionDir);
       this.saveMeta();
     }
+  }
+
+  /** Change how the agent is grouped, pinned or archived. */
+  organize(patch: { group?: string | null; pinned?: boolean; archived?: boolean }): void {
+    if (patch.group !== undefined) {
+      this.group = patch.group ?? undefined;
+    }
+
+    if (patch.pinned !== undefined) {
+      this.pinned = patch.pinned;
+    }
+
+    if (patch.archived !== undefined) {
+      this.archived = patch.archived;
+    }
+
+    this.emit("update");
   }
 
   get busy(): boolean {
@@ -288,6 +312,10 @@ export class AgentRuntime extends EventEmitter {
       parentId:          this.parentId,
       pendingPermission: this.pendingPermission,
       unread:            this.unread,
+      worktree:          this.worktree?.branch,
+      group:             this.group,
+      pinned:            this.pinned,
+      archived:          this.archived,
     };
   }
 

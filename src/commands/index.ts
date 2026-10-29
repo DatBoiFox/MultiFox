@@ -1,4 +1,4 @@
-import type { Command, CommandContext, ManageKind } from "./types";
+import { GROUP_MODES, type Command, type CommandContext, type GroupBy, type ManageKind } from "./types";
 import { parseArgs, stripFlags, textAfter } from "./parse";
 import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard } from "./wizards";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
@@ -13,7 +13,7 @@ import YAML from "yaml";
 import type { ProviderStatus } from "../usage/types";
 import { formatReset } from "../usage/resets";
 
-const VALUE_FLAGS = ["name", "model", "provider", "workspace", "scope", "permissions"];
+const VALUE_FLAGS = ["name", "model", "provider", "workspace", "scope", "permissions", "group"];
 
 function active(ctx: CommandContext, ref?: string) {
   const id    = ref ? ctx.manager.find(ref)?.id : ctx.ui.activeAgentId();
@@ -35,11 +35,16 @@ export const commands: Command[] = [
     name:        "new",
     aliases:     ["n", "spawn"],
     group:       "Agents & windows",
-    usage:       "/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--worktree] [prompt]",
+    usage:       "/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--group g] [--worktree] [prompt]",
     description: "Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-coder fix the tests)",
     async run({ positional, flags, rest }, ctx) {
       const ref    = positional[0];
       const prompt = ref ? stripFlags(textAfter(rest, 1), VALUE_FLAGS) : "";
+      const group  = typeof flags.group === "string" ? flags.group : undefined;
+
+      if (group !== undefined && !AGENT_NAME_RE.test(group)) {
+        throw new Error(`Invalid group '${group}': use 1-40 letters, digits, - and _`);
+      }
 
       const agent = await ctx.manager.spawn({
         agent:       ref,
@@ -49,6 +54,7 @@ export const commands: Command[] = [
         workspace:   flags.worktree ? "worktree" : typeof flags.workspace === "string" ? flags.workspace : undefined,
         permissions: typeof flags.permissions === "string" ? (flags.permissions as "ask") : undefined,
         prompt:      prompt || undefined,
+        group,
       });
 
       ctx.ui.openWindow(agent.id);
@@ -81,20 +87,152 @@ export const commands: Command[] = [
   {
     name:        "rename",
     group:       "Agents & windows",
-    usage:       "/rename <new-name>",
-    description: "Rename the active agent",
+    usage:       "/rename [agent] <new-name>",
+    description: "Rename an agent (the active one if none is given)",
     run({ positional }, ctx) {
-      const name = positional[0];
+      const [ref, name] = positional.length > 1 ? positional : [undefined, positional[0]];
 
       if (!name || !AGENT_NAME_RE.test(name)) {
-        throw new Error("Usage: /rename <new-name> (1-40 letters, digits, - and _)");
+        throw new Error("Usage: /rename [agent] <new-name> (1-40 letters, digits, - and _)");
       }
 
-      if (ctx.manager.find(name)) {
+      const agent = active(ctx, ref);
+
+      if (ctx.manager.list().some((a) => a.name === name && a !== agent)) {
         throw new Error(`An agent named ${name} already exists`);
       }
 
-      active(ctx).name = name;
+      const old = agent.name;
+
+      agent.name = name;
+      agent.organize({});
+      ctx.ui.notify(`Renamed ${old} to ${name}`, "ok");
+    },
+  },
+  {
+    name:        "group",
+    group:       "Agents & windows",
+    usage:       "/group <name|none> [agent]",
+    description: "Put an agent in a group for the rail (helpers it starts join it too); none removes it",
+    run({ positional }, ctx) {
+      const name = positional[0];
+
+      if (!name || (name !== "none" && !AGENT_NAME_RE.test(name))) {
+        throw new Error("Usage: /group <name|none> [agent] (1-40 letters, digits, - and _)");
+      }
+
+      const agent = active(ctx, positional[1]);
+
+      agent.organize({ group: name === "none" ? null : name });
+
+      ctx.ui.notify(
+        name === "none" ? `${agent.name} is no longer in a group` : `${agent.name} is in group ${name}`,
+        "ok",
+      );
+    },
+  },
+  {
+    name:        "groupby",
+    group:       "Agents & windows",
+    usage:       `/groupby <${GROUP_MODES.join("|")}>`,
+    description: "Group the agents rail by team, state, provider, group or worktree (g in the rail cycles)",
+    run({ positional }, ctx) {
+      const mode = positional[0] as GroupBy | undefined;
+
+      if (!mode || !GROUP_MODES.includes(mode)) {
+        throw new Error(`Usage: /groupby <${GROUP_MODES.join("|")}>`);
+      }
+
+      ctx.ui.groupBy(mode);
+      ctx.ui.notify(`Agents grouped by ${mode}`, "ok");
+    },
+  },
+  {
+    name:        "pin",
+    group:       "Agents & windows",
+    usage:       "/pin [agent]",
+    description: "Keep an agent at the top of the rail",
+    run({ positional }, ctx) {
+      const agent = active(ctx, positional[0]);
+
+      agent.organize({ pinned: true });
+      ctx.ui.notify(`Pinned ${agent.name}`, "ok");
+    },
+  },
+  {
+    name:        "unpin",
+    group:       "Agents & windows",
+    usage:       "/unpin [agent]",
+    description: "Remove an agent from the pinned section",
+    run({ positional }, ctx) {
+      const agent = active(ctx, positional[0]);
+
+      agent.organize({ pinned: false });
+      ctx.ui.notify(`Unpinned ${agent.name}`, "ok");
+    },
+  },
+  {
+    name:  "archive",
+    group: "Agents & windows",
+    usage: "/archive [agent] [--idle]",
+    description:
+      "Move an agent (and its team) out of the way without stopping it; --idle archives every idle top-level agent",
+    run({ positional, flags }, ctx) {
+      if (flags.idle) {
+        const all   = ctx.manager.list();
+        const shown = ctx.ui.activeAgentId();
+
+        const idle = all.filter(
+          (a) =>
+            !a.archived &&
+            a.id !== shown &&
+            (!a.parentId || !ctx.manager.get(a.parentId)) &&
+            (a.state === "idle" || a.state === "stopped") &&
+            !a.busy &&
+            !a.pendingPermission &&
+            !all.some((h) => h.parentId === a.id && (h.busy || h.pendingPermission)),
+        );
+
+        for (const a of idle) {
+          a.organize({ archived: true });
+        }
+
+        ctx.ui.notify(
+          idle.length
+            ? `Archived ${idle.length} idle agent${idle.length === 1 ? "" : "s"}`
+            : "No idle agents to archive",
+          idle.length ? "ok" : "warn",
+        );
+
+        return;
+      }
+
+      const agent = active(ctx, positional[0]);
+
+      agent.organize({ archived: true });
+      ctx.ui.notify(`Archived ${agent.name}. Opening it again restores it.`, "ok");
+    },
+  },
+  {
+    name:        "unarchive",
+    group:       "Agents & windows",
+    usage:       "/unarchive <agent|--all>",
+    description: "Bring an archived agent back into the rail",
+    run({ positional, flags }, ctx) {
+      if (!flags.all && !positional[0]) {
+        throw new Error("Usage: /unarchive <agent|--all>");
+      }
+
+      const targets = flags.all ? ctx.manager.list().filter((a) => a.archived) : [active(ctx, positional[0])];
+
+      for (const a of targets) {
+        a.organize({ archived: false });
+      }
+
+      ctx.ui.notify(
+        targets.length ? `Restored ${targets.map((a) => a.name).join(", ")}` : "No archived agents",
+        targets.length ? "ok" : "warn",
+      );
     },
   },
   {

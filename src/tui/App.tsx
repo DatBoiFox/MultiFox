@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from "ink";
 import type { AgentManager } from "../core/agent-manager";
-import type { CommandContext, UiController, View, WizardSpec } from "../commands/types";
+import {
+  GROUP_MODES,
+  type CommandContext,
+  type GroupBy,
+  type UiController,
+  type View,
+  type WizardSpec,
+} from "../commands/types";
 import { runCommand, completeCommand } from "../commands";
 import { Banner, bannerHeight } from "./Banner";
 import { TabBar } from "./TabBar";
-import { AgentRail, RAIL_WIDTH, railRows, moveRailCursor, type AgentRow } from "./AgentRail";
+import { AgentRail, RAIL_WIDTH, railRows, moveRailCursor, archivedIds, type AgentRow } from "./AgentRail";
 import { SessionView, toLines, transcriptRows } from "./SessionView";
 import { Switcher, switcherMatches, previewWidth } from "./Switcher";
 import { StatusBoard, orderAgents } from "./StatusBoard";
@@ -56,10 +63,12 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const [wizard, setWizard]             = useState<WizardState>();
 
   // Agent rail: undefined follows the terminal width; Ctrl+B sets it explicitly.
-  const [railPref, setRailPref]     = useState<boolean>();
-  const [railFocus, setRailFocus]   = useState(false);
-  const [railCursor, setRailCursor] = useState<string>();
-  const [folds, setFolds]           = useState<Record<string, boolean>>({});
+  const [railPref, setRailPref]         = useState<boolean>();
+  const [railFocus, setRailFocus]       = useState(false);
+  const [railCursor, setRailCursor]     = useState<string>();
+  const [folds, setFolds]               = useState<Record<string, boolean>>({});
+  const [groupBy, setGroupBy]           = useState<GroupBy>("team");
+  const [showArchived, setShowArchived] = useState(false);
 
   // Ctrl+K switcher: its own query, so a half-typed message survives it.
   const [switcher, setSwitcher] = useState<{ query: LineState; selected: number }>();
@@ -160,6 +169,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
           a.unread = 0;
         }
 
+        // Opening an archived agent (or a helper in an archived team) brings it back.
+        for (let x = a, hops = 0; x && hops < 50; x = x.parentId ? manager.get(x.parentId) : undefined, hops++) {
+          if (x.archived) {
+            x.organize({ archived: false });
+          }
+        }
+
         setView({ kind: "session", agentId: id });
       },
       closeWindow: (id) => {
@@ -172,7 +188,8 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         setWizard({ spec, index: 0, answers: {} });
         setLine(emptyLine);
       },
-      exit: () => quit(),
+      groupBy: (mode) => setGroupBy(mode),
+      exit:    () => quit(),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [manager],
@@ -284,7 +301,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
       if (!target) {
         // Talking from home/other views: reuse the first agent, or start the default one.
-        const first = orderAgents(manager.snapshots())[0];
+        const first = liveOrder()[0];
 
         target = first ? manager.get(first.id) : undefined;
 
@@ -318,7 +335,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const activeId  = view.kind === "session" ? view.agentId : undefined;
 
   // Built even while the rail is hidden: its numbering drives Alt+1..9.
-  const rRows     = railRows(manager.snapshots(), { activeId, folds });
+  const rRows     = railRows(manager.snapshots(), { activeId, folds, groupBy, showArchived });
   const agentRows = rRows.filter((r): r is AgentRow => r.kind === "agent");
 
   const cursorRow =
@@ -335,6 +352,40 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     if (r.fold) {
       setFolds((f) => ({ ...f, [r.agent.id]: open }));
     }
+  };
+
+  const cycleGroup = () => {
+    const next = GROUP_MODES[(GROUP_MODES.indexOf(groupBy) + 1) % GROUP_MODES.length]!;
+
+    setGroupBy(next);
+    notify(`Agents grouped by ${next}`);
+  };
+
+  const pinRail = (r: AgentRow) => {
+    const a = manager.get(r.agent.id);
+
+    if (!a) {
+      return;
+    }
+
+    a.organize({ pinned: !a.pinned });
+    notify(a.pinned ? `Pinned ${a.name}` : `Unpinned ${a.name}`);
+  };
+
+  const archiveRail = (r: AgentRow) => {
+    const a = manager.get(r.agent.id);
+
+    if (!a) {
+      return;
+    }
+
+    a.organize({ archived: !r.archived });
+
+    notify(
+      r.archived
+        ? `Restored ${a.name}`
+        : `Archived ${a.name}${manager.list().some((x) => x.parentId === a.id) ? " and its helpers" : ""}`,
+    );
   };
 
   // Ctrl+G: the next agent under "needs you", after the one on screen.
@@ -357,10 +408,18 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const dRows       = view.kind === "den" ? denRows(manager) : [];
   const runCmd      = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
 
+  // Agents in tree order, without archived ones.
+  const liveOrder = () => {
+    const snaps    = manager.snapshots();
+    const archived = archivedIds(snaps);
+
+    return orderAgents(snaps).filter((a) => !archived.has(a.id));
+  };
+
   const cycle = (dir: 1 | -1) => {
     const order: View[] = [
       { kind: "home" },
-      ...orderAgents(manager.snapshots()).map((a) => ({ kind: "session" as const, agentId: a.id })),
+      ...liveOrder().map((a) => ({ kind: "session" as const, agentId: a.id })),
       { kind: "status" },
       { kind: "tasks" },
       { kind: "den" },
@@ -598,6 +657,24 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
       if (input === " ") {
         return foldRail(cursorRow);
+      }
+
+      if (input === "p") {
+        return pinRail(cursorRow);
+      }
+
+      if (input === "z") {
+        return archiveRail(cursorRow);
+      }
+
+      if (input === "g") {
+        return cycleGroup();
+      }
+
+      if (input === "r") {
+        setRailFocus(false);
+
+        return fill(`/rename ${cursorRow.agent.name} `);
       }
 
       return;
@@ -945,7 +1022,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     : switcher
       ? "find an agent by name, provider, task or state"
       : railKeys && !inputActive
-        ? "agents: ↑/↓ select · Enter open · ←/→ fold · Esc to type"
+        ? "agents: ↑/↓ select · Enter open · p pin · z archive · g group · Esc to type"
         : listView && !inputActive
           ? "press / to type a command"
           : activeAgent
@@ -978,8 +1055,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
             height={mainHeight}
             iconMode={iconMode}
             frame={frame}
+            groupBy={groupBy}
+            showArchived={showArchived}
             onOpen={openFromRail}
+            onSelect={(r) => setRailCursor(r.key)}
             onFold={(r) => foldRail(r)}
+            onCycleGroup={cycleGroup}
+            onToggleArchived={() => setShowArchived((s) => !s)}
             press={press}
           />
         ) : null}
