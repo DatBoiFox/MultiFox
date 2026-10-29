@@ -7,6 +7,7 @@ import { Banner, bannerHeight } from "./Banner";
 import { TabBar } from "./TabBar";
 import { AgentRail, RAIL_WIDTH, railRows, moveRailCursor, type AgentRow } from "./AgentRail";
 import { SessionView, toLines, transcriptRows } from "./SessionView";
+import { Switcher, switcherMatches, previewWidth } from "./Switcher";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
@@ -59,10 +60,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const [railFocus, setRailFocus]   = useState(false);
   const [railCursor, setRailCursor] = useState<string>();
   const [folds, setFolds]           = useState<Record<string, boolean>>({});
-  const history                     = useRef<string[]>([]);
-  const historyIdx                  = useRef(-1);
-  const lastCtrlC                   = useRef(0);
-  const prevView                    = useRef<View>({ kind: "home" });
+
+  // Ctrl+K switcher: its own query, so a half-typed message survives it.
+  const [switcher, setSwitcher] = useState<{ query: LineState; selected: number }>();
+  const history                 = useRef<string[]>([]);
+  const historyIdx              = useRef(-1);
+  const lastCtrlC               = useRef(0);
+  const prevView                = useRef<View>({ kind: "home" });
 
   // Re-render on manager changes (throttled in the manager) and animate while agents work.
   useEffect(() => {
@@ -142,6 +146,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
     setScroll(0);
     setSelected(0);
+    setSwitcher(undefined);
   }, []);
 
   const notify = useCallback((text: string, level: Notice["level"] = "info") => setNotice({ text, level }), []);
@@ -332,7 +337,21 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     }
   };
 
-  const inputActive = Boolean(wizard) || (!listView && !railKeys) || line.value.length > 0;
+  // Ctrl+G: the next agent under "needs you", after the one on screen.
+  const jumpToNeedy = () => {
+    const ids = agentRows.filter((r) => r.reason).map((r) => r.agent.id);
+
+    if (!ids.length) {
+      return notify("No agent needs you right now");
+    }
+
+    ui.openWindow(ids[(ids.indexOf(activeId ?? "") + 1) % ids.length]!);
+  };
+
+  const sMatches  = switcher ? switcherMatches(manager.snapshots(), switcher.query.value, activeId) : [];
+  const sSelected = Math.min(switcher?.selected ?? 0, Math.max(0, sMatches.length - 1));
+
+  const inputActive = Boolean(wizard) || Boolean(switcher) || (!listView && !railKeys) || line.value.length > 0;
   const statusOrder = orderAgents(manager.snapshots());
   const mRows       = view.kind === "manage" ? managerRows(view.what, manager.paths, iconMode) : [];
   const dRows       = view.kind === "den" ? denRows(manager) : [];
@@ -360,7 +379,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     }
   };
 
-  const suggestions = !wizard ? completeCommand(line.value) : [];
+  const suggestions = !wizard && !switcher ? completeCommand(line.value) : [];
   const fill        = (text: string) => setLine({ value: text, cursor: text.length });
 
   // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
@@ -421,6 +440,20 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       return setShowThinking((s) => !s);
     }
 
+    if (key.ctrl && input === "k") {
+      if (wizard) {
+        return;
+      }
+
+      setRailFocus(false);
+
+      return setSwitcher((s) => (s ? undefined : { query: emptyLine, selected: 0 }));
+    }
+
+    if (key.ctrl && input === "g") {
+      return jumpToNeedy();
+    }
+
     if (key.ctrl && input === "b") {
       if (railKeys) {
         setRailPref(false);
@@ -444,7 +477,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     }
 
     if (key.ctrl && input === "w") {
-      if (view.kind === "session" && !line.value) {
+      if (view.kind === "session" && !line.value && !switcher) {
         return ui.closeWindow(view.agentId);
       }
     }
@@ -454,6 +487,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         setWizard(undefined);
 
         return notify("Cancelled", "warn");
+      }
+
+      if (switcher) {
+        return setSwitcher(undefined);
       }
 
       if (line.value) {
@@ -487,6 +524,29 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
     if (key.pageDown) {
       return setScroll((s) => Math.max(0, s - Math.max(3, rows - 16)));
+    }
+
+    // Switcher: arrows pick, Enter opens, everything else edits the query
+    if (switcher) {
+      if (key.return) {
+        const m = sMatches[sSelected];
+
+        return m ? ui.openWindow(m.agent.id) : undefined;
+      }
+
+      if (key.upArrow || key.downArrow) {
+        const i = Math.max(0, Math.min(sMatches.length - 1, sSelected + (key.upArrow ? -1 : 1)));
+
+        return setSwitcher({ ...switcher, selected: i });
+      }
+
+      const next = editLine(switcher.query, input, key);
+
+      if (next) {
+        setSwitcher({ query: next, selected: next.value === switcher.query.value ? sSelected : 0 });
+      }
+
+      return;
     }
 
     // Approvals: y / n / a on an empty prompt
@@ -706,6 +766,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       return;
     } // the rail scrolls itself
 
+    if (switcher) {
+      return setSwitcher({
+        ...switcher,
+        selected: Math.max(0, Math.min(sMatches.length - 1, sSelected + (dir === "up" ? -1 : 1))),
+      });
+    }
+
     const step = dir === "up" ? 3 : -3;
 
     if (view.kind === "session") {
@@ -851,17 +918,41 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       break;
   }
 
+  if (switcher) {
+    const sel = sMatches[sSelected];
+    const pw  = previewWidth(contentWidth - 2);
+
+    body = (
+      <Switcher
+        matches={sMatches}
+        selected={sSelected}
+        query={switcher.query.value}
+        preview={
+          sel && pw ? toLines(manager.get(sel.agent.id)?.transcript ?? [], pw, { showThinking: false, nameOf }) : []
+        }
+        width={contentWidth - 2}
+        height={mainHeight}
+        iconMode={iconMode}
+        frame={frame}
+        onSelect={(i) => setSwitcher({ ...switcher, selected: i })}
+        press={press}
+      />
+    );
+  }
+
   const placeholder = wizard
     ? (wDefault ?? "")
-    : railKeys && !inputActive
-      ? "agents: ↑/↓ select · Enter open · ←/→ fold · Esc to type"
-      : listView && !inputActive
-        ? "press / to type a command"
-        : activeAgent
-          ? activeAgent.pendingPermission
-            ? "y / n / a to answer the approval, or type a message"
-            : `message ${activeAgent.name}… (/ for commands)`
-          : "message the default agent, or /new, /status, /help";
+    : switcher
+      ? "find an agent by name, provider, task or state"
+      : railKeys && !inputActive
+        ? "agents: ↑/↓ select · Enter open · ←/→ fold · Esc to type"
+        : listView && !inputActive
+          ? "press / to type a command"
+          : activeAgent
+            ? activeAgent.pendingPermission
+              ? "y / n / a to answer the approval, or type a message"
+              : `message ${activeAgent.name}… (/ for commands)`
+            : "message the default agent, or /new, /status, /help";
 
   return (
     <Box flexDirection="column" width={columns}>
@@ -908,10 +999,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         </Clickable>
       ) : null}
       <PromptLine
-        line={line}
+        line={switcher ? switcher.query : line}
         active={inputActive}
         placeholder={placeholder}
-        label={wizard ? "?" : activeAgent ? "›" : iconMode === "emoji" ? "🦊" : ">"}
+        label={wizard ? "?" : switcher ? "find" : activeAgent ? "›" : iconMode === "emoji" ? "🦊" : ">"}
         suggestions={suggestions}
         wizard={
           currentWizard && wStep
@@ -929,11 +1020,16 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         onPickSuggestion={(c) => fill(`/${c.name} `)}
         onPickOption={(o) => void submit(o)}
         onClickInput={(column) =>
-          railKeys && !inputActive
-            ? setRailFocus(false)
-            : listView && !inputActive
-              ? fill("/")
-              : setLine((l) => ({ ...l, cursor: Math.min(l.value.length, column) }))
+          switcher
+            ? setSwitcher({
+                ...switcher,
+                query: { ...switcher.query, cursor: Math.min(switcher.query.value.length, column) },
+              })
+            : railKeys && !inputActive
+              ? setRailFocus(false)
+              : listView && !inputActive
+                ? fill("/")
+                : setLine((l) => ({ ...l, cursor: Math.min(l.value.length, column) }))
         }
       />
     </Box>

@@ -78,6 +78,8 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 | `Alt+1..9`, `Alt+0` | jump to agent *n* (the number next to it in the rail) / home |
 | `Ctrl+N` / `Ctrl+W` | new agent / leave its window (the agent keeps running) |
 | `Ctrl+B` | focus the agents rail (`↑/↓` select, `Enter` open, `←/→` fold a team, `Esc` back); press again to hide it |
+| `Ctrl+K` | find an agent: type to filter by name, provider, model, task or state, with a preview of its latest output |
+| `Ctrl+G` | jump to the next agent that needs you (approval, error or unread reply) |
 | `Ctrl+S` / `Ctrl+T` / `Ctrl+D` | status board / task board + locks + message bus / Den (providers) |
 | `Esc` | interrupt the agent in the window, or go back |
 | `PgUp` / `PgDn` | scroll the transcript |
@@ -85,11 +87,12 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 | `y` / `n` / `a` | approve / deny / always-allow a pending tool call |
 | `Ctrl+C` ×2 | quit and stop all agents |
 
-**Agents rail.** Agents are not tabs: a sidebar lists every agent grouped by team (each lead followed by its helpers), and that is where you switch between them. Agents that wait for an approval, hit an error or have replies you haven't read are pinned under *Needs you*. A team whose helpers are all quiet folds itself up and opens again when one of them gets busy. It opens once there are agents and the terminal has room for it (86+ columns); `Ctrl+B` hides it again.
+**Agents rail.** Agents are not tabs: a sidebar lists every agent grouped by team (each lead followed by its helpers), and that is where you switch between them. Agents that wait for an approval, hit an error or have replies you haven't read are pinned under *Needs you*. A team whose helpers are all quiet folds itself up and opens again when one of them gets busy. It opens once there are agents and the terminal has room for it (86+ columns); `Ctrl+B` hides it again. `Ctrl+G` walks through the *Needs you* agents one by one, and `Ctrl+K` finds any agent by typing part of its name, provider, task or state (`err`, `busy`, `approve` work too).
 
 **Mouse.** Everything above can also be done with the mouse, and whatever is clickable lights up under the pointer:
 - Click a tab to switch view.
-- Click an agent in the rail to open it, and click `▾`/`▸` to fold or unfold a team.
+- Click an agent in the rail to open it, and click `▾`/`▸` to fold or unfold a team. `^K`, `^B` and `^G` in the rail headers are buttons too.
+- In the `Ctrl+K` switcher, click a row to preview it and double-click it to open it.
 - Click a row to select it, and double-click it to open (same as `Enter`).
 - Footer key hints are buttons, and so are the `[y] [a] [n]` approval choices, wizard options and command suggestions.
 - Clicking the input box places the cursor.

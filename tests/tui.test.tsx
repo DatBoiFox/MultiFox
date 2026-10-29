@@ -13,6 +13,7 @@ import { Banner, FOX_BLOCKS, bannerHeight } from "../src/tui/Banner";
 import { StatusBoard } from "../src/tui/StatusBoard";
 import { TabBar } from "../src/tui/TabBar";
 import { AgentRail, railRows, moveRailCursor } from "../src/tui/AgentRail";
+import { fuzzyScore, switcherMatches } from "../src/tui/Switcher";
 import type { AgentSnapshot } from "../src/core/types";
 
 const snap = (over: Partial<AgentSnapshot> & { id: string }): AgentSnapshot => ({
@@ -218,7 +219,120 @@ describe("AgentRail", () => {
   });
 });
 
+describe("Switcher", () => {
+  it("scores substrings above scattered letters and rejects non-matches", () => {
+    expect(fuzzyScore("cod", "coder")).toBeGreaterThan(fuzzyScore("cdr", "coder")!);
+    expect(fuzzyScore("rev", "code-review")).toBeGreaterThan(fuzzyScore("rev", "forever")!);
+    expect(fuzzyScore("xyz", "coder")).toBeUndefined();
+  });
+
+  it("matches every word against name, provider:model, task and state", () => {
+    const agents = [
+      snap({ id: "lead", role: "lead", provider: "claude", model: "sonnet" }),
+      snap({
+        id:       "coder",
+        role:     "helper",
+        parentId: "lead",
+        provider: "ollama",
+        model:    "qwen3-coder",
+        task:     "fix the login form",
+        state:    "tool",
+      }),
+      snap({ id: "docs", state: "error" }),
+      snap({ id: "solo", unread: 2 }),
+    ];
+
+    const names = (q: string) => switcherMatches(agents, q).map((m) => m.agent.name);
+
+    // No query: agents that need you first, then the tree.
+    expect(names("")).toEqual(["docs", "solo", "lead", "coder"]);
+    expect(names("ollama")).toEqual(["coder"]);
+    expect(names("login busy")).toEqual(["coder"]);
+    expect(names("err")).toEqual(["docs"]);
+    expect(names("unread")).toEqual(["solo"]);
+    expect(names("code")[0]).toBe("coder");
+    expect(names("nothing-like-this")).toEqual([]);
+  });
+});
+
 describe("App", () => {
+  it("finds an agent with Ctrl+K, previews its output and opens it with Enter", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+    await manager.spawn({ agent: "mock", name: "alpha" });
+
+    const beta = await manager.spawn({ agent: "mock", name: "beta" });
+
+    beta.send("hello");
+    await beta.waitForIdle();
+
+    for (const a of manager.list()) {
+      a.unread = 0;
+    }
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("\u000b"); // Ctrl+K
+    await wait(50);
+    expect(lastFrame()).toContain("Switch agent");
+    stdin.write("bet");
+    await wait(50);
+    expect(lastFrame()).toContain("1 matching");
+    expect(lastFrame()).toContain("Mock agent"); // preview of beta's reply
+    stdin.write("\r");
+    await wait(80);
+    expect(lastFrame()).not.toContain("Switch agent");
+    expect(lastFrame()).toContain("message beta");
+
+    // Esc closes it without switching.
+    stdin.write("\u000b");
+    await wait(50);
+    stdin.write("\u001b");
+    await wait(80);
+    expect(lastFrame()).not.toContain("Switch agent");
+    expect(lastFrame()).toContain("message beta");
+  });
+
+  it("jumps through the agents that need you with Ctrl+G", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const alpha = await manager.spawn({ agent: "mock", name: "alpha" });
+    const beta  = await manager.spawn({ agent: "mock", name: "beta" });
+    const gamma = await manager.spawn({ agent: "mock", name: "gamma" });
+
+    alpha.unread = 0;
+    beta.unread  = 2;
+    gamma.unread = 1;
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    expect(lastFrame()).toContain("NEEDS YOU 2");
+    stdin.write("\u0007"); // Ctrl+G
+    await wait(80);
+    expect(lastFrame()).toContain("message beta");
+    stdin.write("\u0007");
+    await wait(80);
+    expect(lastFrame()).toContain("message gamma");
+    stdin.write("\u0007");
+    await wait(80);
+    expect(lastFrame()).toContain("No agent needs you");
+  });
+
   it("lists agents in the rail and switches with Ctrl+B, the arrows, Enter and Alt+<n>", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
@@ -638,6 +752,37 @@ describe("Mouse", () => {
     expect(lastFrame()).toContain("message beta");
     await click("alpha", "│");
     expect(lastFrame()).toContain("message alpha");
+  });
+
+  it("picks agents in the switcher with clicks and opens it from the rail header", async () => {
+    const { lastFrame, click } = await setup();
+
+    await manager!.spawn({ agent: "mock", name: "alpha" });
+    await manager!.spawn({ agent: "mock", name: "beta" });
+    await click("0 home"); // re-render with the new agents
+    await click("^K");
+    expect(lastFrame()).toContain("Switch agent");
+
+    // A click selects (the preview follows), a double click opens.
+    await click("beta mock:");
+    expect(strip(lastFrame()!)).toMatch(/› · beta/);
+    await click("beta mock:");
+    expect(lastFrame()).toContain("message beta");
+    expect(lastFrame()).not.toContain("Switch agent");
+    await click("^K");
+    await click("Esc close");
+    expect(lastFrame()).not.toContain("Switch agent");
+  });
+
+  it("jumps to the agent that needs you from the rail header", async () => {
+    const { lastFrame, click } = await setup();
+    const alpha                = await manager!.spawn({ agent: "mock", name: "alpha" });
+
+    await manager!.spawn({ agent: "mock", name: "beta" });
+    alpha.unread = 0; // only beta has a reply waiting
+    await click("0 home"); // re-render with the new agents
+    await click("^G");
+    expect(lastFrame()).toContain("message beta");
   });
 
   it("folds and unfolds a team by clicking its arrow in the rail", async () => {

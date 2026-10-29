@@ -59,6 +59,8 @@ export function HomeView({ manager, iconMode, fill, press }: HomeViewProps) {
           { keys: "Ctrl+D", label: "den", onPress: press && (() => press("d", { ctrl: true })) },
           { keys: "Ctrl+N", label: "new agent", onPress: press && (() => press("n", { ctrl: true })) },
           { keys: "Ctrl+B", label: "agents", onPress: press && (() => press("b", { ctrl: true })) },
+          { keys: "Ctrl+K", label: "find agent", onPress: press && (() => press("k", { ctrl: true })) },
+          { keys: "Ctrl+G", label: "next that needs you", onPress: press && (() => press("g", { ctrl: true })) },
           { keys: "Esc", label: "interrupt" },
           { keys: "/help", label: "all commands", onPress: fill && (() => fill("/help")) },
         ]}
@@ -182,7 +184,8 @@ export function HelpView({ fill }: { fill?: (text: string) => void }) {
       </Text>
       <Text color={theme.muted}>
         Tab/Shift+Tab cycle agents and views · Alt+0..9 jump to an agent by its rail number (0 = home) · Ctrl+N new
-        agent · Ctrl+W leave window · Ctrl+B agents rail · Ctrl+S status · Ctrl+T tasks · Ctrl+D den (providers)
+        agent · Ctrl+W leave window · Ctrl+B agents rail · Ctrl+K find an agent · Ctrl+G next agent that needs you ·
+        Ctrl+S status · Ctrl+T tasks · Ctrl+D den (providers)
       </Text>
       <Text color={theme.muted}>
         Esc interrupt agent / back · PgUp/PgDn scroll · Ctrl+O toggle thinking · y/n/a answer approvals (empty input) ·

@@ -258,14 +258,22 @@ export function AgentRail({
                   {r.tone === "warn" ? (ascii ? "! " : "⚑ ") : ""}
                   {r.label} {r.count}
                 </Text>
-                {r.key === "h:agents" ? (
+                <Box flexGrow={1} />
+                {r.key === "h:needs" ? (
+                  <Clickable onClick={press && (() => press("g", { ctrl: true }))}>
+                    <Text color={theme.accent}>^G</Text>
+                  </Clickable>
+                ) : (
                   <>
-                    <Box flexGrow={1} />
+                    <Clickable onClick={press && (() => press("k", { ctrl: true }))}>
+                      <Text color={theme.accent}>^K</Text>
+                    </Clickable>
+                    <Text> </Text>
                     <Clickable onClick={press && (() => press("b", { ctrl: true }))}>
                       <Text color={theme.accent}>^B</Text>
                     </Clickable>
                   </>
-                ) : null}
+                )}
               </Box>
             );
           }
