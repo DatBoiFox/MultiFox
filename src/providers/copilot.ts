@@ -4,7 +4,7 @@ import type { McpServerDef, ProviderDef } from "../config/schema";
 import { expandSecret } from "../config/secrets";
 import { runPortable } from "./portable";
 import { defaultSecretStore, storedCopilotToken } from "../auth";
-import { decide, pathFromInput } from "./policy";
+import { decide, denyReason, pathFromInput } from "./policy";
 
 type SDK = typeof import("@github/copilot-sdk");
 type CopilotClient = import("@github/copilot-sdk").CopilotClient;
@@ -134,10 +134,10 @@ class CopilotAgentSession implements ProviderSession {
       onPermissionRequest: async (request) => {
         const req     = request as unknown as Record<string, unknown>;
         const name    = permissionToolName(req);
-        const verdict = decide(name, ctx.permissions, ctx.toolPolicy);
+        const verdict = decide(name, ctx.permissions, ctx.toolPolicy, req);
 
         if (verdict === "deny") {
-          return { kind: "reject", feedback: "Denied by MultiFox tool policy" } as never;
+          return { kind: "reject", feedback: denyReason(name, ctx.toolPolicy, ctx.modeName) } as never;
         }
 
         if (name === "write") {

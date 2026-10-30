@@ -222,6 +222,7 @@ program
   .argument("<agent>", "agent template or provider[:model] (e.g. lead, claude, ollama:qwen3-coder)")
   .argument("<prompt...>", "the prompt")
   .option("--model <model>", "model override")
+  .option("--mode <mode>", "start in a mode (plan, research, build, guided, review or a custom one)")
   .option("--worktree", "run in a dedicated git worktree")
   .option("--yolo", "auto-approve every tool call")
   .option("--auto-edits", "auto-approve file edits (shell still denied)")
@@ -230,7 +231,7 @@ program
     async (
       agentRef: string,
       promptParts: string[],
-      o: { model?: string; worktree?: boolean; yolo?: boolean; autoEdits?: boolean; json?: boolean },
+      o: { model?: string; mode?: string; worktree?: boolean; yolo?: boolean; autoEdits?: boolean; json?: boolean },
     ) => {
       const { config, paths: p }        = loadConfig(cwd(), overrides(globalOpts()));
       const manager                     = new AgentManager(config, p, cwd());
@@ -293,6 +294,7 @@ program
       const lead = await manager.spawn({
         agent:     agentRef,
         model:     o.model,
+        mode:      o.mode,
         workspace: o.worktree ? "worktree" : undefined,
         permissions,
       });

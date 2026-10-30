@@ -6,7 +6,7 @@ import type { PortableTool } from "../core/types";
 import { expandRecord, expandSecret } from "../config/secrets";
 import { builtinTools, touchesOutside } from "./builtin-tools";
 import { runPortable, toJsonSchema } from "./portable";
-import { decide } from "./policy";
+import { decide, denyReason } from "./policy";
 import { McpPool } from "../mcp/client";
 
 function client(def: ProviderDef): OpenAI {
@@ -215,7 +215,7 @@ class OpenAICompatSession implements ProviderSession {
 
     ctx.emit({ type: "tool_call", id, name, input: args });
 
-    let verdict = decide(name, ctx.permissions, ctx.toolPolicy);
+    let verdict = decide(name, ctx.permissions, ctx.toolPolicy, args);
 
     // Reads are automatic only inside the workspace.
     if (verdict === "allow" && ctx.permissions !== "yolo" && touchesOutside(ctx.cwd, name, args)) {
@@ -224,6 +224,10 @@ class OpenAICompatSession implements ProviderSession {
 
     if (verdict === "deny" || (verdict === "ask" && !(await ctx.requestPermission(name, args)))) {
       ctx.emit({ type: "tool_result", id, name, output: "Denied by user/policy", isError: true });
+
+      if (verdict === "deny") {
+        return `${denyReason(name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
+      }
 
       return "The user denied this tool call. Try a different approach or ask the user.";
     }

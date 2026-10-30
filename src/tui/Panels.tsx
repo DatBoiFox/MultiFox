@@ -183,10 +183,11 @@ export function HelpView({ fill }: { fill?: (text: string) => void }) {
         Keys
       </Text>
       <Text color={theme.muted}>
-        Tab/Shift+Tab cycle agents and views · Alt+0..9 jump to an agent by its rail number (0 = home) · Ctrl+N new
-        agent · Ctrl+W leave window · Ctrl+B agents rail (p pin · r rename · z archive · g group by) · Ctrl+K find an
-        agent · Ctrl+G next agent that needs you · Ctrl+P next model (recent and starred; /model picks, Ctrl+F stars in
-        the picker) · Ctrl+S status · Ctrl+T tasks · Ctrl+D den (providers)
+        Tab cycles agents and views (Shift+Tab goes back; in an agent window it cycles the mode: /mode) · Alt+0..9 jump
+        to an agent by its rail number (0 = home) · Ctrl+N new agent · Ctrl+W leave window · Ctrl+B agents rail (p pin ·
+        r rename · z archive · g group by) · Ctrl+K find an agent · Ctrl+G next agent that needs you · Ctrl+P next model
+        (recent and starred; /model picks, Ctrl+F stars in the picker) · Ctrl+S status · Ctrl+T tasks · Ctrl+D den
+        (providers)
       </Text>
       <Text color={theme.muted}>
         Esc interrupt agent / back · PgUp/PgDn scroll · Ctrl+O toggle thinking · y/n/a answer approvals (empty input) ·

@@ -1,5 +1,6 @@
 import type { AgentEvent, PermissionMode, PortableTool } from "../core/types";
 import type { McpServerDef, ProviderDef } from "../config/schema";
+import type { ToolPolicy } from "./policy";
 
 export interface ProviderContext {
   agentId: string;
@@ -18,8 +19,19 @@ export interface ProviderContext {
 
   /** Harness tools (collaboration) injected into every agent. */
   tools: PortableTool[];
+
+  /** Read at every tool call: a mode change takes effect without restarting the session. */
   permissions: PermissionMode;
-  toolPolicy: { allow?: string[]; deny?: string[] };
+  toolPolicy: ToolPolicy;
+
+  /** The agent's own deny list, fixed for the session (modes add to toolPolicy.deny on top of it). */
+  agentDeny?: string[];
+
+  /** Active mode, for the message a denied call gets. */
+  modeName?: string;
+
+  /** Reasoning effort of the active mode (providers that have no such setting ignore it). */
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
   maxTurns: number;
   bash: { shell?: string; timeoutMs: number; passSecrets?: boolean };
 
@@ -42,6 +54,9 @@ export interface ProviderSession {
 
   /** Switch model for subsequent turns, keeping history. */
   setModel?(model: string): Promise<void>;
+
+  /** Apply the reasoning effort of a new mode to a running session. */
+  setEffort?(effort: ProviderContext["effort"]): Promise<void>;
 }
 
 export interface ProviderAdapter {

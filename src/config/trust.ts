@@ -22,6 +22,14 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
     }
   }
 
+  if (existsSync(paths.project.modes)) {
+    for (const f of readdirSync(paths.project.modes).sort()) {
+      if (/\.md$/.test(f)) {
+        files.push(join(paths.project.modes, f));
+      }
+    }
+  }
+
   return files;
 }
 

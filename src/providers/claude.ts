@@ -1,7 +1,7 @@
 import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provider";
 import type { McpServerDef } from "../config/schema";
 import { runPortable } from "./portable";
-import { decide, categorize, pathFromInput } from "./policy";
+import { decide, denyReason, categorize, pathFromInput } from "./policy";
 
 type SDK = typeof import("@anthropic-ai/claude-agent-sdk");
 type SDKUserMessage = import("@anthropic-ai/claude-agent-sdk").SDKUserMessage;
@@ -105,15 +105,16 @@ class ClaudeSession implements ProviderSession {
         maxTurns:               ctx.maxTurns,
 
         // Project .claude/ settings can define hooks that run commands; load them only for trusted projects.
-        settingSources:             ctx.projectTrusted ? ["user", "project", "local"] : ["user"],
-        permissionMode:             "default",
-        disallowedTools:            ctx.toolPolicy.deny?.filter((d) => !["read", "edit", "bash", "other"].includes(d)),
+        settingSources:  ctx.projectTrusted ? ["user", "project", "local"] : ["user"],
+        permissionMode:  "default",
+        disallowedTools: ctx.agentDeny?.filter((d) => !["read", "edit", "bash", "other"].includes(d)),
+        ...(ctx.effort ? { effort: ctx.effort } : {}),
         pathToClaudeCodeExecutable: (ctx.def.options?.executable as string | undefined) ?? undefined,
         canUseTool: async (toolName, input) => {
-          const verdict = decide(toolName, ctx.permissions, ctx.toolPolicy);
+          const verdict = decide(toolName, ctx.permissions, ctx.toolPolicy, input);
 
           if (verdict === "deny") {
-            return { behavior: "deny", message: "Denied by MultiFox tool policy" };
+            return { behavior: "deny", message: denyReason(toolName, ctx.toolPolicy, ctx.modeName) };
           }
 
           if (categorize(toolName) === "edit") {
@@ -277,6 +278,10 @@ class ClaudeSession implements ProviderSession {
     this.ctx.model = model;
 
     await this.q?.setModel(model);
+  }
+
+  async setEffort(effort: ProviderContext["effort"]): Promise<void> {
+    await this.q?.applyFlagSettings({ effortLevel: effort ?? null });
   }
 
   async interrupt(): Promise<void> {

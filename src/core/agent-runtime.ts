@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentEvent, AgentSnapshot, AgentSpec, AgentState, TranscriptEntry } from "./types";
+import type { AgentEvent, AgentSnapshot, AgentSpec, AgentState, PermissionMode, TranscriptEntry } from "./types";
+import type { ModeDef } from "../config/schema";
+import type { ToolPolicy } from "../providers/policy";
 import type { ProviderSession } from "../providers/provider";
 import type { Worktree } from "./worktree";
 import { ensureDir, writeJson } from "../registry/fs-utils";
@@ -61,6 +63,12 @@ export class AgentRuntime extends EventEmitter {
   autoWakes = 0;
   pendingPermission?: { id: string; toolName: string; input: unknown };
 
+  /** Active mode (see registry/modes.ts); its policy is applied at every tool call. */
+  mode?: ModeDef;
+
+  /** Instructions of a mode chosen mid-session, put in front of the next prompt. */
+  modeNote?: string;
+
   session?: ProviderSession;
   private queue: string[] = [];
   private running = false;
@@ -103,6 +111,23 @@ export class AgentRuntime extends EventEmitter {
     }
 
     this.emit("update");
+  }
+
+  /** Permission level in force: the mode's when it sets one, else the agent's own. */
+  get permissions(): PermissionMode {
+    return this.mode?.permissions ?? this.spec.permissions;
+  }
+
+  /** The agent's own tool policy with the mode's restrictions on top. */
+  get toolPolicy(): ToolPolicy {
+    const deny = [...(this.spec.tools.deny ?? []), ...(this.mode?.tools.deny ?? [])];
+
+    return {
+      allow:     this.spec.tools.allow,
+      deny:      deny.length ? deny : undefined,
+      only:      this.mode?.tools.allow,
+      editFiles: this.mode?.editFiles,
+    };
   }
 
   get busy(): boolean {
@@ -160,6 +185,11 @@ export class AgentRuntime extends EventEmitter {
 
         if (inbox) {
           prompt = `${inbox}\n\n${prompt}`;
+        }
+
+        if (this.modeNote) {
+          prompt        = `${this.modeNote}\n\n${prompt}`;
+          this.modeNote = undefined;
         }
 
         if (this.handoff) {
@@ -317,6 +347,8 @@ export class AgentRuntime extends EventEmitter {
       role:              this.spec.role,
       provider:          this.providerName,
       model:             this.model,
+      mode:              this.mode?.name,
+      modeIcon:          this.mode?.icon,
       state:             this.state,
       detail:            this.detail,
       cwd:               this.cwd,

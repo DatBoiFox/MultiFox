@@ -36,10 +36,40 @@ export const AgentDefSchema = z.object({
   tools:        z.object({ allow: z.array(z.string()).optional(), deny: z.array(z.string()).optional() }).default({}),
   workspace:    WorkspaceSchema.default({ mode: "shared" }),
   permissions:  PermissionModeSchema.optional(),
-  maxTurns:     z.number().int().positive().optional(),
+
+  /** Mode the agent starts in (see .multifox/modes). */
+  mode:     z.string().optional(),
+  maxTurns: z.number().int().positive().optional(),
 });
 
 export type AgentDef = z.infer<typeof AgentDefSchema>;
+
+export const MODE_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/** A mode: prompt addendum, tool policy, permission level and optionally a model and effort. The prompt is the markdown body. */
+export const ModeDefSchema = z.object({
+  name:        z.string().regex(MODE_NAME_RE, "use 1-40 letters, digits, - and _"),
+  icon:        z.string().optional(),
+  description: z.string().default(""),
+
+  /** `allow` limits the agent to these tools (names or categories); `deny` removes tools. */
+  tools: z.object({ allow: z.array(z.string()).optional(), deny: z.array(z.string()).optional() }).default({}),
+
+  /** Regex: file edits are only allowed on paths that match (e.g. `\.mdx?$`). */
+  editFiles:   z.string().optional(),
+  permissions: PermissionModeSchema.optional(),
+
+  /** Alias, `provider/model` or a model of the agent's provider. */
+  model:  z.string().optional(),
+  effort: z.enum(EFFORT_LEVELS).optional(),
+
+  /** Suggested next mode. */
+  exitTo: z.string().optional(),
+  prompt: z.string().default(""),
+});
+
+export type ModeDef = z.infer<typeof ModeDefSchema>;
 
 export const ProviderDefSchema = z.object({
   /** Adapter type. "openai-compat" is the BYOM adapter. */

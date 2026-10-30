@@ -20,11 +20,12 @@ import { initProject, setConfigValue } from "../config/loader";
 import { getAdapter } from "../providers/provider";
 import { trustProject, untrustProject } from "../config/trust";
 import { AGENT_NAME_RE } from "../config/schema";
+import { modeCommand } from "./modes";
 import YAML from "yaml";
 import type { ProviderStatus } from "../usage/types";
 import { formatReset } from "../usage/resets";
 
-const VALUE_FLAGS = ["name", "model", "provider", "workspace", "scope", "permissions", "group"];
+const VALUE_FLAGS = ["name", "model", "provider", "workspace", "scope", "permissions", "group", "mode"];
 
 function active(ctx: CommandContext, ref?: string) {
   const id    = ref ? ctx.manager.find(ref)?.id : ctx.ui.activeAgentId();
@@ -209,10 +210,11 @@ const agentPicker =
 export const commands: Command[] = [
   // ── Agents & windows ────────────────────────────────────────────────
   {
-    name:        "new",
-    aliases:     ["n", "spawn"],
-    group:       "Agents & windows",
-    usage:       "/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--group g] [--worktree] [prompt]",
+    name:    "new",
+    aliases: ["n", "spawn"],
+    group:   "Agents & windows",
+    usage:
+      "/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--group g] [--mode m] [--worktree] [prompt]",
     description: "Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-coder fix the tests)",
     complete:    launchArg,
     async run({ positional, flags, rest }, ctx) {
@@ -231,6 +233,7 @@ export const commands: Command[] = [
         model:       typeof flags.model === "string" ? flags.model : undefined,
         workspace:   flags.worktree ? "worktree" : typeof flags.workspace === "string" ? flags.workspace : undefined,
         permissions: typeof flags.permissions === "string" ? (flags.permissions as "ask") : undefined,
+        mode:        typeof flags.mode === "string" ? flags.mode : undefined,
         prompt:      prompt || undefined,
         group,
       });
@@ -516,6 +519,7 @@ export const commands: Command[] = [
       await chooseModel(ctx, first, Boolean(flags.default));
     },
   },
+  modeCommand,
   {
     name:        "stop",
     aliases:     ["interrupt"],

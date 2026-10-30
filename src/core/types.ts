@@ -36,6 +36,9 @@ export interface AgentSpec {
   tools: { allow?: string[]; deny?: string[] };
   workspace: WorkspaceSpec;
   permissions: PermissionMode;
+
+  /** Mode the agent starts in. */
+  mode?: string;
   maxTurns?: number;
 }
 
@@ -110,6 +113,10 @@ export interface AgentSnapshot {
   role: AgentRole;
   provider: string;
   model: string;
+
+  /** Active mode and its icon. */
+  mode?: string;
+  modeIcon?: string;
   state: AgentState;
   detail?: string;
   cwd: string;

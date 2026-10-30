@@ -13,6 +13,7 @@ import { createWorktree, isGitRepo, mergeWorktree, removeWorktree, worktreeDiff,
 import { getAgent, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
 import { listMcp } from "../registry/mcp";
+import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
 import { resolveProviderRef } from "../registry/providers";
 import { expandRecord } from "../config/secrets";
 import { writeJson } from "../registry/fs-utils";
@@ -33,6 +34,9 @@ export interface SpawnOptions {
   parentId?: string;
   role?: AgentRole;
   permissions?: PermissionMode;
+
+  /** Start in this mode (overrides the agent definition's). */
+  mode?: string;
   prompt?: string;
 
   /** Rail group; helpers inherit their lead's. */
@@ -199,13 +203,15 @@ export class AgentManager extends EventEmitter {
       throw new Error(`Invalid agent name '${opts.name}': use 1-40 letters, digits, - and _`);
     }
 
-    const spec = this.resolveSpec(opts);
+    const spec      = this.resolveSpec(opts);
+    const startMode = this.startMode(opts.mode, spec.mode);
 
-    // --model may be an alias, `provider/model` or a bare model name.
-    let modelOpt = opts.model;
+    // --model may be an alias, `provider/model` or a bare model name; a mode's model applies when none was asked for.
+    const wanted = opts.model ?? startMode?.model;
+    let modelOpt = wanted;
 
-    if (opts.model) {
-      const named = this.models.resolve(opts.model, spec.provider);
+    if (wanted) {
+      const named = this.models.resolve(wanted, spec.provider);
 
       if (named) {
         if (named.provider !== spec.provider && !opts.provider) {
@@ -266,6 +272,7 @@ export class AgentManager extends EventEmitter {
       group: opts.group ?? parent?.group,
     });
 
+    runtime.mode = startMode;
     this.agents.set(id, runtime);
     this.bus.register(id);
     runtime.on("update", () => this.changed());
@@ -283,7 +290,10 @@ export class AgentManager extends EventEmitter {
       runtime.system(`⚠ ${w}`);
     }
 
-    runtime.system(`🦊 ${name} started · ${ref.name}:${model ?? "default"} · ${cwd}`);
+    runtime.system(
+      `🦊 ${name} started · ${ref.name}:${model ?? "default"} · ${cwd}${startMode ? ` · ${startMode.icon ?? ""} ${startMode.name} mode`.replace("  ", " ") : ""}`,
+    );
+
     this.changed();
     this.emit("spawn", runtime);
 
@@ -318,12 +328,25 @@ export class AgentManager extends EventEmitter {
       def:          ref.def,
       model,
       cwd,
-      projectTrusted:    projectTrusted(this.paths),
-      systemPrompt:      this.systemPrompt(runtime),
-      mcpServers:        this.mcpFor(spec.mcp),
-      tools:             createCollabTools(this, runtime),
-      permissions:       spec.permissions,
-      toolPolicy:        spec.tools,
+      projectTrusted: projectTrusted(this.paths),
+      systemPrompt:   this.systemPrompt(runtime),
+      mcpServers:     this.mcpFor(spec.mcp),
+      tools:          createCollabTools(this, runtime),
+
+      // Read at every tool call, so a mode change applies to the running session.
+      get permissions() {
+        return runtime.permissions;
+      },
+      get toolPolicy() {
+        return runtime.toolPolicy;
+      },
+      get modeName() {
+        return runtime.mode?.name;
+      },
+      get effort() {
+        return runtime.mode?.effort;
+      },
+      agentDeny:         spec.tools.deny,
       maxTurns:          spec.maxTurns ?? this.config.limits.maxTurns,
       bash:              this.config.bash,
       requestPermission: (toolName, input) => this.requestPermission(runtime, toolName, input),
@@ -424,6 +447,93 @@ export class AgentManager extends EventEmitter {
     return { ref: label, note };
   }
 
+  /** Look up the mode an agent starts in. A name asked for explicitly must exist; one from an agent file only warns. */
+  private startMode(asked: string | undefined, fromAgent: string | undefined): ScopedModeDef | undefined {
+    const name = asked ?? fromAgent;
+
+    if (!name) {
+      return undefined;
+    }
+
+    const mode = getMode(this.paths, name);
+
+    if (!mode && asked) {
+      throw new Error(
+        `Unknown mode '${asked}'. Available: ${listModes(this.paths)
+          .map((m) => m.name)
+          .join(", ")}`,
+      );
+    }
+
+    return mode;
+  }
+
+  /**
+   * Put an agent in a mode (or take it out with undefined). The tool policy and permission level
+   * apply from the next tool call; the instructions go in front of the next prompt. A mode with a
+   * model moves the agent to it, and one with an effort level applies that where the provider can.
+   * Returns a note when part of the mode could not be applied.
+   */
+  async setMode(agent: AgentRuntime, name: string | undefined): Promise<{ mode?: ScopedModeDef; note?: string }> {
+    const mode = name ? getMode(this.paths, name) : undefined;
+
+    if (name && !mode) {
+      throw new Error(
+        `Unknown mode '${name}'. Available: ${listModes(this.paths)
+          .map((m) => m.name)
+          .join(", ")}`,
+      );
+    }
+
+    const previous = agent.mode;
+
+    agent.mode = mode;
+
+    agent.modeNote = mode
+      ? `[MultiFox: you are now in ${mode.name} mode${mode.description ? ` (${mode.description})` : ""}. The tool restrictions of this mode are enforced.${
+          mode.prompt
+            ? `
+
+${mode.prompt}`
+            : ""
+        }]`
+      : previous
+        ? `[MultiFox: ${previous.name} mode is off; its restrictions no longer apply.]`
+        : undefined;
+
+    const notes: string[] = [];
+
+    if (mode?.effort || previous?.effort) {
+      try {
+        await agent.session?.setEffort?.(mode?.effort);
+      } catch (e) {
+        notes.push(`effort ${mode?.effort} not applied: ${(e as Error).message}`);
+      }
+    }
+
+    if (mode?.model) {
+      try {
+        const res = await this.switchModel(agent, mode.model, { remember: false });
+
+        if (res.note) {
+          notes.push(res.note);
+        }
+      } catch (e) {
+        notes.push(`model ${mode.model} not applied: ${(e as Error).message}`);
+      }
+    }
+
+    agent.system(
+      mode
+        ? `mode → ${mode.icon ? mode.icon + " " : ""}${mode.name}${mode.exitTo ? ` · next: /mode ${mode.exitTo}` : ""}`
+        : "mode off",
+    );
+
+    this.changed();
+
+    return { mode, note: notes.length ? notes.join("; ") : undefined };
+  }
+
   private resolveSpec(opts: SpawnOptions): AgentSpec {
     let def: ScopedAgentDef | undefined;
     let providerFromRef: string | undefined;
@@ -471,6 +581,7 @@ export class AgentManager extends EventEmitter {
       tools:        def?.tools ?? {},
       workspace,
       permissions: opts.permissions ?? def?.permissions ?? this.config.permissions,
+      mode:        def?.mode,
       maxTurns:    def?.maxTurns,
     };
   }
@@ -508,6 +619,10 @@ export class AgentManager extends EventEmitter {
       "Call report_progress at meaningful milestones. Before editing a file that another agent might touch, take lock_file and release it when done.",
       `Working directory: ${agent.cwd}`,
       agent.spec.systemPrompt ?? "",
+      agent.mode
+        ? `# Mode: ${agent.mode.name}
+${agent.mode.prompt}`
+        : "",
       renderSkills(skills),
     ]
       .filter(Boolean)

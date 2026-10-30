@@ -44,28 +44,49 @@ export const HARNESS_TOOLS = new Set([
   "unlock_file",
 ]);
 
+/** Friendly names in policy lists (modes use them) and the categories they stand for. */
+const CATEGORY_ALIASES: Record<string, ToolCategory> = { shell: "bash", write: "edit" };
+const WEB_TOOL = /^(webfetch|websearch|web_fetch|web_search|fetch|browse)/;
+
 function matches(list: string[] | undefined, toolName: string, cat: ToolCategory): boolean {
   if (!list?.length) {
     return false;
   }
 
-  const n = toolName.toLowerCase();
+  const n = toolName.toLowerCase().replace(/^mcp__multifox__/, "");
 
   return list.some((p) => {
     const q = p.toLowerCase();
 
-    return q === n || q === cat || (q.endsWith("*") && n.startsWith(q.slice(0, -1)));
+    if (q === "web") {
+      return WEB_TOOL.test(n);
+    }
+
+    return q === n || q === cat || CATEGORY_ALIASES[q] === cat || (q.endsWith("*") && n.startsWith(q.slice(0, -1)));
   });
+}
+
+export interface ToolPolicy {
+  allow?: string[];
+  deny?: string[];
+
+  /** Mode restriction: tools outside this list are denied, but those inside still follow the permission level. */
+  only?: string[];
+
+  /** Mode restriction: edits are only allowed on paths matching this regex. */
+  editFiles?: string;
 }
 
 /**
  * Decide what to do with a tool call: allow, deny, or ask the user.
- * deny list > allow list > permission mode defaults.
+ * deny list > allow list > permission mode defaults. `input` is the tool's arguments
+ * (needed for the `editFiles` restriction of a mode).
  */
 export function decide(
   toolName: string,
   mode: PermissionMode,
-  policy: { allow?: string[]; deny?: string[] },
+  policy: ToolPolicy,
+  input?: unknown,
 ): "allow" | "deny" | "ask" {
   const cat = categorize(toolName);
 
@@ -75,6 +96,19 @@ export function decide(
 
   if (cat === "harness") {
     return "allow";
+  }
+
+  if (policy.only?.length && !matches(policy.only, toolName, cat)) {
+    return "deny";
+  }
+
+  if (cat === "edit" && policy.editFiles) {
+    const p = pathFromInput(input);
+
+    // A write whose target is unknown cannot be shown to match, so it is refused.
+    if (!p || !safeRegex(policy.editFiles).test(p.replace(/\\/g, "/"))) {
+      return "deny";
+    }
   }
 
   if (policy.allow?.length && !matches(policy.allow, toolName, cat)) {
@@ -99,6 +133,29 @@ export function decide(
   }
 
   return "ask";
+}
+
+function safeRegex(src: string): RegExp {
+  try {
+    return new RegExp(src);
+  } catch {
+    return /(?!)/; // never matches: an invalid pattern allows nothing
+  }
+}
+
+/** Why a call was denied, for the message the model sees. */
+export function denyReason(toolName: string, policy: ToolPolicy, modeName?: string): string {
+  if (modeName && (policy.only?.length || policy.editFiles || policy.deny?.length)) {
+    const cat = categorize(toolName);
+
+    if (cat === "edit" && policy.editFiles && !matches(policy.deny, toolName, cat)) {
+      return `Denied: ${modeName} mode only allows edits to files matching ${policy.editFiles}`;
+    }
+
+    return `Denied: ${toolName} is not available in ${modeName} mode`;
+  }
+
+  return "Denied by MultiFox tool policy";
 }
 
 /** Find a file path argument in a tool input, for lock checks. */

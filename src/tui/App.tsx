@@ -29,6 +29,7 @@ import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
 import { resolveProviderRef } from "../registry/providers";
 import { authStatuses } from "../auth";
+import { modeLabel, nextMode } from "../commands/modes";
 import { loadRailState, saveRailState } from "./rail-state";
 
 export interface AppProps {
@@ -511,6 +512,27 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     return orderAgents(snaps).filter((a) => !archived.has(a.id));
   };
 
+  /** Shift+Tab / the chip: the next mode for the agent on screen (none → plan → build → … → off). */
+  const cycleMode = () => {
+    if (!activeAgent) {
+      return;
+    }
+
+    const next = nextMode(manager.paths, activeAgent.mode?.name);
+
+    manager
+      .setMode(activeAgent, next)
+      .then(({ mode, note }) =>
+        notify(
+          mode
+            ? `${activeAgent.name} → ${modeLabel(mode)} mode${mode.exitTo ? ` · next: /mode ${mode.exitTo}` : ""}${note ? `. ${note}` : ""}`
+            : `${activeAgent.name}: mode off`,
+          note ? "warn" : "ok",
+        ),
+      )
+      .catch((e) => notify((e as Error).message, "error"));
+  };
+
   const cycle = (dir: 1 | -1) => {
     const order: View[] = [
       { kind: "home" },
@@ -638,6 +660,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     // Tab completes the highlighted /command suggestion; otherwise it cycles home → agents → views.
     if (key.tab && !key.shift && !clicked && topSug) {
       return accept(topSug);
+    }
+
+    // Shift+Tab in an agent window cycles its mode; elsewhere it walks the tabs backwards.
+    if (key.tab && key.shift && view.kind === "session" && activeAgent && !wizard && !picker && !switcher) {
+      return cycleMode();
     }
 
     if (key.tab) {
@@ -1403,6 +1430,22 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         <Clickable onClick={() => runCmd("/model")}>
           <Text color={theme.accent}>{modelChip}</Text>
         </Clickable>
+        {activeAgent ? (
+          <>
+            <Text color={theme.muted}> · </Text>
+            <Clickable onClick={() => runCmd("/mode")}>
+              <Text color={activeAgent.mode ? theme.accent : theme.muted}>
+                {activeAgent.mode
+                  ? `${activeAgent.mode.icon ? activeAgent.mode.icon + " " : ""}${activeAgent.mode.name}`
+                  : "no mode"}
+              </Text>
+            </Clickable>
+            <Text color={theme.muted}> </Text>
+            <Clickable onClick={() => cycleMode()}>
+              <Text color={theme.muted}>⇧Tab</Text>
+            </Clickable>
+          </>
+        ) : null}
         <Text color={theme.muted}> · </Text>
         <Clickable onClick={() => press("p", { ctrl: true })}>
           <Text color={theme.muted}>^P next model</Text>

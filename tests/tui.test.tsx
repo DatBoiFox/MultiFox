@@ -973,6 +973,36 @@ describe("Mouse", () => {
     expect(lastFrame()).toContain("Welcome to the den");
   });
 
+  it("sets the mode from the footer chip and the picker, and cycles it with Shift+Tab", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(400);
+    expect(lastFrame()).toContain("no mode");
+
+    // the chip opens the picker; a click on a row picks the mode
+    await click("no mode");
+    await wait(500); // the picker's rows register after it mounts
+    expect(lastFrame()).toContain("Mode · mock");
+    await click("review", "Reads code");
+    await click("review", "Reads code");
+    await wait(100);
+    expect(strip(lastFrame()!)).toMatch(/review/);
+    expect(strip(lastFrame()!)).not.toContain("no mode");
+    expect(manager!.list()[0]!.mode?.name).toBe("review");
+
+    // Shift+Tab (and the ⇧Tab button) walk the cycle: review → research → off
+    stdin.write("\u001b[Z");
+    await wait(100);
+    expect(manager!.list()[0]!.mode?.name).toBe("research");
+    await click("⇧Tab");
+    await wait(100);
+    expect(manager!.list()[0]!.mode).toBeUndefined();
+    expect(lastFrame()).toContain("no mode");
+  });
+
   it("fills the prompt from home examples and runs status hints as buttons", async () => {
     const { lastFrame, stdin, click } = await setup();
 
