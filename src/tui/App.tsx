@@ -29,6 +29,7 @@ import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
 import { resolveProviderRef } from "../registry/providers";
 import { authStatuses } from "../auth";
+import { loadRailState, saveRailState } from "./rail-state";
 
 export interface AppProps {
   manager: AgentManager;
@@ -72,12 +73,13 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const [wizard, setWizard]             = useState<WizardState>();
 
   // Agent rail: undefined follows the terminal width; Ctrl+B sets it explicitly.
-  const [railPref, setRailPref]         = useState<boolean>();
+  const [saved]                         = useState(() => loadRailState(manager.paths.project.state));
+  const [railPref, setRailPref]         = useState<boolean | undefined>(saved.shown);
   const [railFocus, setRailFocus]       = useState(false);
   const [railCursor, setRailCursor]     = useState<string>();
   const [folds, setFolds]               = useState<Record<string, boolean>>({});
-  const [groupBy, setGroupBy]           = useState<GroupBy>("team");
-  const [showArchived, setShowArchived] = useState(false);
+  const [groupBy, setGroupBy]           = useState<GroupBy>(saved.groupBy);
+  const [showArchived, setShowArchived] = useState(saved.showArchived);
 
   // Ctrl+K switcher: its own query, so a half-typed message survives it.
   const [switcher, setSwitcher] = useState<{ query: LineState; selected: number }>();
@@ -170,6 +172,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     };
   }, [manager, watchAuth]);
 
+  // Rail settings survive restarts.
+  useEffect(() => {
+    saveRailState(manager.paths.project.state, { groupBy, showArchived, shown: railPref });
+  }, [manager, groupBy, showArchived, railPref]);
+
   useEffect(() => {
     if (!notice) {
       return;
@@ -212,6 +219,19 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   }, []);
 
   const notify = useCallback((text: string, level: Notice["level"] = "info") => setNotice({ text, level }), []);
+
+  // Agents that finished and went quiet move into the archived section.
+  useEffect(() => {
+    const t = setInterval(() => {
+      const names = manager.archiveIdle(viewRef.current.kind === "session" ? viewRef.current.agentId : undefined);
+
+      if (names.length) {
+        notify(`Archived ${names.join(", ")} (idle)`);
+      }
+    }, 30_000);
+
+    return () => clearInterval(t);
+  }, [manager, notify]);
 
   const ui: UiController = useMemo(
     () => ({

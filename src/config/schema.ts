@@ -135,6 +135,12 @@ export const ConfigSchema = z.object({
       autoRefresh: z.boolean().default(true),
     })
     .default({ liveQuota: [], autoRefresh: true }),
+  rail: z
+    .object({
+      /** Minutes a finished agent may sit idle before it moves to the archived section (0 = never). */
+      autoArchiveMinutes: z.number().min(0).default(30),
+    })
+    .default({ autoArchiveMinutes: 30 }),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

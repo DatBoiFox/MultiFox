@@ -908,7 +908,7 @@ export const commands: Command[] = [
     group:       "Manage",
     usage:       "/config [key value] [--global]",
     description: "Show merged config, or set a value (e.g. /config defaultProvider copilot)",
-    complete:    choices(0, ["defaultProvider", "defaultModel", "icons", "den.autoRefresh"]),
+    complete:    choices(0, ["defaultProvider", "defaultModel", "icons", "den.autoRefresh", "rail.autoArchiveMinutes"]),
     run({ positional, flags }, ctx) {
       if (positional.length >= 2) {
         const raw          = positional.slice(1).join(" ");

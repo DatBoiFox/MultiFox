@@ -110,6 +110,54 @@ export class AgentManager extends EventEmitter {
     return this.agents.get(id);
   }
 
+  /**
+   * Archive finished top-level agents (with their helpers) that have been idle for
+   * `rail.autoArchiveMinutes`. Pinned agents, unread output, pending approvals,
+   * errors and the agent on screen are left alone. Returns the archived names.
+   */
+  archiveIdle(activeId?: string, now = Date.now()): string[] {
+    const limit = this.config.rail.autoArchiveMinutes * 60_000;
+
+    if (limit <= 0) {
+      return [];
+    }
+
+    const all = this.list();
+
+    const team = (id: string): AgentRuntime[] =>
+      all.filter((a) => a.parentId === id).flatMap((c) => [c, ...team(c.id)]);
+
+    const done: string[] = [];
+
+    for (const a of all) {
+      if (a.archived || a.pinned || a.id === activeId || (a.parentId && this.agents.has(a.parentId))) {
+        continue;
+      }
+
+      const members = [a, ...team(a.id)];
+
+      const settled = members.every(
+        (m) =>
+          m.id !== activeId &&
+          !m.busy &&
+          !m.pendingPermission &&
+          m.unread === 0 &&
+          (m.state === "idle" || m.state === "stopped") &&
+          m.idleSince !== undefined &&
+          now - m.idleSince >= limit,
+      );
+
+      if (!settled) {
+        continue;
+      }
+
+      a.organize({ archived: true });
+      done.push(a.name);
+    }
+
+    return done;
+  }
+
   /** Find by id, exact name, or unique name prefix. */
   find(ref: string): AgentRuntime | undefined {
     const byId = this.agents.get(ref);

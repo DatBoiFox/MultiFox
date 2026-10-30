@@ -54,6 +54,9 @@ export class AgentRuntime extends EventEmitter {
   group?: string;
   pinned = false;
   archived = false;
+
+  /** When the agent last stopped working; undefined while busy. */
+  idleSince?: number;
   lastResult?: string;
   autoWakes = 0;
   pendingPermission?: { id: string; toolName: string; input: unknown };
@@ -259,6 +262,14 @@ export class AgentRuntime extends EventEmitter {
   }
 
   setState(state: AgentState, detail?: string): void {
+    const quiet = state === "idle" || state === "stopped";
+
+    if (!quiet) {
+      this.idleSince = undefined;
+    } else if (this.idleSince === undefined) {
+      this.idleSince = Date.now();
+    }
+
     this.state  = state;
     this.detail = detail;
     this.emit("update");
