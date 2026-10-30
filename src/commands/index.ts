@@ -8,6 +8,7 @@ import {
   type Suggestion,
 } from "./types";
 import { describeModel, type ModelInfo } from "../core/model-catalog";
+import { authStatuses } from "../auth";
 import { parseArgs, stripFlags, textAfter, tokenize } from "./parse";
 import { fuzzyFilter } from "./fuzzy";
 import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard } from "./wizards";
@@ -848,6 +849,61 @@ export const commands: Command[] = [
     },
   },
   {
+    name:        "login",
+    group:       "Manage",
+    usage:       "/login [claude|copilot]",
+    description: "Sign in to a provider (Claude via the official CLI, Copilot via GitHub device code)",
+    complete:    (ctx, i) => (i === 0 ? ctx.manager.auth.providers.map((p) => ({ value: p.id, detail: p.title })) : []),
+    pick:        (ctx) => accountsPicker(ctx, "Sign in to…", (id) => doLogin(ctx, id)),
+    async run({ positional }, ctx) {
+      const p = ctx.manager.auth.get(positional[0] ?? "");
+
+      if (!p) {
+        throw new Error(`Usage: /login <${ctx.manager.auth.providers.map((x) => x.id).join("|")}>`);
+      }
+
+      await doLogin(ctx, p.id);
+    },
+  },
+  {
+    name:        "logout",
+    group:       "Manage",
+    usage:       "/logout [claude|copilot]",
+    description: "Sign out of a provider",
+    complete:    (ctx, i) => (i === 0 ? ctx.manager.auth.providers.map((p) => ({ value: p.id, detail: p.title })) : []),
+    pick:        (ctx) => accountsPicker(ctx, "Sign out of…", (id) => doLogout(ctx, id)),
+    async run({ positional }, ctx) {
+      if (!ctx.manager.auth.get(positional[0] ?? "")) {
+        throw new Error(`Usage: /logout <${ctx.manager.auth.providers.map((x) => x.id).join("|")}>`);
+      }
+
+      await doLogout(ctx, positional[0]!);
+    },
+  },
+  {
+    name:        "accounts",
+    group:       "Manage",
+    usage:       "/accounts",
+    description: "Logins per provider: status, expiry, re-login and logout",
+    pick: (ctx) =>
+      accountsPicker(ctx, "Accounts", (id) =>
+        ctx.ui.pick({
+          title: `${id}: what now?`,
+          items: [
+            { value: "login", label: "Log in / re-login", detail: "start the sign-in flow again" },
+            { value: "logout", label: "Log out", detail: "forget this login" },
+          ],
+          onSelect: (a) =>
+            void (a.value === "login" ? doLogin(ctx, id) : doLogout(ctx, id)).catch((e) =>
+              ctx.ui.notify((e as Error).message, "error"),
+            ),
+        }),
+      ),
+    run(_a, ctx) {
+      ctx.ui.notify("Use /accounts without arguments to open the list");
+    },
+  },
+  {
     name:        "config",
     group:       "Manage",
     usage:       "/config [key value] [--global]",
@@ -1156,3 +1212,46 @@ export function completeArgs(input: string, ctx: CommandContext): Suggestion[] {
 }
 
 export { listAgents, listSkills, listMcp, listProviders };
+
+async function doLogin(ctx: CommandContext, id: string): Promise<void> {
+  const p = ctx.manager.auth.get(id);
+
+  if (!p) {
+    throw new Error(`Unknown provider: ${id}`);
+  }
+
+  const result = await p.login({ say: (m) => ctx.ui.notify(m) });
+
+  ctx.ui.notify(result, "ok");
+  void ctx.manager.usage.refresh(undefined, true);
+}
+
+async function doLogout(ctx: CommandContext, id: string): Promise<void> {
+  const p = ctx.manager.auth.get(id);
+
+  if (!p) {
+    throw new Error(`Unknown provider: ${id}`);
+  }
+
+  ctx.ui.notify(await p.logout(), "ok");
+}
+
+/** One entry per provider with its login state; the callback gets the provider id. */
+async function accountsPicker(
+  ctx: CommandContext,
+  title: string,
+  onPick: (id: string) => void | Promise<void>,
+): Promise<PickerSpec> {
+  const rows = await authStatuses(ctx.manager.auth);
+
+  return {
+    title,
+    items: rows.map(({ provider, status }) => ({
+      value:  provider.id,
+      label:  provider.title,
+      detail: `${status.state === "out" ? "○" : status.state === "ok" ? "●" : "⚠"} ${status.detail}`,
+      group:  status.state === "out" ? "Not signed in" : "Signed in",
+    })),
+    onSelect: (item) => onPick(item.value),
+  };
+}

@@ -28,12 +28,16 @@ import { theme } from "./theme";
 import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
 import { resolveProviderRef } from "../registry/providers";
+import { authStatuses } from "../auth";
 
 export interface AppProps {
   manager: AgentManager;
   version: string;
   iconMode: IconMode;
   reload: () => void;
+
+  /** Poll provider logins and show a banner when one is about to expire. */
+  watchAuth?: boolean;
   onExit: () => void;
 }
 
@@ -53,7 +57,7 @@ const BUSY_STATES = new Set(["thinking", "tool", "starting"]);
 // Unset fields read as "not pressed".
 const NO_KEY = {} as Key;
 
-export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
+export function App({ manager, version, iconMode, reload, onExit, watchAuth }: AppProps) {
   const { exit }                        = useApp();
   const { columns, rows }               = useWindowSize();
   const [, setTick]                     = useState(0);
@@ -61,6 +65,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const [view, setViewState]            = useState<View>({ kind: "home" });
   const [line, setLine]                 = useState<LineState>(emptyLine);
   const [notice, setNotice]             = useState<Notice>();
+  const [authAlert, setAuthAlert]       = useState<{ provider: string; text: string }>();
   const [scroll, setScroll]             = useState(0);
   const [selected, setSelected]         = useState(0);
   const [showThinking, setShowThinking] = useState(false);
@@ -127,6 +132,43 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       clearInterval(poll);
     };
   }, [view.kind, manager]);
+
+  // Expiring or expired logins get a banner with a Re-login button.
+  useEffect(() => {
+    if (!watchAuth) {
+      return;
+    }
+
+    let alive = true;
+
+    const check = async () => {
+      const rows = await authStatuses(manager.auth).catch(() => []);
+
+      if (!alive) {
+        return;
+      }
+
+      const bad = rows.find((r) => r.status.state === "expiring" || r.status.state === "expired");
+
+      setAuthAlert(
+        bad
+          ? {
+              provider: bad.provider.id,
+              text:     `${bad.provider.title}: ${bad.status.state === "expired" ? "login expired" : bad.status.detail}`,
+            }
+          : undefined,
+      );
+    };
+
+    void check();
+
+    const t = setInterval(() => void check(), 30_000);
+
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [manager, watchAuth]);
 
   useEffect(() => {
     if (!notice) {
@@ -1058,7 +1100,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   // Block characters draw on far more terminals than emoji, so only an explicit ascii choice (--ascii / icons: ascii) gets the plain fox.
   const asciiBanner  = manager.config.icons === "ascii";
   const headerHeight = bannerHeight(compact);
-  const footerHeight = 3 + (notice ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 2;
+  const footerHeight = 3 + (notice ? 1 : 0) + (authAlert ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 2;
   const bodyHeight   = Math.max(5, rows - headerHeight - 1 - footerHeight - 1);
   const width        = Math.max(40, columns - 1);
   const contentWidth = width - (railShown ? RAIL_WIDTH : 0);
@@ -1281,6 +1323,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
           {body}
         </Box>
       </Box>
+      {authAlert ? (
+        <Clickable onClick={() => runCmd(`/login ${authAlert.provider}`)}>
+          <Text color={theme.warn} wrap="truncate">
+            ! {authAlert.text} · [Re-login]
+          </Text>
+        </Clickable>
+      ) : null}
       {notice ? (
         <Clickable onClick={() => setNotice(undefined)}>
           <Text

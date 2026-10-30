@@ -3,6 +3,7 @@ import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provid
 import type { McpServerDef, ProviderDef } from "../config/schema";
 import { expandSecret } from "../config/secrets";
 import { runPortable } from "./portable";
+import { defaultSecretStore, storedCopilotToken } from "../auth";
 import { decide, pathFromInput } from "./policy";
 
 type SDK = typeof import("@github/copilot-sdk");
@@ -16,9 +17,13 @@ function getClient(def: ProviderDef): Promise<{ sdk: SDK; client: CopilotClient 
   shared ??= (async () => {
     const sdk = await import("@github/copilot-sdk");
 
-    // Explicit key > env tokens > the Copilot CLI's logged-in user.
+    // Explicit key > /login token > env tokens > the Copilot CLI's logged-in user.
     const token =
-      expandSecret(def.apiKey) || process.env.COPILOT_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+      expandSecret(def.apiKey) ||
+      (await storedCopilotToken(defaultSecretStore())) ||
+      process.env.COPILOT_GITHUB_TOKEN ||
+      process.env.GH_TOKEN ||
+      process.env.GITHUB_TOKEN;
 
     const client = new sdk.CopilotClient({
       ...(token ? { gitHubToken: token } : {}),

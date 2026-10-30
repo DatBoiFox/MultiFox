@@ -150,7 +150,8 @@ program.action(async () => {
     version: VERSION,
     iconMode,
     reload,
-    onExit: () => void shutdown(),
+    watchAuth: true,
+    onExit:    () => void shutdown(),
   });
 
   const tree = mouseInput

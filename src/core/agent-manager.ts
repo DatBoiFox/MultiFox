@@ -19,6 +19,7 @@ import { writeJson } from "../registry/fs-utils";
 import { projectTrusted } from "../config/trust";
 import { getAdapter, type ProviderContext, type ProviderSession } from "../providers/provider";
 import { UsageService } from "../usage/service";
+import { createAuth, type AuthService } from "../auth";
 import { ModelCatalog, formatContext } from "./model-catalog";
 import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
 
@@ -62,6 +63,9 @@ export class AgentManager extends EventEmitter {
 
   /** Models of every provider, favorites and recents. */
   readonly models: ModelCatalog;
+
+  /** Logins and the secret store. */
+  readonly auth: AuthService;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, Set<string>>();
@@ -88,6 +92,7 @@ export class AgentManager extends EventEmitter {
     this.usage = new UsageService({ paths: () => this.paths, config: () => this.config });
     this.usage.on("change", () => this.changed());
     this.models = new ModelCatalog(this);
+    this.auth   = createAuth(paths);
 
     this.bus.on("message", (m) => {
       this.emit("message", m);

@@ -150,7 +150,7 @@ export async function probeClaude(def: ProviderDef, o: ProbeOptions): Promise<Pr
 
   if (!creds?.accessToken) {
     facts.push(["Auth", "not logged in"]);
-    facts.push(["Fix", "run `claude` once and /login, or set ANTHROPIC_API_KEY"]);
+    facts.push(["Fix", "run /login claude, or set ANTHROPIC_API_KEY"]);
 
     return { state: "warn", headline: "not logged in", facts, models };
   }
@@ -168,7 +168,7 @@ export async function probeClaude(def: ProviderDef, o: ProbeOptions): Promise<Pr
       plan,
       facts,
       models,
-      meters: [{ label: "Live quota", note: "login token expired — open Claude Code once to refresh it" }],
+      meters: [{ label: "Live quota", note: "login token expired — run /login claude to refresh it" }],
     };
   }
 
