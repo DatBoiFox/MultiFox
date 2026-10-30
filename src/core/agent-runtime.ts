@@ -28,7 +28,7 @@ export interface RuntimeInit {
 export class AgentRuntime extends EventEmitter {
   readonly id: string;
   readonly spec: AgentSpec;
-  readonly providerName: string;
+  providerName: string;
   model: string;
   readonly cwd: string;
   readonly parentId?: string;
@@ -137,6 +137,9 @@ export class AgentRuntime extends EventEmitter {
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
+  /** Earlier conversation to carry into the next turn after a switch to another provider. */
+  handoff?: string;
+
   /** Hook for the manager: prepend bus messages to the next turn. */
   beforeTurn?: () => string;
 
@@ -154,6 +157,11 @@ export class AgentRuntime extends EventEmitter {
 
         if (inbox) {
           prompt = `${inbox}\n\n${prompt}`;
+        }
+
+        if (this.handoff) {
+          prompt       = `${this.handoff}\n\n${prompt}`;
+          this.handoff = undefined;
         }
 
         this.turnStartedAt = Date.now();

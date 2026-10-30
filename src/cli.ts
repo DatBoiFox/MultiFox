@@ -5,6 +5,7 @@ import { VERSION } from "./version";
 import { loadConfig, initProject, setConfigValue, ConfigWatcher } from "./config/loader";
 import type { Config } from "./config/schema";
 import { AgentManager } from "./core/agent-manager";
+import { ModelCatalog } from "./core/model-catalog";
 import { listAgents, getAgent, saveAgent, removeAgent } from "./registry/agents";
 import { listSkills, saveSkill, removeSkill } from "./registry/skills";
 import { listMcp, saveMcp, removeMcp } from "./registry/mcp";
@@ -31,7 +32,7 @@ program
   .enablePositionalOptions()
   .option("-C, --cwd <dir>", "working directory", process.cwd())
   .option("-p, --provider <name>", "default provider for this run")
-  .option("-m, --model <model>", "default model for this run")
+  .option("-m, --model <model>", "model for this run: a name, provider/model or an alias from config")
   .option("-a, --agent <name>", "default agent template for this run")
   .option("--permissions <mode>", "ask | auto-edits | yolo")
   .option("--ascii", "force ASCII icons")
@@ -46,7 +47,25 @@ function overrides(opts: Record<string, unknown>): Partial<Config> {
   }
 
   if (opts.model) {
-    o.defaultModel = String(opts.model);
+    // --model takes an alias, provider/model, provider:model or a bare model name.
+    const base = loadConfig(resolve(String(opts.cwd ?? process.cwd())));
+
+    const named = new ModelCatalog(base).resolve(
+      String(opts.model),
+      String(opts.provider ?? base.config.defaultProvider),
+    );
+
+    if (!named) {
+      o.defaultModel = String(opts.model);
+    } else {
+      if (!opts.provider) {
+        o.defaultProvider = named.provider;
+      }
+
+      if (named.model) {
+        o.defaultModel = named.model;
+      }
+    }
   }
 
   if (opts.agent) {

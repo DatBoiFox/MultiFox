@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { isAbsolute, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { AGENT_NAME_RE, type Config, type McpServerDef } from "../config/schema";
+import { AGENT_NAME_RE, type Config, type McpServerDef, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import type { AgentRole, AgentSnapshot, AgentSpec, PermissionMode } from "./types";
 import { AgentRuntime } from "./agent-runtime";
@@ -17,8 +17,10 @@ import { resolveProviderRef } from "../registry/providers";
 import { expandRecord } from "../config/secrets";
 import { writeJson } from "../registry/fs-utils";
 import { projectTrusted } from "../config/trust";
-import { getAdapter, type ProviderContext } from "../providers/provider";
+import { getAdapter, type ProviderContext, type ProviderSession } from "../providers/provider";
 import { UsageService } from "../usage/service";
+import { ModelCatalog, formatContext } from "./model-catalog";
+import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
 
 export interface SpawnOptions {
   /** Agent template name, or a provider ref like "claude", "ollama:llama3.3". */
@@ -57,6 +59,9 @@ export class AgentManager extends EventEmitter {
 
   /** Provider health and usage limits shown in the Den. */
   readonly usage: UsageService;
+
+  /** Models of every provider, favorites and recents. */
+  readonly models: ModelCatalog;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, Set<string>>();
@@ -82,6 +87,7 @@ export class AgentManager extends EventEmitter {
     this.locks.on("change", () => this.changed());
     this.usage = new UsageService({ paths: () => this.paths, config: () => this.config });
     this.usage.on("change", () => this.changed());
+    this.models = new ModelCatalog(this);
 
     this.bus.on("message", (m) => {
       this.emit("message", m);
@@ -141,14 +147,30 @@ export class AgentManager extends EventEmitter {
     }
 
     const spec = this.resolveSpec(opts);
-    const ref  = resolveProviderRef(this.paths, spec.provider);
+
+    // --model may be an alias, `provider/model` or a bare model name.
+    let modelOpt = opts.model;
+
+    if (opts.model) {
+      const named = this.models.resolve(opts.model, spec.provider);
+
+      if (named) {
+        if (named.provider !== spec.provider && !opts.provider) {
+          spec.provider = named.provider;
+        }
+
+        modelOpt = named.model || undefined;
+      }
+    }
+
+    const ref = resolveProviderRef(this.paths, spec.provider);
 
     if (!ref) {
       throw new Error(`Unknown provider '${spec.provider}'. Add it with /den add or 'multifox provider add'.`);
     }
 
     const model =
-      opts.model ??
+      modelOpt ??
       ref.model ??
       spec.model ??
       (ref.name === this.config.defaultProvider ? this.config.defaultModel : undefined) ??
@@ -213,34 +235,7 @@ export class AgentManager extends EventEmitter {
     this.emit("spawn", runtime);
 
     try {
-      const adapter = await getAdapter(ref.def.type);
-
-      const ctx: ProviderContext = {
-        agentId:      id,
-        agentName:    name,
-        providerName: ref.name,
-        def:          ref.def,
-        model,
-        cwd,
-        projectTrusted:    projectTrusted(this.paths),
-        systemPrompt:      this.systemPrompt(runtime),
-        mcpServers:        this.mcpFor(spec.mcp),
-        tools:             createCollabTools(this, runtime),
-        permissions:       spec.permissions,
-        toolPolicy:        spec.tools,
-        maxTurns:          spec.maxTurns ?? this.config.limits.maxTurns,
-        bash:              this.config.bash,
-        requestPermission: (toolName, input) => this.requestPermission(runtime, toolName, input),
-        checkWrite: (path) => {
-          const res = this.locks.canWrite(path, id, cwd);
-
-          return res.ok ? res : { ok: false, holder: this.agents.get(res.holder!)?.name ?? res.holder };
-        },
-        emit:          (ev) => runtime.handleEvent(ev),
-        recordHeaders: (headers) => this.usage.recordHeaders(ref.name, headers),
-      };
-
-      runtime.attach(await adapter.createSession(ctx));
+      runtime.attach(await this.openSession(runtime, ref, model));
     } catch (err) {
       runtime.handleEvent({ type: "error", message: `Failed to start: ${(err as Error).message}` });
 
@@ -252,6 +247,128 @@ export class AgentManager extends EventEmitter {
     }
 
     return runtime;
+  }
+
+  /** Create a provider session for an agent (when it starts, and when it moves to another provider). */
+  private async openSession(
+    runtime: AgentRuntime,
+    ref: { name: string; def: ProviderDef },
+    model: string | undefined,
+  ): Promise<ProviderSession> {
+    const { id, spec, cwd, name } = runtime;
+    const adapter                 = await getAdapter(ref.def.type);
+
+    const ctx: ProviderContext = {
+      agentId:      id,
+      agentName:    name,
+      providerName: ref.name,
+      def:          ref.def,
+      model,
+      cwd,
+      projectTrusted:    projectTrusted(this.paths),
+      systemPrompt:      this.systemPrompt(runtime),
+      mcpServers:        this.mcpFor(spec.mcp),
+      tools:             createCollabTools(this, runtime),
+      permissions:       spec.permissions,
+      toolPolicy:        spec.tools,
+      maxTurns:          spec.maxTurns ?? this.config.limits.maxTurns,
+      bash:              this.config.bash,
+      requestPermission: (toolName, input) => this.requestPermission(runtime, toolName, input),
+      checkWrite: (path) => {
+        const res = this.locks.canWrite(path, id, cwd);
+
+        return res.ok ? res : { ok: false, holder: this.agents.get(res.holder!)?.name ?? res.holder };
+      },
+      emit:          (ev) => runtime.handleEvent(ev),
+      recordHeaders: (headers) => this.usage.recordHeaders(ref.name, headers),
+    };
+
+    return adapter.createSession(ctx);
+  }
+
+  /**
+   * Move an agent to another model: `input` is an alias, `provider/model` or a model of its
+   * own provider. Within a provider the session keeps its history; across providers the
+   * conversation so far is carried into the next prompt as text. Returns a note when the
+   * history is too long for the new model. `remember: false` keeps it out of the recents (cycling).
+   */
+  async switchModel(
+    agent: AgentRuntime,
+    input: string,
+    opts: { remember?: boolean } = {},
+  ): Promise<{ ref: string; note?: string }> {
+    const target = this.models.resolve(input, agent.providerName);
+
+    if (!target) {
+      throw new Error(`Unknown model '${input}'. Run /model to pick one`);
+    }
+
+    const ref = resolveProviderRef(this.paths, target.provider);
+
+    if (!ref) {
+      throw new Error(`Unknown provider '${target.provider}'`);
+    }
+
+    const model = target.model || ref.def.defaultModel;
+
+    if (!model) {
+      throw new Error(`Name a model for ${ref.name}, e.g. /model ${ref.name}/<model>`);
+    }
+
+    const label = `${ref.name}/${model}`;
+
+    if (ref.name === agent.providerName) {
+      if (!agent.session?.setModel) {
+        throw new Error("This provider does not support switching models mid-session");
+      }
+
+      await agent.session.setModel(model);
+
+      agent.model = model;
+      agent.system(`model → ${label}`);
+
+      if (opts.remember !== false) {
+        this.models.touch(label);
+      }
+
+      this.changed();
+
+      return { ref: label };
+    }
+
+    if (agent.busy) {
+      throw new Error(`${agent.name} is working. Wait for it to finish (or /stop it) before changing provider`);
+    }
+
+    const from       = `${agent.providerName}/${agent.model}`;
+    const info       = this.models.info(ref.name, model);
+    const limitChars = info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS;
+    const handoff    = buildHandoff(agent.transcript, from, limitChars);
+    const session    = await this.openSession(agent, ref, model);
+
+    await agent.session?.close().catch(() => undefined);
+
+    agent.providerName = ref.name;
+    agent.model        = model;
+    agent.attach(session);
+    agent.handoff = handoff.text || undefined;
+    agent.system(`model → ${label}${handoff.text ? " · earlier conversation carried over" : ""}`);
+
+    if (opts.remember !== false) {
+      this.models.touch(label);
+    }
+
+    this.changed();
+
+    const window = info.context && formatContext(info.context);
+
+    const note = handoff.truncated
+      ? `The history is longer than ${label} can take${window ? ` (${window} window)` : ""}; older turns were left out`
+      : info.context && handoff.fullTokens > info.context * 0.8
+        ? `The history fills most of ${label}'s ${window} window`
+        : undefined;
+
+    return { ref: label, note };
   }
 
   private resolveSpec(opts: SpawnOptions): AgentSpec {

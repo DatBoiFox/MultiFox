@@ -1,7 +1,7 @@
 import { Box, Text } from "ink";
 import { theme } from "./theme";
 import { Clickable } from "./Clickable";
-import type { Command, WizardStep } from "../commands/types";
+import type { WizardStep } from "../commands/types";
 
 export interface LineState {
   value: string;
@@ -73,17 +73,35 @@ export function editLine(state: LineState, input: string, key: Key): LineState |
   return { value: value.slice(0, cursor) + clean + value.slice(cursor), cursor: cursor + clean.length };
 }
 
+/** One row of the completion list above the prompt. */
+export interface PromptSuggestion {
+  label: string;
+  detail?: string;
+
+  /** What the line becomes when it is accepted. */
+  fill: string;
+
+  /** Cursor after accepting; the end of the line if unset. */
+  cursor?: number;
+}
+
 export interface PromptLineProps {
   line: LineState;
   active: boolean;
   placeholder: string;
   label: string;
-  suggestions: Command[];
+  suggestions: PromptSuggestion[];
+
+  /** Highlighted suggestion. */
+  suggestionIndex?: number;
+
+  /** Dim completion shown after the cursor; Tab accepts it. */
+  ghost?: string;
   wizard?: { title: string; step: WizardStep; index: number; total: number; options: string[]; def?: string };
   width: number;
 
   /** Click on a command suggestion. */
-  onPickSuggestion?: (command: Command) => void;
+  onPickSuggestion?: (suggestion: PromptSuggestion) => void;
 
   /** Click on a wizard option. */
   onPickOption?: (option: string) => void;
@@ -101,6 +119,8 @@ export function PromptLine({
   placeholder,
   label,
   suggestions,
+  suggestionIndex = 0,
+  ghost,
   wizard,
   width,
   onPickSuggestion,
@@ -162,15 +182,17 @@ export function PromptLine({
             {before}
             {active ? <Text inverse>{at}</Text> : at}
             {after}
+            {ghost ? <Text color={theme.muted}>{ghost}</Text> : null}
           </Text>
         )}
       </Clickable>
       {suggestions.length ? (
         <Box flexDirection="column" paddingX={2}>
           {suggestions.map((c, i) => (
-            <Clickable key={c.name} onClick={() => onPickSuggestion?.(c)}>
-              <Text color={i === 0 ? theme.accent : theme.muted} wrap="truncate">
-                {c.usage.padEnd(50)} {c.description}
+            <Clickable key={c.fill} onClick={() => onPickSuggestion?.(c)}>
+              <Text color={i === suggestionIndex ? theme.accent : theme.muted} wrap="truncate">
+                {i === suggestionIndex ? "› " : "  "}
+                {c.label.padEnd(48)} {c.detail}
               </Text>
             </Clickable>
           ))}

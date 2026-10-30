@@ -1,5 +1,15 @@
-import { GROUP_MODES, type Command, type CommandContext, type GroupBy, type ManageKind } from "./types";
-import { parseArgs, stripFlags, textAfter } from "./parse";
+import {
+  GROUP_MODES,
+  type Command,
+  type CommandContext,
+  type GroupBy,
+  type ManageKind,
+  type PickerSpec,
+  type Suggestion,
+} from "./types";
+import { describeModel, type ModelInfo } from "../core/model-catalog";
+import { parseArgs, stripFlags, textAfter, tokenize } from "./parse";
+import { fuzzyFilter } from "./fuzzy";
 import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard } from "./wizards";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
@@ -29,6 +39,172 @@ function active(ctx: CommandContext, ref?: string) {
 const scopeOf = (flags: Record<string, string | true>) =>
   flags.global || flags.scope === "global" ? "global" : "project";
 
+// ── Argument completion and pickers ─────────────────────────────────────
+const agentArg =
+  (n: number): Command["complete"] =>
+  (ctx, i) =>
+    i === n
+      ? ctx.manager
+          .list()
+          .map((a) => ({ value: a.name, detail: `${a.providerName}:${a.model} · ${a.state}`, group: "Agents" }))
+      : [];
+
+const choices =
+  (n: number, values: string[]): Command["complete"] =>
+  (_ctx, i) =>
+    i === n ? values.map((value) => ({ value })) : [];
+
+const providerSuggestions = (ctx: CommandContext): Suggestion[] =>
+  listProviders(ctx.manager.paths).map((p) => ({
+    value:  p.name,
+    detail: `${p.def.type} · ${p.scope}`,
+    group:  "Providers",
+  }));
+
+/** `/new` and `/delegate`: an agent template or provider first, `provider:model` once there is a colon. */
+const launchArg: Command["complete"] = (ctx, i, partial) => {
+  if (i !== 0) {
+    return [];
+  }
+
+  const colon = partial.indexOf(":");
+
+  if (colon > 0) {
+    const provider = partial.slice(0, colon);
+
+    return ctx.manager.models.modelsOf(provider).map((m) => ({ value: `${provider}:${m}`, label: m, group: provider }));
+  }
+
+  const templates = listAgents(ctx.manager.paths).map((a) => ({
+    value:  a.name,
+    detail: a.description || "agent template",
+    group:  "Agents",
+  }));
+
+  return [...templates, ...providerSuggestions(ctx)];
+};
+
+/** `/agents`, `/skills`, `/mcp`: the subcommand, then the entry it works on. */
+const manageArg =
+  (subs: string[], names: (ctx: CommandContext) => string[], needName: string[]): Command["complete"] =>
+  (ctx, i, _partial, prev) =>
+    i === 0
+      ? subs.map((value) => ({ value }))
+      : i === 1 && needName.includes(prev[0] ?? "")
+        ? names(ctx).map((value) => ({ value }))
+        : [];
+
+/** Make `ref` (alias or provider/model) the model new agents start with. */
+function setDefaultModel(ctx: CommandContext, input: string): void {
+  const target = ctx.manager.models.resolve(input);
+
+  if (!target) {
+    throw new Error(`Unknown model '${input}'. Run /model to pick one`);
+  }
+
+  setConfigValue(ctx.manager.paths, "defaultProvider", target.provider, "global");
+  setConfigValue(ctx.manager.paths, "defaultModel", target.model || undefined, "global");
+  ctx.reload();
+  ctx.ui.notify(`New agents start on ${target.provider}${target.model ? `/${target.model}` : ""}`, "ok");
+}
+
+/** Switch the active agent (or, with none open, the default) to `input`. */
+async function chooseModel(ctx: CommandContext, input: string, asDefault = false): Promise<void> {
+  const id    = ctx.ui.activeAgentId();
+  const agent = id ? ctx.manager.get(id) : undefined;
+
+  if (asDefault || !agent) {
+    if (!asDefault && !agent) {
+      ctx.ui.notify("No agent window is open, so this sets the default model", "info");
+    }
+
+    return setDefaultModel(ctx, input);
+  }
+
+  const { ref, note } = await ctx.manager.switchModel(agent, input);
+
+  ctx.ui.notify(`${agent.name} → ${ref}${note ? `. ${note}` : ""}`, note ? "warn" : "ok");
+}
+
+/** Suggestions for every model: favorites and recents first, then each provider's. */
+function modelItems(ctx: CommandContext): Suggestion[] {
+  const catalog = ctx.manager.models;
+  const listed  = catalog.entries();
+
+  const row = (m: ModelInfo, group: string): Suggestion => ({
+    value:  m.ref,
+    label:  m.ref,
+    detail: describeModel(m),
+    group,
+  });
+
+  const pinned = (refs: string[], group: string) =>
+    refs.flatMap((r) => (catalog.byRef(r) ? [row(catalog.byRef(r)!, group)] : []));
+
+  const favs    = catalog.favorites();
+  const recents = catalog.recents().filter((r) => !favs.includes(r));
+
+  return [...pinned(favs, "★ Favorites"), ...pinned(recents, "Recent"), ...listed.map((m) => row(m, m.provider))];
+}
+
+function modelPicker(ctx: CommandContext): PickerSpec {
+  const catalog = ctx.manager.models;
+  const id      = ctx.ui.activeAgentId();
+  const agent   = id ? ctx.manager.get(id) : undefined;
+  const cfg     = ctx.manager.config;
+  const current = agent ? `${agent.providerName}/${agent.model}` : `${cfg.defaultProvider}/${cfg.defaultModel ?? ""}`;
+
+  return {
+    title: agent ? `Switch model · ${agent.name}` : "Default model for new agents",
+    items: modelItems(ctx),
+    current,
+    empty: "No models known yet. Connect a provider with /den add",
+    reload: async () => {
+      await catalog.refresh();
+
+      return modelItems(ctx);
+    },
+    onSelect: (item) => chooseModel(ctx, item.value),
+    actions: [
+      {
+        ctrl:  "f",
+        label: "favorite",
+        run: (item) => {
+          const on = catalog.toggleFavorite(item.value);
+
+          ctx.ui.notify(`${on ? "Added" : "Removed"} ${item.value} ${on ? "to" : "from"} favorites`);
+
+          return modelItems(ctx);
+        },
+      },
+    ],
+  };
+}
+
+type AgentHandle = ReturnType<CommandContext["manager"]["list"]>[number];
+
+const agentPicker =
+  (
+    title: string,
+    keep: (a: AgentHandle) => boolean,
+    onSelect: (ctx: CommandContext, name: string) => void,
+    empty: string,
+  ): Command["pick"] =>
+  (ctx) => ({
+    title,
+    empty,
+    items: ctx.manager
+      .list()
+      .filter(keep)
+      .map((a) => ({
+        value:  a.name,
+        detail: `${a.providerName}:${a.model} · ${a.state}`,
+        group:  a.archived ? "Archived" : "Agents",
+      })),
+    current:  ctx.manager.get(ctx.ui.activeAgentId() ?? "")?.name,
+    onSelect: (item) => onSelect(ctx, item.value),
+  });
+
 export const commands: Command[] = [
   // ── Agents & windows ────────────────────────────────────────────────
   {
@@ -37,6 +213,7 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--group g] [--worktree] [prompt]",
     description: "Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-coder fix the tests)",
+    complete:    launchArg,
     async run({ positional, flags, rest }, ctx) {
       const ref    = positional[0];
       const prompt = ref ? stripFlags(textAfter(rest, 1), VALUE_FLAGS) : "";
@@ -67,6 +244,13 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/open <agent>",
     description: "Open (or switch to) an agent's window",
+    complete:    agentArg(0),
+    pick: agentPicker(
+      "Open agent",
+      () => true,
+      (ctx, name) => ctx.ui.openWindow(active(ctx, name).id),
+      "No agents yet. /new starts one.",
+    ),
     run({ positional }, ctx) {
       if (!positional[0]) {
         throw new Error("Usage: /open <agent>");
@@ -80,6 +264,7 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/close [agent]",
     description: "Leave an agent's window. The agent keeps running (see the rail or /status); use /kill to stop it",
+    complete:    agentArg(0),
     run({ positional }, ctx) {
       ctx.ui.closeWindow(active(ctx, positional[0]).id);
     },
@@ -114,6 +299,16 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/group <name|none> [agent]",
     description: "Put an agent in a group for the rail (helpers it starts join it too); none removes it",
+    complete: (ctx, i, partial, prev) =>
+      i === 0
+        ? [
+            { value: "none", detail: "remove the group" },
+            ...[...new Set(ctx.manager.list().flatMap((a) => (a.group ? [a.group] : [])))].map((value) => ({
+              value,
+              group: "Groups",
+            })),
+          ]
+        : agentArg(1)!(ctx, i, partial, prev),
     run({ positional }, ctx) {
       const name = positional[0];
 
@@ -136,6 +331,12 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       `/groupby <${GROUP_MODES.join("|")}>`,
     description: "Group the agents rail by team, state, provider, group or worktree (g in the rail cycles)",
+    complete:    choices(0, GROUP_MODES),
+    pick: (ctx) => ({
+      title:    "Group the rail by",
+      items:    GROUP_MODES.map((value) => ({ value })),
+      onSelect: (item) => ctx.ui.groupBy(item.value as GroupBy),
+    }),
     run({ positional }, ctx) {
       const mode = positional[0] as GroupBy | undefined;
 
@@ -152,6 +353,7 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/pin [agent]",
     description: "Keep an agent at the top of the rail",
+    complete:    agentArg(0),
     run({ positional }, ctx) {
       const agent = active(ctx, positional[0]);
 
@@ -164,6 +366,7 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/unpin [agent]",
     description: "Remove an agent from the pinned section",
+    complete:    agentArg(0),
     run({ positional }, ctx) {
       const agent = active(ctx, positional[0]);
 
@@ -177,6 +380,7 @@ export const commands: Command[] = [
     usage: "/archive [agent] [--idle]",
     description:
       "Move an agent (and its team) out of the way without stopping it; --idle archives every idle top-level agent",
+    complete: agentArg(0),
     run({ positional, flags }, ctx) {
       if (flags.idle) {
         const all   = ctx.manager.list();
@@ -218,6 +422,13 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/unarchive <agent|--all>",
     description: "Bring an archived agent back into the rail",
+    complete:    agentArg(0),
+    pick: agentPicker(
+      "Restore agent",
+      (a) => a.archived,
+      (ctx, name) => active(ctx, name).organize({ archived: false }),
+      "No archived agents.",
+    ),
     run({ positional, flags }, ctx) {
       if (!flags.all && !positional[0]) {
         throw new Error("Usage: /unarchive <agent|--all>");
@@ -236,43 +447,72 @@ export const commands: Command[] = [
     },
   },
   {
-    name:        "model",
-    aliases:     ["m"],
-    group:       "Agents & windows",
-    usage:       "/model [model]",
-    description: "Show or switch the active agent's model",
-    async run({ positional }, ctx) {
-      const agent = active(ctx);
+    name:    "model",
+    aliases: ["m"],
+    group:   "Agents & windows",
+    usage:   "/model [model|alias] [--default] | refresh | fav [model]",
+    description:
+      "Switch the active agent's model (no name: pick from a list). --default sets the model new agents start with",
+    complete: (ctx, i) => {
+      if (i !== 0) {
+        return [];
+      }
 
-      if (!positional[0]) {
-        const ref            = resolveProviderRef(ctx.manager.paths, agent.providerName);
-        let models: string[] = ref?.def.models ?? [];
+      const subs = [
+        { value: "refresh", detail: "reload model lists and metadata (context, price)" },
+        { value: "fav", detail: "star or unstar a model" },
+      ];
+
+      const aliases = Object.entries(ctx.manager.config.aliases).map(([value, to]) => ({
+        value,
+        detail: `alias for ${to}`,
+        group:  "Aliases",
+      }));
+
+      return [...subs, ...aliases, ...modelItems(ctx).filter((m) => m.group !== "★ Favorites" && m.group !== "Recent")];
+    },
+    pick: modelPicker,
+    async run({ positional, flags }, ctx) {
+      const [first, second] = positional;
+      const catalog         = ctx.manager.models;
+
+      if (first === "refresh") {
+        ctx.ui.notify("Refreshing models…");
+
+        await catalog.refresh();
 
         try {
-          if (ref) {
-            models = (await (await getAdapter(ref.def.type)).listModels?.(ref.def)) ?? models;
-          }
-        } catch {
-          // listing is best effort
-        }
+          const n = await catalog.refreshMetadata();
 
-        ctx.ui.setView({
-          kind:  "text",
-          title: `Models · ${agent.providerName}`,
-          text:  `Current: ${agent.model}\n\n${models.join("\n") || "(provider does not list models)"}\n\nSwitch with /model <name>`,
-        });
+          ctx.ui.notify(`Model lists reloaded; metadata for ${n} models from models.dev`, "ok");
+        } catch (e) {
+          ctx.ui.notify(`Model lists reloaded; models.dev metadata unavailable (${(e as Error).message})`, "warn");
+        }
 
         return;
       }
 
-      if (!agent.session?.setModel) {
-        throw new Error("This provider does not support switching models mid-session");
+      if (first === "fav") {
+        const target = second ? catalog.resolve(second) : undefined;
+        const ref    = target?.model ? `${target.provider}/${target.model}` : undefined;
+
+        if (!ref) {
+          throw new Error("Usage: /model fav <provider/model>");
+        }
+
+        ctx.ui.notify(
+          `${catalog.toggleFavorite(ref) ? "Added" : "Removed"} ${ref} ${catalog.isFavorite(ref) ? "to" : "from"} favorites`,
+          "ok",
+        );
+
+        return;
       }
 
-      await agent.session.setModel(positional[0]);
+      if (!first) {
+        throw new Error("Usage: /model [model|alias] [--default]");
+      }
 
-      agent.model = positional[0];
-      agent.system(`model → ${positional[0]}`);
+      await chooseModel(ctx, first, Boolean(flags.default));
     },
   },
   {
@@ -281,6 +521,7 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/stop [agent]",
     description: "Interrupt what an agent is doing (Esc does this for the active window)",
+    complete:    agentArg(0),
     async run({ positional }, ctx) {
       await ctx.manager.interrupt(active(ctx, positional[0]).id);
     },
@@ -290,6 +531,7 @@ export const commands: Command[] = [
     group:       "Agents & windows",
     usage:       "/kill [agent]",
     description: "Stop an agent and close its window (releases its locks and tasks)",
+    complete:    agentArg(0),
     async run({ positional }, ctx) {
       const a = active(ctx, positional[0]);
 
@@ -328,6 +570,14 @@ export const commands: Command[] = [
     usage:   "/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | rm <name>]",
     description:
       "Providers dashboard: connected models, usage limits and resets; connect Claude, Copilot, OpenAI, OpenRouter, Ollama or any BYOM",
+    complete: (ctx, i, _partial, prev) =>
+      i === 0
+        ? ["add", "test", "refresh", "live", "show", "rm"].map((value) => ({ value }))
+        : i === 1 && ["test", "refresh", "live", "show", "rm"].includes(prev[0] ?? "")
+          ? providerSuggestions(ctx)
+          : i === 2 && prev[0] === "live"
+            ? [{ value: "on" }, { value: "off" }]
+            : [],
     async run(args, ctx) {
       const [sub, name, value] = args.positional;
       const usage              = ctx.manager.usage;
@@ -421,6 +671,7 @@ export const commands: Command[] = [
     group:       "Collaboration",
     usage:       "/send <agent> <message>",
     description: "Message an agent through the bus (wakes it if idle)",
+    complete:    agentArg(0),
     run({ positional, rest }, ctx) {
       if (positional.length < 2) {
         throw new Error("Usage: /send <agent> <message>");
@@ -449,6 +700,7 @@ export const commands: Command[] = [
     usage: "/delegate <agent|provider[:model]> [--worktree] <task>",
     description:
       "Hand a task to a new helper agent (child of the active window's agent) and track it on the task board",
+    complete: launchArg,
     async run({ positional, flags, rest }, ctx) {
       const prompt = stripFlags(textAfter(rest, 1), VALUE_FLAGS);
 
@@ -487,6 +739,12 @@ export const commands: Command[] = [
     group:       "Collaboration",
     usage:       "/tasks [add <title> | done <id> | rm <id>]",
     description: "Shared task board",
+    complete: (ctx, i, _partial, prev) =>
+      i === 0
+        ? ["add", "done", "rm"].map((value) => ({ value }))
+        : i === 1 && (prev[0] === "done" || prev[0] === "rm")
+          ? ctx.manager.board.list().map((t) => ({ value: t.id, detail: t.title }))
+          : [],
     run({ positional, rest }, ctx) {
       const [sub, id] = positional;
 
@@ -523,6 +781,7 @@ export const commands: Command[] = [
     group:       "Collaboration",
     usage:       "/diff <agent>",
     description: "Show the changes in an agent's git worktree",
+    complete:    agentArg(0),
     async run({ positional }, ctx) {
       const a = active(ctx, positional[0]);
 
@@ -538,6 +797,7 @@ export const commands: Command[] = [
     group:       "Collaboration",
     usage:       "/merge <agent> [--cleanup]",
     description: "Commit and merge an agent's worktree branch into the main branch",
+    complete:    agentArg(0),
     async run({ positional, flags }, ctx) {
       const a   = active(ctx, positional[0]);
       const res = await ctx.manager.merge(a.id, { cleanup: Boolean(flags.cleanup) });
@@ -552,6 +812,10 @@ export const commands: Command[] = [
     group:       "Manage",
     usage:       "/agents [new | show <name> | rm <name> [--global]]",
     description: "Agent definitions (templates): list, create, inspect, remove",
+    complete: manageArg(["new", "show", "rm"], (ctx) => listAgents(ctx.manager.paths).map((a) => a.name), [
+      "show",
+      "rm",
+    ]),
     run(args, ctx) {
       manage("agents", args, ctx);
     },
@@ -561,6 +825,10 @@ export const commands: Command[] = [
     group:       "Manage",
     usage:       "/skills [new | show <name> | rm <name> [--global]]",
     description: "Skills (SKILL.md instructions attached to agents)",
+    complete: manageArg(["new", "show", "rm"], (ctx) => listSkills(ctx.manager.paths).map((a) => a.name), [
+      "show",
+      "rm",
+    ]),
     run(args, ctx) {
       manage("skills", args, ctx);
     },
@@ -570,6 +838,11 @@ export const commands: Command[] = [
     group:       "Manage",
     usage:       "/mcp [add | rm <name> | enable <name> | disable <name> [--global]]",
     description: "MCP servers available to agents",
+    complete: manageArg(["add", "rm", "enable", "disable"], (ctx) => listMcp(ctx.manager.paths).map((a) => a.name), [
+      "rm",
+      "enable",
+      "disable",
+    ]),
     run(args, ctx) {
       manage("mcp", args, ctx);
     },
@@ -579,6 +852,7 @@ export const commands: Command[] = [
     group:       "Manage",
     usage:       "/config [key value] [--global]",
     description: "Show merged config, or set a value (e.g. /config defaultProvider copilot)",
+    complete:    choices(0, ["defaultProvider", "defaultModel", "icons", "den.autoRefresh"]),
     run({ positional, flags }, ctx) {
       if (positional.length >= 2) {
         const raw          = positional.slice(1).join(" ");
@@ -612,6 +886,7 @@ export const commands: Command[] = [
     usage: "/trust [revoke]",
     description:
       "Trust this project's .multifox config (MCP servers, providers, agent permissions). Re-needed after outside edits",
+    complete: choices(0, ["revoke"]),
     run({ positional }, ctx) {
       const p = ctx.manager.paths;
 
@@ -826,7 +1101,12 @@ export async function runCommand(line: string, ctx: CommandContext): Promise<voi
   }
 
   const restLine = textAfter(body, 1);
-  const parsed   = parseArgs(restLine, VALUE_FLAGS);
+
+  if (cmd.pick && !restLine) {
+    return ctx.ui.pick(await cmd.pick(ctx));
+  }
+
+  const parsed = parseArgs(restLine, VALUE_FLAGS);
 
   await cmd.run({ ...parsed, rest: restLine }, ctx);
 }
@@ -840,6 +1120,39 @@ export function completeCommand(input: string): Command[] {
   const q = input.slice(1);
 
   return commands.filter((c) => c.name.startsWith(q) || c.aliases?.some((a) => a.startsWith(q))).slice(0, 8);
+}
+
+/** Completions for the argument being typed at the end of a command line like "/model cl". */
+export function completeArgs(input: string, ctx: CommandContext): Suggestion[] {
+  const m   = /^\/(\S+)\s(.*)$/s.exec(input);
+  const cmd = m && findCommand(m[1]!);
+
+  if (!m || !cmd?.complete) {
+    return [];
+  }
+
+  const rest    = m[2]!;
+  const tokens  = tokenize(rest);
+  const partial = !rest || /\s$/.test(rest) ? "" : (tokens.pop() ?? "");
+
+  if (partial.startsWith("-")) {
+    return [];
+  }
+
+  const prev = tokens.filter((t) => !t.startsWith("-"));
+  let found: Suggestion[];
+
+  try {
+    found = cmd.complete(ctx, prev.length, partial, prev);
+  } catch {
+    return [];
+  }
+
+  return fuzzyFilter(found, partial, (x) => [
+    [x.value, 2],
+    [x.label ?? "", 1],
+    [x.detail ?? "", 0.2],
+  ]).slice(0, 8);
 }
 
 export { listAgents, listSkills, listMcp, listProviders };

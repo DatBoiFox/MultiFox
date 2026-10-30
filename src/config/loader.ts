@@ -85,7 +85,7 @@ export class ConfigWatcher extends EventEmitter {
       try {
         this.watchers.push(
           watch(dir, { recursive: true }, (_e, file) => {
-            if (file && /state[\\/]|worktrees[\\/]/.test(String(file))) {
+            if (file && /state[\\/]|state\.json|worktrees[\\/]/.test(String(file))) {
               return;
             }
 

@@ -5,21 +5,25 @@ import {
   GROUP_MODES,
   type CommandContext,
   type GroupBy,
+  type PickerSpec,
   type UiController,
   type View,
   type WizardSpec,
 } from "../commands/types";
-import { runCommand, completeCommand } from "../commands";
+import { runCommand, completeCommand, completeArgs } from "../commands";
+import { completeMention } from "../commands/mentions";
+import { fuzzyFilter } from "../commands/fuzzy";
 import { Banner, bannerHeight } from "./Banner";
 import { TabBar } from "./TabBar";
 import { AgentRail, RAIL_WIDTH, railRows, moveRailCursor, archivedIds, type AgentRow } from "./AgentRail";
 import { SessionView, toLines, transcriptRows } from "./SessionView";
 import { Switcher, switcherMatches, previewWidth } from "./Switcher";
+import { Picker } from "./Picker";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
 import { DenView, denRows } from "./DenView";
-import { PromptLine, editLine, emptyLine, type LineState } from "./PromptLine";
+import { PromptLine, editLine, emptyLine, type LineState, type PromptSuggestion } from "./PromptLine";
 import { theme } from "./theme";
 import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
@@ -72,10 +76,16 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
   // Ctrl+K switcher: its own query, so a half-typed message survives it.
   const [switcher, setSwitcher] = useState<{ query: LineState; selected: number }>();
-  const history                 = useRef<string[]>([]);
-  const historyIdx              = useRef(-1);
-  const lastCtrlC               = useRef(0);
-  const prevView                = useRef<View>({ kind: "home" });
+
+  // Picker opened by a command run without its argument (/model, /open, …).
+  const [picker, setPicker] = useState<{ spec: PickerSpec; query: LineState; selected: number }>();
+
+  // Highlighted completion; only counts while the line is the one it was chosen for.
+  const [sug, setSug] = useState<{ line: string; index: number }>();
+  const history       = useRef<string[]>([]);
+  const historyIdx    = useRef(-1);
+  const lastCtrlC     = useRef(0);
+  const prevView      = useRef<View>({ kind: "home" });
 
   // Re-render on manager changes (throttled in the manager) and animate while agents work.
   useEffect(() => {
@@ -156,6 +166,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     setScroll(0);
     setSelected(0);
     setSwitcher(undefined);
+    setPicker(undefined);
   }, []);
 
   const notify = useCallback((text: string, level: Notice["level"] = "info") => setNotice({ text, level }), []);
@@ -187,6 +198,26 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       startWizard: (spec) => {
         setWizard({ spec, index: 0, answers: {} });
         setLine(emptyLine);
+      },
+      pick: (spec) => {
+        setSwitcher(undefined);
+        setRailFocus(false);
+
+        setPicker({
+          spec,
+          query: emptyLine,
+          selected: Math.max(
+            0,
+            spec.items.findIndex((i) => i.value === spec.current),
+          ),
+        });
+
+        // Entries that need the network arrive after the picker is on screen.
+        void spec.reload?.().then(
+          (items) =>
+            setPicker((p) => (p && p.spec.onSelect === spec.onSelect ? { ...p, spec: { ...p.spec, items } } : p)),
+          () => undefined,
+        );
       },
       groupBy: (mode) => setGroupBy(mode),
       exit:    () => quit(),
@@ -402,7 +433,9 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   const sMatches  = switcher ? switcherMatches(manager.snapshots(), switcher.query.value, activeId) : [];
   const sSelected = Math.min(switcher?.selected ?? 0, Math.max(0, sMatches.length - 1));
 
-  const inputActive = Boolean(wizard) || Boolean(switcher) || (!listView && !railKeys) || line.value.length > 0;
+  const inputActive =
+    Boolean(wizard) || Boolean(switcher) || Boolean(picker) || (!listView && !railKeys) || line.value.length > 0;
+
   const statusOrder = orderAgents(manager.snapshots());
   const mRows       = view.kind === "manage" ? managerRows(view.what, manager.paths, iconMode) : [];
   const dRows       = view.kind === "den" ? denRows(manager) : [];
@@ -438,8 +471,90 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     }
   };
 
-  const suggestions = !wizard && !switcher ? completeCommand(line.value) : [];
-  const fill        = (text: string) => setLine({ value: text, cursor: text.length });
+  const fill = (text: string, cursor = text.length) => setLine({ value: text, cursor });
+
+  // Completion list: command names, then the argument being typed, or an @file mention.
+  const suggestions: PromptSuggestion[] = (() => {
+    if (wizard || switcher || picker) {
+      return [];
+    }
+
+    const v = line.value;
+
+    if (!v.includes(" ") && v.startsWith("/")) {
+      return completeCommand(v).map((c) => ({ label: c.usage, detail: c.description, fill: `/${c.name} ` }));
+    }
+
+    if (v.startsWith("/")) {
+      const head = v.slice(0, v.length - /\S*$/.exec(v)![0].length);
+
+      return completeArgs(v, ctx).map((s) => ({
+        label:  s.label ?? s.value,
+        detail: [s.group, s.detail].filter(Boolean).join(" · "),
+        fill:   `${head}${s.value} `,
+      }));
+    }
+
+    const m = completeMention(v, line.cursor, manager.cwd);
+
+    if (!m) {
+      return [];
+    }
+
+    const partial = v.slice(m.start, line.cursor);
+
+    const items = fuzzyFilter(m.items, partial.slice(partial.lastIndexOf("/") + 1).replace(/^@/, ""), (x) => [
+      [x.label ?? x.value, 1],
+    ]).slice(0, 8);
+
+    return items.map((s) => {
+      const token = s.value + (s.value.endsWith("/") ? "" : " ");
+
+      return {
+        label:  s.label ?? s.value,
+        detail: s.detail,
+        fill:   v.slice(0, m.start) + token + v.slice(line.cursor),
+        cursor: m.start + token.length,
+      };
+    });
+  })();
+
+  const sugChosen = sug?.line === line.value;
+  const sugIndex  = sug && sugChosen ? Math.max(0, Math.min(sug.index, suggestions.length - 1)) : 0;
+  const topSug    = suggestions[sugIndex];
+
+  const ghost =
+    topSug &&
+    line.cursor === line.value.length &&
+    topSug.fill.length > line.value.length &&
+    topSug.fill.toLowerCase().startsWith(line.value.toLowerCase())
+      ? topSug.fill.slice(line.value.length)
+      : undefined;
+
+  const accept = (s: PromptSuggestion) => fill(s.fill, s.cursor);
+
+  // Picker: filtered list and selection
+  const pMatches = picker
+    ? fuzzyFilter(picker.spec.items, picker.query.value, (x) => [
+        [x.value, 2],
+        [x.label ?? "", 1],
+        [x.detail ?? "", 0.3],
+        [x.group ?? "", 0.3],
+      ])
+    : [];
+
+  const pSelected = Math.min(picker?.selected ?? 0, Math.max(0, pMatches.length - 1));
+
+  const choose = (i: number) => {
+    const item = pMatches[i];
+
+    if (!picker || !item) {
+      return;
+    }
+
+    setPicker(undefined);
+    void Promise.resolve(picker.spec.onSelect(item)).catch((e) => notify((e as Error).message, "error"));
+  };
 
   // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
   const handleKey = (input: string, key: Key, clicked = false) => {
@@ -459,8 +574,8 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     }
 
     // Tab completes the highlighted /command suggestion; otherwise it cycles home → agents → views.
-    if (key.tab && !key.shift && !clicked && suggestions.length) {
-      return fill(`/${suggestions[0]!.name} `);
+    if (key.tab && !key.shift && !clicked && topSug) {
+      return accept(topSug);
     }
 
     if (key.tab) {
@@ -505,6 +620,7 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       }
 
       setRailFocus(false);
+      setPicker(undefined);
 
       return setSwitcher((s) => (s ? undefined : { query: emptyLine, selected: 0 }));
     }
@@ -535,6 +651,26 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       return;
     }
 
+    // Ctrl+P: the next model in the cycle of recent and starred ones, for the agent on screen.
+    if (key.ctrl && input === "p" && !wizard && !picker) {
+      if (!activeAgent) {
+        return notify("Open an agent window first; Ctrl+P switches its model");
+      }
+
+      const next = manager.models.next(`${activeAgent.providerName}/${activeAgent.model}`);
+
+      if (!next) {
+        return notify("Nothing to cycle yet: switch with /model and star models there with Ctrl+F");
+      }
+
+      manager
+        .switchModel(activeAgent, next, { remember: false })
+        .then(({ ref, note }) => notify(`${activeAgent.name} → ${ref}${note ? `. ${note}` : ""}`, note ? "warn" : "ok"))
+        .catch((e) => notify((e as Error).message, "error"));
+
+      return;
+    }
+
     if (key.ctrl && input === "w") {
       if (view.kind === "session" && !line.value && !switcher) {
         return ui.closeWindow(view.agentId);
@@ -550,6 +686,10 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
       if (switcher) {
         return setSwitcher(undefined);
+      }
+
+      if (picker) {
+        return setPicker(undefined);
       }
 
       if (line.value) {
@@ -603,6 +743,40 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
 
       if (next) {
         setSwitcher({ query: next, selected: next.value === switcher.query.value ? sSelected : 0 });
+      }
+
+      return;
+    }
+
+    // Picker: same keys as the switcher
+    if (picker) {
+      if (key.return) {
+        return choose(pSelected);
+      }
+
+      if (key.upArrow || key.downArrow) {
+        const i = Math.max(0, Math.min(pMatches.length - 1, pSelected + (key.upArrow ? -1 : 1)));
+
+        return setPicker({ ...picker, selected: i });
+      }
+
+      const action = key.ctrl ? picker.spec.actions?.find((a) => a.ctrl === input) : undefined;
+
+      if (action) {
+        const item  = pMatches[pSelected];
+        const items = item ? action.run(item) : undefined;
+
+        if (items) {
+          setPicker({ ...picker, spec: { ...picker.spec, items } });
+        }
+
+        return;
+      }
+
+      const next = editLine(picker.query, input, key);
+
+      if (next) {
+        setPicker({ ...picker, query: next, selected: next.value === picker.query.value ? pSelected : 0 });
       }
 
       return;
@@ -800,14 +974,21 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       return;
     }
 
-    // Prompt editing
+    // Prompt editing: with completions open, the arrows pick one and Enter accepts a picked one
     if (key.return) {
-      return void submit(line.value);
+      return sugChosen && topSug ? accept(topSug) : void submit(line.value);
     }
 
     if (key.upArrow || key.downArrow) {
       if (wizard) {
         return;
+      }
+
+      if (suggestions.length) {
+        return setSug({
+          line:  line.value,
+          index: Math.max(0, Math.min(suggestions.length - 1, sugIndex + (key.upArrow ? -1 : 1))),
+        });
       }
 
       const h = history.current;
@@ -843,6 +1024,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
       return;
     } // the rail scrolls itself
 
+    if (picker) {
+      return setPicker({
+        ...picker,
+        selected: Math.max(0, Math.min(pMatches.length - 1, pSelected + (dir === "up" ? -1 : 1))),
+      });
+    }
+
     if (switcher) {
       return setSwitcher({
         ...switcher,
@@ -870,10 +1058,14 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
   // Block characters draw on far more terminals than emoji, so only an explicit ascii choice (--ascii / icons: ascii) gets the plain fox.
   const asciiBanner  = manager.config.icons === "ascii";
   const headerHeight = bannerHeight(compact);
-  const footerHeight = 3 + (notice ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 1;
+  const footerHeight = 3 + (notice ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 2;
   const bodyHeight   = Math.max(5, rows - headerHeight - 1 - footerHeight - 1);
   const width        = Math.max(40, columns - 1);
   const contentWidth = width - (railShown ? RAIL_WIDTH : 0);
+
+  const modelChip = activeAgent
+    ? `${activeAgent.providerName}/${activeAgent.model}`
+    : `${manager.config.defaultProvider}/${manager.config.defaultModel ?? resolveProviderRef(manager.paths, manager.config.defaultProvider)?.def.defaultModel ?? "default"} (default)`;
 
   const modelLabel = activeAgent
     ? `${activeAgent.providerName}:${activeAgent.model} (${activeAgent.name})`
@@ -1017,19 +1209,39 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
     );
   }
 
+  if (picker) {
+    body = (
+      <Picker
+        title={picker.spec.title}
+        items={pMatches}
+        selected={pSelected}
+        query={picker.query.value}
+        current={picker.spec.current}
+        empty={picker.spec.empty}
+        actions={picker.spec.actions}
+        width={contentWidth - 2}
+        height={mainHeight}
+        onSelect={(i) => setPicker({ ...picker, selected: i })}
+        press={press}
+      />
+    );
+  }
+
   const placeholder = wizard
     ? (wDefault ?? "")
-    : switcher
-      ? "find an agent by name, provider, task or state"
-      : railKeys && !inputActive
-        ? "agents: ↑/↓ select · Enter open · p pin · z archive · g group · Esc to type"
-        : listView && !inputActive
-          ? "press / to type a command"
-          : activeAgent
-            ? activeAgent.pendingPermission
-              ? "y / n / a to answer the approval, or type a message"
-              : `message ${activeAgent.name}… (/ for commands)`
-            : "message the default agent, or /new, /status, /help";
+    : picker
+      ? "type to search"
+      : switcher
+        ? "find an agent by name, provider, task or state"
+        : railKeys && !inputActive
+          ? "agents: ↑/↓ select · Enter open · p pin · z archive · g group · Esc to type"
+          : listView && !inputActive
+            ? "press / to type a command"
+            : activeAgent
+              ? activeAgent.pendingPermission
+                ? "y / n / a to answer the approval, or type a message"
+                : `message ${activeAgent.name}… (/ for commands)`
+              : "message the default agent, or /new, /status, /help";
 
   return (
     <Box flexDirection="column" width={columns}>
@@ -1081,11 +1293,13 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
         </Clickable>
       ) : null}
       <PromptLine
-        line={switcher ? switcher.query : line}
+        line={picker ? picker.query : switcher ? switcher.query : line}
         active={inputActive}
         placeholder={placeholder}
-        label={wizard ? "?" : switcher ? "find" : activeAgent ? "›" : iconMode === "emoji" ? "🦊" : ">"}
+        label={wizard ? "?" : switcher || picker ? "find" : activeAgent ? "›" : iconMode === "emoji" ? "🦊" : ">"}
         suggestions={suggestions}
+        suggestionIndex={sugIndex}
+        ghost={ghost}
         wizard={
           currentWizard && wStep
             ? {
@@ -1099,21 +1313,32 @@ export function App({ manager, version, iconMode, reload, onExit }: AppProps) {
             : undefined
         }
         width={width}
-        onPickSuggestion={(c) => fill(`/${c.name} `)}
+        onPickSuggestion={accept}
         onPickOption={(o) => void submit(o)}
         onClickInput={(column) =>
-          switcher
-            ? setSwitcher({
-                ...switcher,
-                query: { ...switcher.query, cursor: Math.min(switcher.query.value.length, column) },
-              })
-            : railKeys && !inputActive
-              ? setRailFocus(false)
-              : listView && !inputActive
-                ? fill("/")
-                : setLine((l) => ({ ...l, cursor: Math.min(l.value.length, column) }))
+          picker
+            ? setPicker({ ...picker, query: { ...picker.query, cursor: Math.min(picker.query.value.length, column) } })
+            : switcher
+              ? setSwitcher({
+                  ...switcher,
+                  query: { ...switcher.query, cursor: Math.min(switcher.query.value.length, column) },
+                })
+              : railKeys && !inputActive
+                ? setRailFocus(false)
+                : listView && !inputActive
+                  ? fill("/")
+                  : setLine((l) => ({ ...l, cursor: Math.min(l.value.length, column) }))
         }
       />
+      <Box paddingX={1}>
+        <Clickable onClick={() => runCmd("/model")}>
+          <Text color={theme.accent}>{modelChip}</Text>
+        </Clickable>
+        <Text color={theme.muted}> · </Text>
+        <Clickable onClick={() => press("p", { ctrl: true })}>
+          <Text color={theme.muted}>^P next model</Text>
+        </Clickable>
+      </Box>
     </Box>
   );
 }

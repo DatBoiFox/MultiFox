@@ -80,6 +80,7 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 | `Ctrl+B` | focus the agents rail (`↑/↓` select, `Enter` open, `←/→` fold a team, `p` pin, `r` rename, `z` archive, `g` change grouping, `Esc` back); press again to hide it |
 | `Ctrl+K` | find an agent: type to filter by name, provider, model, task or state, with a preview of its latest output |
 | `Ctrl+G` | jump to the next agent that needs you (approval, error or unread reply) |
+| `Ctrl+P` | switch the agent in the window to the next model of your recent and starred ones |
 | `Ctrl+S` / `Ctrl+T` / `Ctrl+D` | status board / task board + locks + message bus / Den (providers) |
 | `Esc` | interrupt the agent in the window, or go back |
 | `PgUp` / `PgDn` | scroll the transcript |
@@ -96,6 +97,10 @@ The rail can also be organized:
 - **Archive** agents you are done with but want to keep around with `z` or `/archive [agent]`; `/archive --idle` archives every idle top-level agent. Archiving a lead archives its team. Archived agents are collapsed under *Archived*, skipped by `Tab`, and come back when you open them or run `/unarchive <agent|--all>`.
 - **Rename** with `r` or `/rename [agent] <new-name>`.
 
+**Models.** `/model` opens a searchable list of every provider's models (favorites and recents first); `Enter` switches the agent in the window and `Ctrl+F` stars the highlighted model. `/model <name>` takes a model of the agent's provider, `provider/model` or an alias, `/model <name> --default` sets what new agents start with, and `/model refresh` reloads model lists and fetches context windows and prices from models.dev. Switching inside a provider keeps the session's history; moving to another provider carries the conversation over as text, with a warning when it is too long for the new model. Aliases live in the config (`aliases: { fast: claude/claude-haiku-5-5 }`), and `--model` accepts the same names on the command line and in `/new`.
+
+**Completion.** Typing a command shows its arguments below the prompt (agents, providers, `provider:model`, subcommands, ...): `Up`/`Down` highlight one, `Tab` accepts it, and a click fills it in. Commands that take one argument (`/open`, `/model`, `/groupby`, `/unarchive`) open a picker when run without it. `@` in a message completes file paths from the working directory.
+
 **Mouse.** Everything above can also be done with the mouse, and whatever is clickable lights up under the pointer:
 - Click a tab to switch view.
 - Click an agent in the rail to open it, and click `▾`/`▸` to fold or unfold a team. `^K`, `^B` and `^G` in the rail headers are buttons too, the grouping mode next to *Agents* cycles on click, and *Archived* expands on click.
@@ -103,6 +108,7 @@ The rail can also be organized:
 - In the `Ctrl+K` switcher, click a row to preview it and double-click it to open it.
 - Click a row to select it, and double-click it to open (same as `Enter`).
 - Footer key hints are buttons, and so are the `[y] [a] [n]` approval choices, wizard options and command suggestions.
+- In a picker, click a row to select it and double-click to choose; `Ctrl+F favorite` and the other footer hints are buttons. The model chip under the prompt opens the model picker.
 - Clicking the input box places the cursor.
 - The wheel scrolls transcripts and moves the selection in lists.
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll } from "vitest";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { render, cleanup } from "ink-testing-library";
@@ -563,13 +563,163 @@ describe("App", () => {
     await wait(50);
     stdin.write("/mode");
     await wait(30);
-    expect(lastFrame()).toContain("/model [model]");
+    expect(lastFrame()).toContain("/model [model|alias]");
     stdin.write("\t");
     await wait(50);
     expect(lastFrame()).toContain("/model ");
-    expect(lastFrame()).not.toContain("/model [model]"); // suggestions close once the command is filled in
-    expect(lastFrame()).toContain("Welcome to the den");
+    expect(lastFrame()).not.toContain("/model [model|alias]"); // the command suggestions give way to its arguments
+    expect(lastFrame()).toContain("reload model lists");
     expect(lastFrame()).not.toContain("PROVIDER:MODEL");
+  });
+
+  it("completes command arguments: dropdown, arrows, Tab and ghost text", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+    await manager.spawn({ agent: "mock", name: "alpha" });
+    await manager.spawn({ agent: "mock", name: "beta" });
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("/open ");
+    await wait(50);
+    expect(lastFrame()).toContain("alpha");
+    expect(lastFrame()).toContain("beta");
+    stdin.write("b");
+    await wait(50);
+    expect(lastFrame()!.match(/Agents · mock/g)).toHaveLength(1); // only beta is left in the dropdown
+    stdin.write("\t"); // Tab accepts the highlighted one
+    await wait(50);
+    expect(lastFrame()).toContain("/open beta");
+    stdin.write("\r");
+    await wait(80);
+    expect(lastFrame()).toContain("message beta");
+
+    // Arrows move the highlight and Enter accepts it instead of running the line.
+    stdin.write("/open ");
+    await wait(50);
+    stdin.write("\u001b[B");
+    await wait(50);
+    stdin.write("\r");
+    await wait(50);
+    expect(lastFrame()).toMatch(/\/open (alpha|beta) /);
+    expect(lastFrame()).toContain("MultiFox v0.1.0 · mock:mock-fox-1 (beta)"); // nothing ran: still in beta
+  });
+
+  it("completes @file mentions from the working directory", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+    writeFileSync(join(env.project, "notes.md"), "x");
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("read @no");
+    await wait(50);
+    expect(lastFrame()).toContain("notes.md");
+    stdin.write("\t");
+    await wait(50);
+    expect(lastFrame()).toContain("read @notes.md");
+  });
+
+  it("opens a picker for /open without arguments, filters it and opens the choice", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+    await manager.spawn({ agent: "mock", name: "alpha" });
+    await manager.spawn({ agent: "mock", name: "beta" });
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("/open");
+    await wait(30);
+    stdin.write("\r");
+    await wait(80);
+    expect(lastFrame()).toContain("Open agent");
+    expect(lastFrame()).toContain("2 choices");
+    stdin.write("bet");
+    await wait(50);
+    expect(lastFrame()).toContain("1 matching");
+    stdin.write("\r");
+    await wait(80);
+    expect(lastFrame()).not.toContain("Open agent");
+    expect(lastFrame()).toContain("message beta");
+
+    // /model lists the provider's models and marks the current one; Esc cancels.
+    stdin.write("/model");
+    await wait(30);
+    stdin.write("\r");
+    await wait(100);
+    expect(lastFrame()).toContain("Switch model");
+    expect(lastFrame()).toContain("mock-fox-1");
+    stdin.write("\u001b");
+    await wait(60);
+    expect(lastFrame()).not.toContain("Switch model");
+  });
+
+  it("cycles the agent's model with Ctrl+P and stars models with Ctrl+F in the picker", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+    await manager.spawn({ agent: "mock", name: "alpha" });
+    manager.models.toggleFavorite("mock/zeta-model");
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+    stdin.write("\u001b1"); // Alt+1 opens alpha
+    await wait(80);
+    expect(lastFrame()).toContain("mock/mock-fox-1"); // the model chip
+    stdin.write("\u0010"); // Ctrl+P
+    await wait(100);
+    expect(lastFrame()).toContain("alpha → mock/zeta-model");
+    expect(manager.find("alpha")!.model).toBe("zeta-model");
+
+    // The picker marks the current model; Ctrl+F stars the highlighted one.
+    stdin.write("/model");
+    await wait(30);
+    stdin.write("\r");
+    await wait(100);
+    expect(lastFrame()).toContain("Switch model · alpha");
+    expect(lastFrame()).toContain("★ Favorites");
+    stdin.write("mock-fox");
+    await wait(50);
+    stdin.write("\u0006"); // Ctrl+F
+    await wait(60);
+    expect(manager.models.favorites()).toContain("mock/mock-fox-1");
+    stdin.write("\r");
+    await wait(100);
+    expect(manager.find("alpha")!.model).toBe("mock-fox-1");
+
+    // --default sets the model new agents start with.
+    stdin.write("/model openai/gpt-5 --default");
+    await wait(30);
+    stdin.write("\r");
+    await wait(100);
+    expect(readFileSync(manager.paths.global.config, "utf8")).toMatch(/defaultProvider: openai/);
   });
 
   it("cycles home → status → tasks → den → home with Tab", async () => {
@@ -919,6 +1069,56 @@ describe("Mouse", () => {
     await click("^K");
     await click("Esc close");
     expect(lastFrame()).not.toContain("Switch agent");
+  });
+
+  it("completes arguments and picks from a picker with clicks", async () => {
+    const { lastFrame, click, stdin } = await setup();
+
+    await manager!.spawn({ agent: "mock", name: "alpha" });
+    await manager!.spawn({ agent: "mock", name: "beta" });
+    await click("0 home"); // re-render with the new agents
+    // A click on a dropdown row fills the argument in.
+    stdin.write("/open ");
+    await wait(50);
+    await click("beta", "Agents · mock");
+    expect(strip(lastFrame()!)).toContain("/open beta");
+    stdin.write("\u001b"); // clear the line
+    await wait(50);
+
+    // A picker: a click selects, a double click chooses.
+    stdin.write("/open");
+    await wait(30);
+    stdin.write("\r");
+    await wait(80);
+    expect(lastFrame()).toContain("Open agent");
+    await click("   beta");
+    expect(strip(lastFrame()!)).toMatch(/› +beta/);
+    await click("   beta");
+    expect(lastFrame()).toContain("message beta");
+    expect(lastFrame()).not.toContain("Open agent");
+
+    // The footer hints are buttons.
+    stdin.write("/open");
+    await wait(30);
+    stdin.write("\r");
+    await wait(80);
+    await click("Esc cancel");
+    expect(lastFrame()).not.toContain("Open agent");
+  });
+
+  it("opens the model picker from the status chip and stars with the footer hint", async () => {
+    const { lastFrame, click } = await setup();
+
+    await manager!.spawn({ agent: "mock", name: "alpha" });
+    await click("0 home"); // re-render with the new agent
+    await click("claude/claude-sonnet-5-5"); // chip on the default model
+    expect(lastFrame()).toContain("Default model for new agents");
+    await click("Ctrl+F favorite");
+    expect(manager!.models.favorites().length).toBe(1);
+    await click("Esc cancel");
+    expect(lastFrame()).not.toContain("Default model for new agents");
+    await click("^P next model"); // nothing to cycle yet without an agent window
+    expect(lastFrame()).toContain("Open an agent window first");
   });
 
   it("jumps to the agent that needs you from the rail header", async () => {

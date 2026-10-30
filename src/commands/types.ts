@@ -16,6 +16,40 @@ export type View =
   | { kind: "help" }
   | { kind: "text"; title: string; text: string };
 
+/** One completion for a command argument, e.g. a model name for /model. */
+export interface Suggestion {
+  value: string;
+  label?: string;
+  detail?: string;
+  group?: string;
+}
+
+/** An extra key a picker answers to (Ctrl+<letter>), e.g. Ctrl+F to star the highlighted entry. */
+export interface PickerAction {
+  ctrl: string;
+  label: string;
+
+  /** May return the new list of entries to show. */
+  run(item: Suggestion): Suggestion[] | void;
+}
+
+/** A list the user picks one entry from (opened by a command that is run without its argument). */
+export interface PickerSpec {
+  title: string;
+  items: Suggestion[];
+
+  /** Value of the entry that is in use now; it is marked and selected first. */
+  current?: string;
+
+  /** Shown when there is nothing to pick. */
+  empty?: string;
+  onSelect(item: Suggestion): Promise<void> | void;
+  actions?: PickerAction[];
+
+  /** Fetch fresher entries while the picker is already open (e.g. from a provider's API). */
+  reload?(): Promise<Suggestion[]>;
+}
+
 export interface WizardStep {
   key: string;
   prompt: string;
@@ -44,6 +78,9 @@ export interface UiController {
   notify(message: string, level?: "info" | "ok" | "warn" | "error"): void;
   startWizard(spec: WizardSpec): void;
 
+  /** Open a fuzzy-searchable list over the window. */
+  pick(spec: PickerSpec): void;
+
   /** Change how the agents rail groups agents. */
   groupBy(mode: GroupBy): void;
   exit(): void;
@@ -70,4 +107,13 @@ export interface Command {
   description: string;
   group: "Agents & windows" | "Collaboration" | "Manage" | "General";
   run(args: ParsedArgs, ctx: CommandContext): Promise<void> | void;
+
+  /**
+   * Completions for the argument being typed (`/model cl█`). `argIndex` counts positional
+   * arguments only (flags are skipped); `prev` holds the ones before it.
+   */
+  complete?(ctx: CommandContext, argIndex: number, partial: string, prev: string[]): Suggestion[];
+
+  /** Run without any argument: open a picker instead of running `run`. */
+  pick?(ctx: CommandContext): PickerSpec | Promise<PickerSpec>;
 }

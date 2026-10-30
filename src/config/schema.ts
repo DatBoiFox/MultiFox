@@ -89,6 +89,25 @@ export const ConfigSchema = z.object({
   /** Click, double click and wheel in the TUI (needs a terminal with SGR mouse reporting). */
   mouse: z.boolean().default(true),
   theme: z.string().default("fox"),
+
+  /** Short names for models, e.g. `fast: claude/haiku`. Used by /model, --model and /new --model. */
+  aliases: z.record(z.string(), z.string()).default({}),
+
+  /** Metadata overrides for models the catalog does not know, keyed by `provider/model`. */
+  modelInfo: z
+    .record(
+      z.string(),
+      z.object({
+        context: z.number().int().positive().optional(),
+
+        /** USD per million tokens. */
+        priceIn:   z.number().nonnegative().optional(),
+        priceOut:  z.number().nonnegative().optional(),
+        tools:     z.boolean().optional(),
+        reasoning: z.boolean().optional(),
+      }),
+    )
+    .default({}),
   limits: z
     .object({
       maxConcurrentAgents: z.number().int().positive().default(8),

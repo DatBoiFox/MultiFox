@@ -6,49 +6,14 @@ import { Clickable, Hints, type Press } from "./Clickable";
 import { StateDot, archivedIds, attention, type Attention } from "./AgentRail";
 import { orderAgents } from "./StatusBoard";
 import type { Line } from "./SessionView";
+import { fuzzyScore } from "../commands/fuzzy";
 
 const BUSY = new Set(["thinking", "tool", "starting"]);
 
 /** Columns the list takes when there is room for a preview next to it. */
 const listWidthFor = (width: number) => Math.min(44, Math.max(28, Math.floor(width * 0.45)));
 
-/**
- * How well `term` matches `text`: a substring beats a scattered subsequence, and
- * matches at the start of a word score higher. Undefined when it doesn't match.
- */
-export function fuzzyScore(term: string, text: string): number | undefined {
-  const t = text.toLowerCase();
-  const q = term.toLowerCase();
-
-  if (!q) {
-    return 0;
-  }
-
-  const wordStart = (i: number) => i === 0 || /[^a-z0-9]/.test(t[i - 1]!);
-  const at        = t.indexOf(q);
-
-  if (at >= 0) {
-    return 100 + q.length * 10 - at + (wordStart(at) ? 50 : 0);
-  }
-
-  let score = 0;
-  let from  = 0;
-  let prev  = -2;
-
-  for (const ch of q) {
-    const i = t.indexOf(ch, from);
-
-    if (i < 0) {
-      return undefined;
-    }
-
-    score += (i === prev + 1 ? 5 : 1) + (wordStart(i) ? 3 : 0);
-    prev = i;
-    from = i + 1;
-  }
-
-  return score;
-}
+export { fuzzyScore };
 
 export interface SwitcherMatch {
   agent: AgentSnapshot;
