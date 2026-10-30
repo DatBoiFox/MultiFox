@@ -6,8 +6,8 @@ import { loadConfig, initProject, setConfigValue, ConfigWatcher } from "./config
 import type { Config } from "./config/schema";
 import { AgentManager } from "./core/agent-manager";
 import { ModelCatalog } from "./core/model-catalog";
-import { listAgents, getAgent, saveAgent, removeAgent } from "./registry/agents";
-import { listSkills, saveSkill, removeSkill } from "./registry/skills";
+import { listAgents, getAgent, saveAgent, removeAgent, agentProblems } from "./registry/agents";
+import { listSkills, saveSkill, removeSkill, skillProblems } from "./registry/skills";
 import { listMcp, saveMcp, removeMcp } from "./registry/mcp";
 import { listProviders, saveProvider, removeProvider, resolveProviderRef } from "./registry/providers";
 import { readJson, readText } from "./registry/fs-utils";
@@ -106,7 +106,8 @@ program.action(async () => {
 
   icons.loadIconOverrides(loaded.paths);
 
-  const iconMode = icons.detectIconMode(loaded.config.icons);
+  const iconMode    = icons.detectIconMode(loaded.config.icons);
+  let shownProblems = "";
 
   const reload = () => {
     try {
@@ -114,6 +115,25 @@ program.action(async () => {
       manager.config = loaded.config;
       manager.paths  = loaded.paths;
       icons.loadIconOverrides(loaded.paths);
+
+      // Files edited while running: say once what could not be read.
+      const problems = [
+        ...agentProblems(
+          loaded.paths,
+          listSkills(loaded.paths).map((s) => s.name),
+        ),
+        ...skillProblems(loaded.paths),
+      ];
+
+      const key = problems.join("|");
+
+      if (key !== shownProblems && problems.length) {
+        manager.notify(
+          `${problems[0]}${problems.length > 1 ? ` (+${problems.length - 1} more, see /agents and /skills)` : ""}`,
+        );
+      }
+
+      shownProblems = key;
     } catch (err) {
       manager.notify(`Config error: ${(err as Error).message}`);
     }

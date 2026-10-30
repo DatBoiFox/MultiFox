@@ -14,6 +14,7 @@ import { fuzzyFilter } from "./fuzzy";
 import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard } from "./wizards";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
+import { describeImport, importClaudeAgents, importClaudeSkills } from "../registry/claude-import";
 import { listMcp, removeMcp, setMcpDisabled } from "../registry/mcp";
 import { listProviders, removeProvider, resolveProviderRef } from "../registry/providers";
 import { initProject, setConfigValue } from "../config/loader";
@@ -815,9 +816,9 @@ export const commands: Command[] = [
   {
     name:        "agents",
     group:       "Manage",
-    usage:       "/agents [new | show <name> | rm <name> [--global]]",
-    description: "Agent definitions (templates): list, create, inspect, remove",
-    complete: manageArg(["new", "show", "rm"], (ctx) => listAgents(ctx.manager.paths).map((a) => a.name), [
+    usage:       "/agents [new | import | show <name> | rm <name> [--global]]",
+    description: "Agent definitions (templates): list, create, import from .claude/agents, inspect, remove",
+    complete: manageArg(["new", "import", "show", "rm"], (ctx) => listAgents(ctx.manager.paths).map((a) => a.name), [
       "show",
       "rm",
     ]),
@@ -828,9 +829,9 @@ export const commands: Command[] = [
   {
     name:        "skills",
     group:       "Manage",
-    usage:       "/skills [new | show <name> | rm <name> [--global]]",
-    description: "Skills (SKILL.md instructions attached to agents)",
-    complete: manageArg(["new", "show", "rm"], (ctx) => listSkills(ctx.manager.paths).map((a) => a.name), [
+    usage:       "/skills [new | import | show <name> | rm <name> [--global]]",
+    description: "Skills (SKILL.md instructions attached to agents); import copies .claude/skills",
+    complete: manageArg(["new", "import", "show", "rm"], (ctx) => listSkills(ctx.manager.paths).map((a) => a.name), [
       "show",
       "rm",
     ]),
@@ -1082,6 +1083,15 @@ function manage(
         name,
       ),
     );
+
+    return;
+  }
+
+  if (sub === "import" && (what === "agents" || what === "skills")) {
+    const res = what === "agents" ? importClaudeAgents(paths, scope) : importClaudeSkills(paths, scope);
+
+    ctx.reload();
+    ctx.ui.setView({ kind: "text", title: `Import ${what} from .claude`, text: describeImport(what, res) });
 
     return;
   }

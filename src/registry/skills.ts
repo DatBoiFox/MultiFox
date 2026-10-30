@@ -1,29 +1,40 @@
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
+import { splitFrontmatter, zodIssues } from "./frontmatter";
 import { SkillFrontmatterSchema, type SkillDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { readText, writeText, existsSync } from "./fs-utils";
 import type { Scope } from "./agents";
 
-/** Parse a SKILL.md: YAML frontmatter between --- fences, then markdown body. */
-export function parseSkill(text: string, fallbackName: string): { name: string; description: string; body: string } {
-  const m      = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
-  const fm     = m ? (YAML.parse(m[1]!) ?? {}) : {};
-  const parsed = SkillFrontmatterSchema.safeParse({ name: fallbackName, ...fm });
-  const meta   = parsed.success ? parsed.data : { name: fallbackName, description: "" };
+const SKILL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-  return { name: meta.name, description: meta.description, body: (m ? m[2]! : text).trim() };
+/** Parse a SKILL.md: YAML frontmatter between --- fences, then markdown body. */
+export function parseSkill(
+  text: string,
+  fallbackName: string,
+): { name: string; description: string; body: string; error?: string } {
+  const fm     = splitFrontmatter(text);
+  const parsed = SkillFrontmatterSchema.safeParse({ name: fallbackName, ...fm.data });
+  const meta   = parsed.success ? parsed.data : { name: fallbackName, description: "" };
+  const error  = fm.error ?? (parsed.success ? undefined : zodIssues(parsed.error.issues));
+
+  return { name: meta.name, description: meta.description, body: fm.body, ...(error ? { error } : {}) };
 }
 
-function loadDir(dir: string, scope: Scope): SkillDef[] {
+interface Loaded {
+  skills: SkillDef[];
+  problems: string[];
+}
+
+function loadDir(dir: string, scope: Scope): Loaded {
+  const out: Loaded = { skills: [], problems: [] };
+
   if (!existsSync(dir)) {
-    return [];
+    return out;
   }
 
-  const out: SkillDef[] = [];
-
-  for (const entry of readdirSync(dir)) {
+  for (const entry of readdirSync(dir).sort()) {
     const skillDir = join(dir, entry);
 
     if (!statSync(skillDir).isDirectory()) {
@@ -33,10 +44,26 @@ function loadDir(dir: string, scope: Scope): SkillDef[] {
     const text = readText(join(skillDir, "SKILL.md"));
 
     if (text === undefined) {
+      out.problems.push(`${scope} skill ${entry}: no SKILL.md`);
+
       continue;
     }
 
-    out.push({ ...parseSkill(text, entry), dir: skillDir, scope });
+    const { error, ...skill } = parseSkill(text, entry);
+
+    if (error) {
+      out.problems.push(`${scope} skill ${entry}: ${error}`);
+    } else if (!skill.description) {
+      out.problems.push(`${scope} skill ${entry}: no description (the agent cannot tell when to use it)`);
+    }
+
+    if (!SKILL_NAME_RE.test(skill.name)) {
+      out.problems.push(`${scope} skill ${entry}: name '${skill.name}' must be 1-64 letters, digits, - and _`);
+
+      continue;
+    }
+
+    out.skills.push({ ...skill, dir: skillDir, scope });
   }
 
   return out;
@@ -45,15 +72,20 @@ function loadDir(dir: string, scope: Scope): SkillDef[] {
 export function listSkills(paths: MultiFoxPaths): SkillDef[] {
   const byName = new Map<string, SkillDef>();
 
-  for (const s of loadDir(paths.global.skills, "global")) {
+  for (const s of loadDir(paths.global.skills, "global").skills) {
     byName.set(s.name, s);
   }
 
-  for (const s of loadDir(paths.project.skills, "project")) {
+  for (const s of loadDir(paths.project.skills, "project").skills) {
     byName.set(s.name, s);
   }
 
   return [...byName.values()];
+}
+
+/** Skill folders with errors or gaps, for the TUI to show. */
+export function skillProblems(paths: MultiFoxPaths): string[] {
+  return [...loadDir(paths.global.skills, "global").problems, ...loadDir(paths.project.skills, "project").problems];
 }
 
 export function saveSkill(

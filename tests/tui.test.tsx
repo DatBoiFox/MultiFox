@@ -973,6 +973,28 @@ describe("Mouse", () => {
     expect(lastFrame()).toContain("Welcome to the den");
   });
 
+  it("imports .claude agents from the manager hint and shows broken files", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    mkdirSync(join(env!.project, ".claude", "agents"), { recursive: true });
+
+    writeFileSync(
+      join(env!.project, ".claude", "agents", "doc-writer.md"),
+      "---\ndescription: Writes docs\ntools: Read\n---\nWrite docs.",
+    );
+
+    mkdirSync(join(env!.project, ".multifox", "agents"), { recursive: true });
+    writeFileSync(join(env!.project, ".multifox", "agents", "broken.md"), "---\nrole: [oops\n---\nx");
+    stdin.write("/agents");
+    await wait(30);
+    stdin.write("\r");
+    await wait(300);
+    expect(lastFrame()).toContain("broken.md");
+    await click("import .claude");
+    await wait(100);
+    expect(lastFrame()).toContain("Imported 1 agents: doc-writer");
+  });
+
   it("sets the mode from the footer chip and the picker, and cycles it with Shift+Tab", async () => {
     const { lastFrame, stdin, click } = await setup();
 

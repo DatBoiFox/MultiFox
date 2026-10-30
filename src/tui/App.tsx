@@ -989,6 +989,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
           return run(`/${view.what} new`);
         }
 
+        if (input === "i" && (view.what === "agents" || view.what === "skills")) {
+          return run(`/${view.what} import`);
+        }
+
         if (!r) {
           return;
         }

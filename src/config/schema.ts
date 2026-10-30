@@ -21,6 +21,37 @@ export const WorkspaceSchema = z
   });
 
 /** Agent names end up in paths and git branch names, so keep them to a safe charset. */
+/** A list written as YAML list or as "a, b" (Claude Code style). */
+const listOf = (item: z.ZodString) =>
+  z.preprocess(
+    (v) =>
+      typeof v === "string"
+        ? v
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean)
+        : v,
+    z.array(item),
+  );
+
+const ToolsSchema = z.preprocess(
+
+  // `tools: [read, grep]` is an allowlist (Claude Code / OpenCode style); `{ allow, deny }` is the long form.
+  (v) =>
+    Array.isArray(v) || typeof v === "string"
+      ? {
+          allow:
+            typeof v === "string"
+              ? v
+                  .split(",")
+                  .map((x) => x.trim())
+                  .filter(Boolean)
+              : v,
+        }
+      : v,
+  z.object({ allow: z.array(z.string()).optional(), deny: z.array(z.string()).optional() }),
+);
+
 export const AGENT_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
 export const AgentDefSchema = z.object({
@@ -31,15 +62,18 @@ export const AgentDefSchema = z.object({
   icon:         z.string().optional(),
   systemPrompt: z.string().optional(),
   role:         z.enum(["lead", "helper", "solo"]).default("solo"),
-  skills:       z.array(z.string()).default([]),
-  mcp:          z.array(z.string()).default([]),
-  tools:        z.object({ allow: z.array(z.string()).optional(), deny: z.array(z.string()).optional() }).default({}),
+  skills:       listOf(z.string()).default([]),
+  mcp:          listOf(z.string()).default([]),
+  tools:        ToolsSchema.default({}),
   workspace:    WorkspaceSchema.default({ mode: "shared" }),
   permissions:  PermissionModeSchema.optional(),
 
   /** Mode the agent starts in (see .multifox/modes). */
   mode:     z.string().optional(),
   maxTurns: z.number().int().positive().optional(),
+
+  /** "isolated" = fresh context when used as a subagent; only a summary comes back. */
+  context: z.enum(["shared", "isolated"]).optional(),
 });
 
 export type AgentDef = z.infer<typeof AgentDefSchema>;

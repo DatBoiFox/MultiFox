@@ -1,8 +1,8 @@
 import { Box, Text } from "ink";
 import type { MultiFoxPaths } from "../config/paths";
 import type { ManageKind } from "../commands/types";
-import { listAgents } from "../registry/agents";
-import { listSkills } from "../registry/skills";
+import { agentProblems, listAgents } from "../registry/agents";
+import { listSkills, skillProblems } from "../registry/skills";
 import { listMcp } from "../registry/mcp";
 import { listProviders } from "../registry/providers";
 import { mask } from "../config/secrets";
@@ -58,6 +58,22 @@ export function managerRows(what: ManageKind, paths: MultiFoxPaths, iconMode: Ic
   }
 }
 
+/** Files that were skipped or have gaps, shown under the list. */
+export function managerProblems(what: ManageKind, paths: MultiFoxPaths): string[] {
+  if (what === "agents") {
+    return agentProblems(
+      paths,
+      listSkills(paths).map((s) => s.name),
+    );
+  }
+
+  if (what === "skills") {
+    return skillProblems(paths);
+  }
+
+  return [];
+}
+
 const HEADERS: Record<ManageKind, string[]> = {
   agents:    ["PROVIDER", "MODEL", "ROLE", "WORKSPACE", "DESCRIPTION"],
   skills:    ["DESCRIPTION", "LOCATION"],
@@ -70,11 +86,13 @@ const HINTS: Record<ManageKind, Array<[string, string, string]>> = {
   agents: [
     ["Enter", "start agent", ""],
     ["n", "new", "n"],
+    ["i", "import .claude", "i"],
     ["v", "view", "v"],
     ["d", "delete", "d"],
   ],
   skills: [
     ["n", "new", "n"],
+    ["i", "import .claude", "i"],
     ["v", "view", "v"],
     ["d", "delete", "d"],
   ],
@@ -113,9 +131,12 @@ export interface ManagerViewProps {
 }
 
 export function ManagerView({ what, rows, selected, paths, onSelect, press }: ManagerViewProps) {
-  const dir = { agents: "agents/", skills: "skills/<name>/SKILL.md", mcp: "mcp.json", providers: "providers.yaml" }[
-    what
-  ];
+  const dir = {
+    agents:    "agents/<name>.md",
+    skills:    "skills/<name>/SKILL.md",
+    mcp:       "mcp.json",
+    providers: "providers.yaml",
+  }[what];
 
   return (
     <Box flexDirection="column">
@@ -150,6 +171,12 @@ export function ManagerView({ what, rows, selected, paths, onSelect, press }: Ma
       ) : (
         <Text color={theme.muted}> (none yet — press n to create one)</Text>
       )}
+      {managerProblems(what, paths).map((p) => (
+        <Text key={p} color={theme.warn} wrap="truncate">
+          {"  ⚠ "}
+          {p}
+        </Text>
+      ))}
       <Text> </Text>
       <Hints
         items={[

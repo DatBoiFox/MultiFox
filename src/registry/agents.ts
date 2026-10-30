@@ -1,8 +1,10 @@
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import YAML from "yaml";
 import { AgentDefSchema, type AgentDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { readYaml, writeYaml, existsSync } from "./fs-utils";
+import { readText, writeText, existsSync } from "./fs-utils";
+import { splitFrontmatter, zodIssues } from "./frontmatter";
 import { preservingTrust, projectTrusted } from "../config/trust";
 
 export type Scope = "global" | "project";
@@ -42,30 +44,80 @@ function dirFor(paths: MultiFoxPaths, scope: Scope): string {
   return scope === "global" ? paths.global.agents : paths.project.agents;
 }
 
-function loadDir(dir: string, scope: Scope): ScopedAgentDef[] {
-  if (!existsSync(dir)) {
-    return [];
+/** Parse one agent file: `.md` (frontmatter + body = instructions) or `.yaml`/`.yml` (long form). */
+export function parseAgentFile(file: string, text: string): { def?: AgentDef; error?: string } {
+  const base = file.replace(/\.(md|ya?ml)$/, "");
+  let raw: Record<string, unknown>;
+  let body = "";
+
+  if (/\.md$/.test(file)) {
+    const fm = splitFrontmatter(text);
+
+    if (fm.error) {
+      return { error: fm.error };
+    }
+
+    raw  = fm.data;
+    body = fm.body;
+  } else {
+    try {
+      const y = YAML.parse(text) ?? {};
+
+      if (typeof y !== "object" || Array.isArray(y)) {
+        return { error: "file must be a mapping" };
+      }
+
+      raw = y as Record<string, unknown>;
+    } catch (e) {
+      return { error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
+    }
   }
 
-  const out: ScopedAgentDef[] = [];
+  const parsed = AgentDefSchema.safeParse({ ...raw, name: raw.name ?? base, ...(body ? { systemPrompt: body } : {}) });
 
-  for (const file of readdirSync(dir)) {
-    if (!/\.ya?ml$/.test(file)) {
+  if (!parsed.success) {
+    return { error: zodIssues(parsed.error.issues) };
+  }
+
+  return { def: parsed.data };
+}
+
+interface Loaded {
+  defs: ScopedAgentDef[];
+  problems: string[];
+}
+
+function loadDir(dir: string, scope: Scope): Loaded {
+  const out: Loaded = { defs: [], problems: [] };
+
+  if (!existsSync(dir)) {
+    return out;
+  }
+
+  for (const file of readdirSync(dir).sort()) {
+    if (!/\.(md|ya?ml)$/.test(file)) {
       continue;
     }
 
-    const raw    = readYaml<Record<string, unknown>>(join(dir, file)) ?? {};
-    const parsed = AgentDefSchema.safeParse({ name: file.replace(/\.ya?ml$/, ""), ...raw });
+    const text = readText(join(dir, file));
 
-    if (parsed.success) {
-      out.push({ ...parsed.data, scope });
+    if (text === undefined) {
+      continue;
+    }
+
+    const { def, error } = parseAgentFile(file, text);
+
+    if (def) {
+      out.defs.push({ ...def, scope });
+    } else {
+      out.problems.push(`${scope} agent ${file}: ${error}`);
     }
   }
 
   return out;
 }
 
-/** builtin <- global <- project (later wins by name). */
+/** builtin <- global <- project (later wins by name). Files with errors are skipped; see agentProblems. */
 export function listAgents(paths: MultiFoxPaths): ScopedAgentDef[] {
   const byName = new Map<string, ScopedAgentDef>();
 
@@ -73,13 +125,13 @@ export function listAgents(paths: MultiFoxPaths): ScopedAgentDef[] {
     byName.set(a.name, { ...a, scope: "builtin" });
   }
 
-  for (const a of loadDir(paths.global.agents, "global")) {
+  for (const a of loadDir(paths.global.agents, "global").defs) {
     byName.set(a.name, a);
   }
 
   const trusted = projectTrusted(paths);
 
-  for (const a of loadDir(paths.project.agents, "project")) {
+  for (const a of loadDir(paths.project.agents, "project").defs) {
     // Untrusted project agents cannot widen what runs without approval.
     byName.set(a.name, trusted ? a : { ...a, permissions: undefined, tools: { deny: a.tools.deny } });
   }
@@ -87,17 +139,40 @@ export function listAgents(paths: MultiFoxPaths): ScopedAgentDef[] {
   return [...byName.values()];
 }
 
+/** Agent files that could not be read, and references to skills that do not exist; for the TUI to show. */
+export function agentProblems(paths: MultiFoxPaths, knownSkills: string[] = []): string[] {
+  const out = [
+    ...loadDir(paths.global.agents, "global").problems,
+    ...loadDir(paths.project.agents, "project").problems,
+  ];
+
+  for (const a of listAgents(paths)) {
+    if (a.scope === "builtin") {
+      continue;
+    }
+
+    for (const s of a.skills) {
+      if (s !== "*" && !knownSkills.includes(s)) {
+        out.push(`agent ${a.name}: unknown skill '${s}'`);
+      }
+    }
+  }
+
+  return out;
+}
+
 export function getAgent(paths: MultiFoxPaths, name: string): ScopedAgentDef | undefined {
   return listAgents(paths).find((a) => a.name === name);
 }
 
+/** Writes `<name>.md`: frontmatter for the settings and the instructions as the body. */
 export function saveAgent(paths: MultiFoxPaths, def: AgentDef, scope: Scope = "project"): string {
   const valid = AgentDefSchema.parse(def);
-  const file  = join(dirFor(paths, scope), `${valid.name}.yaml`);
+  const dir = dirFor(paths, scope);
+  const file = join(dir, `${valid.name}.md`);
+  const { name, systemPrompt, ...rest } = valid;
 
   // Store only meaningful fields to keep files readable.
-  const { name, ...rest } = valid;
-
   const compact = Object.fromEntries(
     Object.entries(rest).filter(
       ([, v]) =>
@@ -108,7 +183,17 @@ export function saveAgent(paths: MultiFoxPaths, def: AgentDef, scope: Scope = "p
   );
 
   const write = () => {
-    writeYaml(file, { name, ...compact });
+    // A same-named legacy .yaml would shadow nothing but confuse; the .md replaces it.
+    for (const ext of ["yaml", "yml"]) {
+      if (existsSync(join(dir, `${name}.${ext}`))) {
+        rmSync(join(dir, `${name}.${ext}`));
+      }
+    }
+
+    writeText(
+      file,
+      `---\n${YAML.stringify({ name, ...compact }).trim()}\n---\n${systemPrompt?.trim() ? `\n${systemPrompt.trim()}\n` : ""}`,
+    );
 
     return file;
   };
@@ -118,17 +203,18 @@ export function saveAgent(paths: MultiFoxPaths, def: AgentDef, scope: Scope = "p
 
 export function removeAgent(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {
   const write = () => {
-    for (const ext of ["yaml", "yml"]) {
+    let removed = false;
+
+    for (const ext of ["md", "yaml", "yml"]) {
       const file = join(dirFor(paths, scope), `${name}.${ext}`);
 
       if (existsSync(file)) {
         rmSync(file);
-
-        return true;
+        removed = true;
       }
     }
 
-    return false;
+    return removed;
   };
 
   return scope === "project" ? preservingTrust(paths, write) : write();
