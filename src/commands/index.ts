@@ -11,11 +11,12 @@ import { describeModel, type ModelInfo } from "../core/model-catalog";
 import { authStatuses } from "../auth";
 import { parseArgs, stripFlags, textAfter, tokenize } from "./parse";
 import { fuzzyFilter } from "./fuzzy";
-import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard } from "./wizards";
+import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard, toolWizard } from "./wizards";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
 import { describeImport, importClaudeAgents, importClaudeSkills } from "../registry/claude-import";
 import { listMcp, removeMcp, setMcpDisabled } from "../registry/mcp";
+import { listTools, removeTool } from "../registry/tools";
 import { listProviders, removeProvider, resolveProviderRef } from "../registry/providers";
 import { initProject, setConfigValue } from "../config/loader";
 import { getAdapter } from "../providers/provider";
@@ -840,6 +841,19 @@ export const commands: Command[] = [
     },
   },
   {
+    name:        "tools",
+    group:       "Manage",
+    usage:       "/tools [new | show <name> | rm <name> [--global]]",
+    description: "Custom tools agents can call: YAML shell commands and script modules in .multifox/tools/",
+    complete: manageArg(["new", "show", "rm"], (ctx) => listTools(ctx.manager.paths).map((a) => a.name), [
+      "show",
+      "rm",
+    ]),
+    run(args, ctx) {
+      manage("tools", args, ctx);
+    },
+  },
+  {
     name:        "mcp",
     group:       "Manage",
     usage:       "/mcp [add | rm <name> | enable <name> | disable <name> [--global]]",
@@ -1102,7 +1116,9 @@ function manage(
   }
 
   if (sub === "new" || sub === "add") {
-    const wiz = { agents: agentWizard, skills: skillWizard, mcp: mcpWizard }[what as Exclude<ManageKind, "providers">];
+    const wiz = { agents: agentWizard, skills: skillWizard, tools: toolWizard, mcp: mcpWizard }[
+      what as Exclude<ManageKind, "providers">
+    ];
 
     ctx.ui.startWizard(wiz(paths, () => ctx.reload()));
 
@@ -1119,9 +1135,11 @@ function manage(
         ? removeAgent(paths, name, scope)
         : what === "skills"
           ? removeSkill(paths, name, scope)
-          : what === "mcp"
-            ? removeMcp(paths, name, scope)
-            : removeProvider(paths, name, scope === "project" && !flags.scope && !flags.global ? "global" : scope);
+          : what === "tools"
+            ? removeTool(paths, name, scope)
+            : what === "mcp"
+              ? removeMcp(paths, name, scope)
+              : removeProvider(paths, name, scope === "project" && !flags.scope && !flags.global ? "global" : scope);
 
     ctx.ui.notify(ok ? `Removed ${name}` : `${name} not found in ${scope} scope`, ok ? "ok" : "warn");
     home();
@@ -1145,9 +1163,11 @@ function manage(
         ? getAgent(paths, name)
         : what === "skills"
           ? listSkills(paths).find((s) => s.name === name)
-          : what === "mcp"
-            ? listMcp(paths).find((m) => m.name === name)
-            : listProviders(paths).find((p) => p.name === name);
+          : what === "tools"
+            ? listTools(paths).find((t) => t.name === name)
+            : what === "mcp"
+              ? listMcp(paths).find((m) => m.name === name)
+              : listProviders(paths).find((p) => p.name === name);
 
     if (!item) {
       throw new Error(`${name} not found`);

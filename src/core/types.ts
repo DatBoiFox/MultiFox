@@ -40,6 +40,9 @@ export interface AgentSpec {
   /** Mode the agent starts in. */
   mode?: string;
   maxTurns?: number;
+
+  /** As a subagent: "shared" carries the parent's conversation in, "isolated" (default) starts clean. */
+  context?: "shared" | "isolated";
 }
 
 /** Normalized event stream emitted by every provider adapter. */

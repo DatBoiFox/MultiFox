@@ -1,3 +1,4 @@
+import { buildHandoff } from "./handoff";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
 
@@ -73,4 +74,90 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
     "",
     result ?? "(no result)",
   ].join("\n");
+}
+
+const PERMISSION_RANK       = { ask: 0, "auto-edits": 1, yolo: 2 } as const;
+const SUBAGENT_RESULT_CHARS = 4000;
+const SHARED_CONTEXT_CHARS  = 20_000;
+
+export interface SubagentArgs {
+  agent: string;
+  task: string;
+}
+
+/**
+ * `spawn_agent`: run a defined agent on one task and hand back only its final summary.
+ * The child never gets more freedom than its parent: it starts in the parent's mode and at
+ * the parent's permission level unless its own definition is stricter. `context: isolated`
+ * (the default) starts it clean; `context: shared` carries the parent's conversation in.
+ */
+export async function spawnSubagent(manager: AgentManager, parent: AgentRuntime, args: SubagentArgs): Promise<string> {
+  const { limits } = manager.config;
+
+  if (parent.depth + 1 > limits.maxDelegationDepth) {
+    throw new Error(`Subagent depth limit (${limits.maxDelegationDepth}) reached; do this task yourself.`);
+  }
+
+  const def = manager.agentDef(args.agent);
+
+  if (!def) {
+    throw new Error(
+      `No agent named '${args.agent}'. Defined agents: ${manager
+        .agentDefs()
+        .map((a) => a.name)
+        .join(", ")}`,
+    );
+  }
+
+  const own         = def.permissions ?? manager.config.permissions;
+  const permissions = PERMISSION_RANK[own] <= PERMISSION_RANK[parent.permissions] ? own : parent.permissions;
+
+  const child = await manager.spawn({
+    agent:    def.name,
+    parentId: parent.id,
+    role:     "helper",
+    permissions,
+    mode: parent.mode?.name,
+  });
+
+  if (def.context === "shared") {
+    const text = buildHandoff(parent.transcript, parent.name, SHARED_CONTEXT_CHARS).text;
+
+    if (text) {
+      child.handoff = text;
+    }
+  }
+
+  parent.system(`🦊 subagent ${child.name} (${child.providerName}:${child.model}) started`);
+  child.task = args.task.split("\n")[0]!.slice(0, 80);
+
+  child.send(
+    [
+      `You are subagent '${child.name}', working for '${parent.name}'.`,
+      "",
+      args.task,
+      "",
+      "When finished, reply with a concise summary of what you found or did. Only that reply goes back to the caller, so include the facts it needs (file paths, decisions) and leave out raw output.",
+    ].join("\n"),
+    parent.id,
+  );
+
+  parent.setState("waiting", `waiting for ${child.name}`);
+
+  let result: string | undefined;
+
+  try {
+    result = await child.waitForIdle();
+  } finally {
+    parent.setState("thinking");
+  }
+
+  const text = (result ?? "").trim();
+
+  const clipped =
+    text.length > SUBAGENT_RESULT_CHARS
+      ? `${text.slice(0, SUBAGENT_RESULT_CHARS)}\n[summary cut at ${SUBAGENT_RESULT_CHARS} characters]`
+      : text;
+
+  return `${child.name} finished.\n\n${clipped || "(no result)"}`;
 }

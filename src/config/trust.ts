@@ -16,8 +16,16 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
 
   if (existsSync(paths.project.agents)) {
     for (const f of readdirSync(paths.project.agents).sort()) {
-      if (/\.ya?ml$/.test(f)) {
+      if (/\.(md|ya?ml)$/.test(f)) {
         files.push(join(paths.project.agents, f));
+      }
+    }
+  }
+
+  if (existsSync(paths.project.tools)) {
+    for (const f of readdirSync(paths.project.tools).sort()) {
+      if (/\.(ya?ml|mjs|cjs|js|mts|ts)$/.test(f)) {
+        files.push(join(paths.project.tools, f));
       }
     }
   }

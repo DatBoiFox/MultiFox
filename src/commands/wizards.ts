@@ -3,6 +3,7 @@ import type { MultiFoxPaths } from "../config/paths";
 import { saveAgent } from "../registry/agents";
 import { listSkills, saveSkill } from "../registry/skills";
 import { listMcp, saveMcp } from "../registry/mcp";
+import { saveShellTool } from "../registry/tools";
 import { listProviders, saveProvider } from "../registry/providers";
 import { iconNames } from "../tui/icons";
 import { tokenize } from "./parse";
@@ -106,6 +107,38 @@ export function skillWizard(paths: MultiFoxPaths, done: () => void): WizardSpec 
       done();
 
       return `Saved skill → ${file}. Attach it with skills: [${a.name}] in an agent.`;
+    },
+  };
+}
+
+/** A shell tool: every {{name}} in the command becomes a required string argument. */
+export function toolWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
+  return {
+    title: "New shell tool",
+    steps: [
+      {
+        key:    "name",
+        prompt: "Tool name (letters, digits, _)",
+        validate: (v) =>
+          /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v) ? undefined : "Use letters, digits and _, starting with a letter",
+      },
+      { key: "description", prompt: "When should agents call it? (one line)" },
+      { key: "command", prompt: "Command, with {{arg}} placeholders (e.g. npm test -- {{filter}})" },
+      scopeStep,
+    ],
+    onDone(a) {
+      const names = [...new Set([...(a.command ?? "").matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)].map((m) => m[1]!))];
+      const args  = Object.fromEntries(names.map((n) => [n, { type: "string", required: true }]));
+
+      const file = saveShellTool(
+        paths,
+        { name: a.name!, description: a.description ?? "", command: a.command ?? "", args },
+        a.scope as "project",
+      );
+
+      done();
+
+      return `Saved tool → ${file}. Agents ask before running it unless permissions allow it.`;
     },
   };
 }

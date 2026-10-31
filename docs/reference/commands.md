@@ -143,6 +143,12 @@ Agent definitions (templates): list, create, import from .claude/agents, inspect
 
 Skills (SKILL.md instructions attached to agents); import copies .claude/skills
 
+### /tools
+
+`/tools [new | show <name> | rm <name> [--global]]`
+
+Custom tools agents can call: YAML shell commands and script modules in .multifox/tools/
+
 ### /mcp
 
 `/mcp [add | rm <name> | enable <name> | disable <name> [--global]]`

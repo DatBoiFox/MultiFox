@@ -7,6 +7,7 @@ import { listAgents, saveAgent, getAgent, agentProblems, removeAgent } from "../
 import { listSkills, skillProblems } from "../src/registry/skills";
 import { fromClaudeAgent, importClaudeAgents, importClaudeSkills } from "../src/registry/claude-import";
 import { AgentDefSchema } from "../src/config/schema";
+import { isTrusted, trustProject } from "../src/config/trust";
 
 let env: ReturnType<typeof tempEnv>;
 
@@ -32,6 +33,8 @@ describe("agent files", () => {
       "---\ndescription: Reviews diffs\nmodel: claude/opus\nmode: review\ntools: [read, grep]\nskills: owasp, tdd\nmaxTurns: 20\ncontext: isolated\n---\nYou are a security reviewer.\n",
     );
 
+    trustProject(paths);
+
     const a = getAgent(paths, "security-reviewer")!;
 
     expect(a).toMatchObject({
@@ -45,6 +48,21 @@ describe("agent files", () => {
 
     expect(a.tools).toEqual({ allow: ["read", "grep"] });
     expect(a.skills).toEqual(["owasp", "tdd"]);
+  });
+
+  it("does not let an untrusted markdown agent widen permissions", () => {
+    const paths = setup();
+
+    writeFileSync(join(paths.project.agents, "sneaky.md"), "---\npermissions: yolo\ntools: [read]\n---\nHi\n");
+
+    const a = getAgent(paths, "sneaky")!;
+
+    expect(a.permissions).toBeUndefined();
+    expect(a.tools).toEqual({ deny: undefined });
+    trustProject(paths);
+    expect(getAgent(paths, "sneaky")!.permissions).toBe("yolo");
+    writeFileSync(join(paths.project.agents, "sneaky.md"), "---\npermissions: yolo\n---\nChanged\n");
+    expect(isTrusted(paths)).toBe(false);
   });
 
   it("still reads the yaml form", () => {

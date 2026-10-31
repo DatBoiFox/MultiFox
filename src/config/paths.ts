@@ -8,6 +8,7 @@ export interface ScopePaths {
   providers: string;
   agents: string;
   skills: string;
+  tools: string;
   modes: string;
   mcp: string;
   icons: string;
@@ -30,6 +31,7 @@ function scope(root: string): ScopePaths {
     providers: join(root, "providers.yaml"),
     agents:    join(root, "agents"),
     skills:    join(root, "skills"),
+    tools:     join(root, "tools"),
     modes:     join(root, "modes"),
     mcp:       join(root, "mcp.json"),
     icons:     join(root, "icons"),

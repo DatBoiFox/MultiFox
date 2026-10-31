@@ -34,6 +34,7 @@ export const HARNESS_TOOLS = new Set([
   "read_inbox",
   "list_agents",
   "delegate_task",
+  "spawn_agent",
   "wait_for_agent",
   "list_tasks",
   "create_task",

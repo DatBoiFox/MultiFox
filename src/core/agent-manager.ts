@@ -9,6 +9,7 @@ import { MessageBus } from "./event-bus";
 import { TaskBoard } from "./task-board";
 import { FileLocks } from "./file-locks";
 import { createCollabTools } from "./collab-tools";
+import { buildCustomTools } from "../registry/tools";
 import { createWorktree, isGitRepo, mergeWorktree, removeWorktree, worktreeDiff, type Worktree } from "./worktree";
 import { getAgent, listAgents, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
@@ -160,6 +161,15 @@ export class AgentManager extends EventEmitter {
     }
 
     return done;
+  }
+
+  /** Defined agents (templates) that can be started by name; read from disk, so edits apply at once. */
+  agentDefs(): ScopedAgentDef[] {
+    return listAgents(this.paths);
+  }
+
+  agentDef(name: string): ScopedAgentDef | undefined {
+    return getAgent(this.paths, name);
   }
 
   /** Find by id, exact name, or unique name prefix. */
@@ -320,6 +330,11 @@ export class AgentManager extends EventEmitter {
   ): Promise<ProviderSession> {
     const { id, spec, cwd, name } = runtime;
     const adapter                 = await getAdapter(ref.def.type);
+    const custom                  = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash });
+
+    for (const p of custom.problems) {
+      runtime.system(`⚠ ${p}`);
+    }
 
     const ctx: ProviderContext = {
       agentId:      id,
@@ -331,7 +346,7 @@ export class AgentManager extends EventEmitter {
       projectTrusted: projectTrusted(this.paths),
       systemPrompt:   this.systemPrompt(runtime),
       mcpServers:     this.mcpFor(spec.mcp),
-      tools:          createCollabTools(this, runtime),
+      tools:          [...createCollabTools(this, runtime), ...custom.tools],
 
       // Read at every tool call, so a mode change applies to the running session.
       get permissions() {
@@ -583,6 +598,7 @@ ${mode.prompt}`
       permissions: opts.permissions ?? def?.permissions ?? this.config.permissions,
       mode:        def?.mode,
       maxTurns:    def?.maxTurns,
+      context:     def?.context,
     };
   }
 

@@ -158,9 +158,14 @@ export function toolsReference(): string {
   const none = undefined as never;
 
   // Only names, descriptions and shapes are read; no handler runs.
-  const files  = builtinTools({ cwd: ".", checkWrite: () => ({ ok: true }), bash: none });
-  const collab = createCollabTools(none, { spec: { role: "lead" } } as never);
-  const lead   = new Set(["delegate_task", "wait_for_agent"]);
+  const files = builtinTools({ cwd: ".", checkWrite: () => ({ ok: true }), bash: none });
+
+  const collab = createCollabTools(
+    { agentDefs: () => [], config: { limits: { maxDelegationDepth: 2 } } } as never,
+    { spec: { role: "lead" }, depth: 0 } as never,
+  );
+
+  const lead = new Set(["delegate_task", "wait_for_agent"]);
 
   return [
     NOTE,

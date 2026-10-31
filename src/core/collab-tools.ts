@@ -2,8 +2,26 @@ import { z } from "zod";
 import type { PortableTool } from "./types";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
-import { delegate } from "./orchestrator";
+import { delegate, spawnSubagent } from "./orchestrator";
 import { answerDocs } from "../docs/search";
+
+/** The agents a subagent can be: every definition except leads, listed with what they are for. */
+function subagentDescription(manager: AgentManager, self: AgentRuntime): string {
+  const defs = (manager?.agentDefs() ?? [])
+    .filter((a) => a.role !== "lead")
+    .map((a) => `${a.name}${a.description ? ` (${a.description})` : ""}`);
+
+  return [
+    "Run a defined agent on one self-contained task in its own fresh context and get back only its summary.",
+    "Use it for side work that would fill your context (searching, reviewing, researching); give the task everything the agent needs, since it does not see your conversation.",
+    `Available agents: ${defs.join("; ") || "none"}.`,
+    manager && self.depth >= manager.config.limits.maxDelegationDepth
+      ? "(Depth limit reached: this will be refused.)"
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /**
  * Harness tools injected into every agent regardless of provider:
@@ -36,6 +54,14 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
       shape: { query: z.string() },
       async handler({ query }) {
         return answerDocs(query);
+      },
+    },
+    {
+      name:        "spawn_agent",
+      description: subagentDescription(manager, self),
+      shape:       { agent: z.string(), task: z.string() },
+      async handler(args) {
+        return spawnSubagent(manager, self, args);
       },
     },
     {

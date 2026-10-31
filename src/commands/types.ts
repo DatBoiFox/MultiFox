@@ -1,6 +1,6 @@
 import type { AgentManager } from "../core/agent-manager";
 
-export type ManageKind = "agents" | "skills" | "mcp" | "providers";
+export type ManageKind = "agents" | "skills" | "tools" | "mcp" | "providers";
 
 /** How the agents rail groups agents. */
 export type GroupBy = "team" | "state" | "provider" | "group" | "worktree";

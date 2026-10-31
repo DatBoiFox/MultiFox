@@ -40,6 +40,47 @@ multifox skill add tdd -d "Use when writing new features" -b "Write a failing te
 
 `/skills new`, `/skills import` (from `.claude/skills`), `/skills show <name>` and `/skills rm <name>` do the same from the TUI. `multifox-guide` is built in: it points agents at the bundled docs.
 
+## Custom tools
+
+Besides MCP servers, an agent can call tools you define in `.multifox/tools/` (project) or `~/.multifox/tools/` (global). Two kinds:
+
+**Shell tools** are a YAML file. `{{name}}` in the command is replaced with the argument, quoted for the shell, so a value cannot add commands:
+
+```yaml
+# .multifox/tools/run_tests.yaml
+description: Run the unit tests, optionally only those matching a name
+command: npm test -- {{filter}}
+args:
+  filter:
+    description: test name filter
+    required: false
+timeoutMs: 120000
+```
+
+Argument fields: `type` (string, number or boolean), `description`, `required` (default true) and `default`.
+
+**Script tools** are a module (`.mjs`, `.js` or `.ts`) with a `description`, an `inputSchema` and `run`. The file name is the tool name. `inputSchema` is a zod object, or a plain map like `{ a: "number", b: "string?" }` (`?` = optional). `run(args, { cwd, agent })` returns a string or JSON-able value:
+
+```js
+// .multifox/tools/add.mjs
+export default {
+  description: "Add two numbers",
+  inputSchema: { a: "number", b: "number" },
+  run: ({ a, b }) => String(a + b),
+};
+```
+
+Tools load when an agent starts. Agents ask before running them unless permissions allow it; an agent with a `tools: [...]` allowlist must list them by name. Project tools run code from the repository, so they load only after you run `multifox trust`, and editing one revokes trust. `/tools` lists them, `/tools new` creates a shell tool, `/tools show <name>` and `/tools rm <name>` inspect and remove. Files that fail to load show under the list.
+
+## Subagents
+
+Every agent has `spawn_agent(agent, task)`. It runs a defined agent on one task in its own context and returns only that agent's final summary (cut at 4000 characters), so side work does not fill the caller's context. The tool's description lists the agents available.
+
+- `context: isolated` (default) starts the subagent clean, so the task must say everything it needs. `context: shared` carries the caller's conversation in.
+- `maxTurns` in the agent file caps the subagent's turns.
+- A subagent never gets more freedom than its caller: it starts in the caller's mode and at the caller's permission level unless its own definition is stricter.
+- Depth is limited by `limits.maxDelegationDepth`.
+
 ## MCP servers
 
 `/mcp add`, or edit `mcp.json` (`{ "mcpServers": { ... } }`, same shape as Claude Code). Attach to an agent with `mcp: [name]`.

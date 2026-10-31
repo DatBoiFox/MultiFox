@@ -4,6 +4,7 @@ import type { ManageKind } from "../commands/types";
 import { agentProblems, listAgents } from "../registry/agents";
 import { listSkills, skillProblems } from "../registry/skills";
 import { listMcp } from "../registry/mcp";
+import { listTools, toolProblems } from "../registry/tools";
 import { listProviders } from "../registry/providers";
 import { mask } from "../config/secrets";
 import { theme, shortPath } from "./theme";
@@ -32,6 +33,12 @@ export function managerRows(what: ManageKind, paths: MultiFoxPaths, iconMode: Ic
         name:  s.name,
         scope: s.scope,
         cols:  [s.description, shortPath(s.dir, 40)],
+      }));
+    case "tools":
+      return listTools(paths).map((t) => ({
+        name:  t.name,
+        scope: t.scope,
+        cols:  [t.kind, t.description, shortPath(t.file, 40)],
       }));
     case "mcp":
       return listMcp(paths).map((m) => ({
@@ -71,12 +78,17 @@ export function managerProblems(what: ManageKind, paths: MultiFoxPaths): string[
     return skillProblems(paths);
   }
 
+  if (what === "tools") {
+    return toolProblems(paths);
+  }
+
   return [];
 }
 
 const HEADERS: Record<ManageKind, string[]> = {
   agents:    ["PROVIDER", "MODEL", "ROLE", "WORKSPACE", "DESCRIPTION"],
   skills:    ["DESCRIPTION", "LOCATION"],
+  tools:     ["KIND", "DESCRIPTION", "FILE"],
   mcp:       ["STATUS", "SERVER"],
   providers: ["TYPE", "DEFAULT MODEL", "BASE URL", "KEY"],
 };
@@ -93,6 +105,11 @@ const HINTS: Record<ManageKind, Array<[string, string, string]>> = {
   skills: [
     ["n", "new", "n"],
     ["i", "import .claude", "i"],
+    ["v", "view", "v"],
+    ["d", "delete", "d"],
+  ],
+  tools: [
+    ["n", "new shell tool", "n"],
     ["v", "view", "v"],
     ["d", "delete", "d"],
   ],
@@ -113,6 +130,7 @@ const HINTS: Record<ManageKind, Array<[string, string, string]>> = {
 const WIDTHS: Record<ManageKind, number[]> = {
   agents:    [14, 20, 7, 10, 40],
   skills:    [50, 40],
+  tools:     [7, 50, 36],
   mcp:       [9, 70],
   providers: [14, 20, 34, 18],
 };
@@ -134,6 +152,7 @@ export function ManagerView({ what, rows, selected, paths, onSelect, press }: Ma
   const dir = {
     agents:    "agents/<name>.md",
     skills:    "skills/<name>/SKILL.md",
+    tools:     "tools/<name>.yaml|.mjs",
     mcp:       "mcp.json",
     providers: "providers.yaml",
   }[what];
