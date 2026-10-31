@@ -984,10 +984,15 @@ export const commands: Command[] = [
     name:        "help",
     aliases:     ["h", "?"],
     group:       "General",
-    usage:       "/help",
-    description: "Commands and keyboard shortcuts",
-    run(_a, ctx) {
-      ctx.ui.setView({ kind: "help" });
+    usage:       "/help [topic]",
+    description: "Commands and keyboard shortcuts; /help <command|guide|question> explains one",
+    complete:    (_ctx, argIndex) => (argIndex === 0 ? helpTopics() : []),
+    run(a, ctx) {
+      if (!a.rest.trim()) {
+        return ctx.ui.setView({ kind: "help" });
+      }
+
+      ctx.ui.setView(helpTopicView(a.rest.trim()));
     },
   },
   {
@@ -1224,6 +1229,8 @@ export function completeArgs(input: string, ctx: CommandContext): Suggestion[] {
     [x.detail ?? "", 0.2],
   ]).slice(0, 8);
 }
+
+import { helpTopics, helpTopicView } from "./help";
 
 export { listAgents, listSkills, listMcp, listProviders };
 

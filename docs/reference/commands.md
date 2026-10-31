@@ -1,0 +1,250 @@
+<!-- Generated from the code by `npm run docs`. -->
+# Commands
+
+Type these in the prompt. Anything without a leading `/` goes to the agent in the current window. `/help <command>` shows one of them in the TUI.
+
+## Agents & windows
+
+### /new
+
+`/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--group g] [--mode m] [--worktree] [prompt]`
+
+Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-coder fix the tests) Aliases: `/n`, `/spawn`.
+
+### /open
+
+`/open <agent>`
+
+Open (or switch to) an agent's window Aliases: `/o`, `/win`.
+
+Run without an argument it opens a picker.
+
+### /close
+
+`/close [agent]`
+
+Leave an agent's window. The agent keeps running (see the rail or /status); use /kill to stop it
+
+### /rename
+
+`/rename [agent] <new-name>`
+
+Rename an agent (the active one if none is given)
+
+### /group
+
+`/group <name|none> [agent]`
+
+Put an agent in a group for the rail (helpers it starts join it too); none removes it
+
+### /groupby
+
+`/groupby <team|state|provider|group|worktree>`
+
+Group the agents rail by team, state, provider, group or worktree (g in the rail cycles)
+
+Run without an argument it opens a picker.
+
+### /pin
+
+`/pin [agent]`
+
+Keep an agent at the top of the rail
+
+### /unpin
+
+`/unpin [agent]`
+
+Remove an agent from the pinned section
+
+### /archive
+
+`/archive [agent] [--idle]`
+
+Move an agent (and its team) out of the way without stopping it; --idle archives every idle top-level agent
+
+### /unarchive
+
+`/unarchive <agent|--all>`
+
+Bring an archived agent back into the rail
+
+Run without an argument it opens a picker.
+
+### /model
+
+`/model [model|alias] [--default] | refresh | fav [model]`
+
+Switch the active agent's model (no name: pick from a list). --default sets the model new agents start with Aliases: `/m`.
+
+Run without an argument it opens a picker.
+
+### /mode
+
+`/mode [name|off] | list | show <name> | new | rm <name> [--global]`
+
+Set the mode of the active agent: plan, research, build, guided, review or your own (.multifox/modes/*.md). Shift+Tab cycles
+
+Run without an argument it opens a picker.
+
+### /stop
+
+`/stop [agent]`
+
+Interrupt what an agent is doing (Esc does this for the active window) Aliases: `/interrupt`.
+
+### /kill
+
+`/kill [agent]`
+
+Stop an agent and close its window (releases its locks and tasks)
+
+### /status
+
+`/status`
+
+Status board: every agent, what it is doing, progress and time Aliases: `/s`, `/ps`.
+
+### /home
+
+`/home`
+
+Go to the home screen
+
+### /allow
+
+`/allow [always]`
+
+Approve the active agent's pending tool request (or press y / a) Aliases: `/y`.
+
+### /deny
+
+`/deny`
+
+Deny the active agent's pending tool request (or press n)
+
+## Manage
+
+### /den
+
+`/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | rm <name>]`
+
+Providers dashboard: connected models, usage limits and resets; connect Claude, Copilot, OpenAI, OpenRouter, Ollama or any BYOM Aliases: `/providers`, `/provider`.
+
+### /agents
+
+`/agents [new | import | show <name> | rm <name> [--global]]`
+
+Agent definitions (templates): list, create, import from .claude/agents, inspect, remove
+
+### /skills
+
+`/skills [new | import | show <name> | rm <name> [--global]]`
+
+Skills (SKILL.md instructions attached to agents); import copies .claude/skills
+
+### /mcp
+
+`/mcp [add | rm <name> | enable <name> | disable <name> [--global]]`
+
+MCP servers available to agents
+
+### /login
+
+`/login [claude|copilot]`
+
+Sign in to a provider (Claude via the official CLI, Copilot via GitHub device code)
+
+Run without an argument it opens a picker.
+
+### /logout
+
+`/logout [claude|copilot]`
+
+Sign out of a provider
+
+Run without an argument it opens a picker.
+
+### /accounts
+
+`/accounts`
+
+Logins per provider: status, expiry, re-login and logout
+
+Run without an argument it opens a picker.
+
+### /config
+
+`/config [key value] [--global]`
+
+Show merged config, or set a value (e.g. /config defaultProvider copilot)
+
+### /trust
+
+`/trust [revoke]`
+
+Trust this project's .multifox config (MCP servers, providers, agent permissions). Re-needed after outside edits
+
+### /init
+
+`/init`
+
+Create .multifox/ in this directory (config, agents, skills, mcp.json)
+
+## Collaboration
+
+### /send
+
+`/send <agent> <message>`
+
+Message an agent through the bus (wakes it if idle) Aliases: `/msg`.
+
+### /broadcast
+
+`/broadcast <message>`
+
+Message every agent Aliases: `/all`.
+
+### /delegate
+
+`/delegate <agent|provider[:model]> [--worktree] <task>`
+
+Hand a task to a new helper agent (child of the active window's agent) and track it on the task board
+
+### /tasks
+
+`/tasks [add <title> | done <id> | rm <id>]`
+
+Shared task board Aliases: `/t`.
+
+### /locks
+
+`/locks [release <path>]`
+
+Show file locks held by agents (or force-release one)
+
+### /diff
+
+`/diff <agent>`
+
+Show the changes in an agent's git worktree
+
+### /merge
+
+`/merge <agent> [--cleanup]`
+
+Commit and merge an agent's worktree branch into the main branch
+
+## General
+
+### /help
+
+`/help [topic]`
+
+Commands and keyboard shortcuts; /help <command|guide|question> explains one Aliases: `/h`, `/?`.
+
+### /quit
+
+`/quit`
+
+Stop all agents and exit Aliases: `/exit`, `/q`.

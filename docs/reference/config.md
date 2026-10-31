@@ -1,0 +1,84 @@
+<!-- Generated from the code by `npm run docs`. -->
+# Configuration
+
+Settings merge in this order, later wins: built-in defaults, `~/.multifox/config.yaml`, `<project>/.multifox/config.yaml`, command line flags. `/config <key> <value> [--global]` edits them; files are watched, so no restart is needed.
+
+## config.yaml
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `defaultProvider` | string | `"claude"` |  |
+| `defaultModel` | string |  |  |
+| `defaultAgent` | string |  |  |
+| `permissions` | "ask" \| "auto-edits" \| "yolo" | `"ask"` |  |
+| `icons` | "auto" \| "emoji" \| "ascii" | `"auto"` |  |
+| `mouse` | boolean | `true` |  |
+| `theme` | string | `"fox"` |  |
+| `aliases` | map of string | `{}` |  |
+| `modelInfo` | map of object | `{}` |  |
+| `limits.maxConcurrentAgents` | integer | `8` |  |
+| `limits.maxDelegationDepth` | integer | `2` |  |
+| `limits.lockTtlSeconds` | integer | `600` |  |
+| `limits.maxTurns` | integer | `50` |  |
+| `keybinds` | map of string | `{}` |  |
+| `bash.shell` | string |  |  |
+| `bash.timeoutMs` | number | `120000` |  |
+| `bash.passSecrets` | boolean | `false` |  |
+| `den.liveQuota` | string[] | `[]` |  |
+| `den.autoRefresh` | boolean | `true` |  |
+| `rail.autoArchiveMinutes` | number | `30` |  |
+
+## Agent definition
+
+A file `agents/<name>.md` (frontmatter, the body is the system prompt) or `agents/<name>.yaml`.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required |  |
+| `description` | string |  |  |
+| `provider` | string |  |  |
+| `model` | string |  |  |
+| `icon` | string |  |  |
+| `systemPrompt` | string |  |  |
+| `role` | "lead" \| "helper" \| "solo" | `"solo"` |  |
+| `skills` | string[] |  |  |
+| `mcp` | string[] |  |  |
+| `tools.allow` | string[] |  |  |
+| `tools.deny` | string[] |  |  |
+| `workspace` | "shared" \| "worktree" \| string \| object |  |  |
+| `permissions` | "ask" \| "auto-edits" \| "yolo" |  |  |
+| `mode` | string |  |  |
+| `maxTurns` | integer |  |  |
+| `context` | "shared" \| "isolated" |  |  |
+
+## Mode definition
+
+A file `modes/<name>.md`: frontmatter, the body is the prompt added while the mode is on.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required |  |
+| `icon` | string |  |  |
+| `description` | string | `""` |  |
+| `tools.allow` | string[] |  |  |
+| `tools.deny` | string[] |  |  |
+| `editFiles` | string |  |  |
+| `permissions` | "ask" \| "auto-edits" \| "yolo" |  |  |
+| `model` | string |  |  |
+| `effort` | "low" \| "medium" \| "high" \| "xhigh" \| "max" |  |  |
+| `exitTo` | string |  |  |
+| `prompt` | string | `""` |  |
+
+## Provider definition
+
+An entry under `providers:` in `providers.yaml`.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `type` | "claude" \| "copilot" \| "openai-compat" \| "mock" | required |  |
+| `baseURL` | string |  |  |
+| `apiKey` | string |  |  |
+| `defaultModel` | string |  |  |
+| `models` | string[] |  |  |
+| `headers` | map of string |  |  |
+| `options` | map of any |  |  |

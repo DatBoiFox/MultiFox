@@ -33,6 +33,10 @@ Inside the TUI:
 
 Anything you type without a leading `/` goes to the agent in the current window.
 
+## Documentation
+
+Guides are in `docs/guides/`. The reference in `docs/reference/` (commands, config, tools, keybindings, providers) is generated from the code: run `npm run docs` after changing a command, a schema or a tool (a test fails when it is stale). In the TUI, `/help <command|guide|question>` shows the same pages, and agents search them with the `multifox_docs` tool.
+
 ## Providers
 
 | Provider | Adapter | Auth |

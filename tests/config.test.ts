@@ -94,7 +94,7 @@ describe("registries", () => {
 
     saveSkill(paths, { name: "tdd", description: "write tests first", body: "1. red\n2. green" }, "global");
 
-    const s = listSkills(paths);
+    const s = listSkills(paths).filter((x) => x.scope !== "builtin");
 
     expect(s).toHaveLength(1);
     expect(s[0]).toMatchObject({ name: "tdd", description: "write tests first", scope: "global" });

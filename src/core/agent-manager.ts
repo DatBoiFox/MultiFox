@@ -10,7 +10,7 @@ import { TaskBoard } from "./task-board";
 import { FileLocks } from "./file-locks";
 import { createCollabTools } from "./collab-tools";
 import { createWorktree, isGitRepo, mergeWorktree, removeWorktree, worktreeDiff, type Worktree } from "./worktree";
-import { getAgent, type ScopedAgentDef } from "../registry/agents";
+import { getAgent, listAgents, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
 import { listMcp } from "../registry/mcp";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
@@ -616,6 +616,8 @@ ${mode.prompt}`
       `# MultiFox\nYou are agent '${agent.name}' running inside MultiFox, a multi-agent harness. Other agents may work in parallel, possibly in the same repository.`,
       role,
       "Collaboration tools: list_agents, send_message, read_inbox, list_tasks, create_task, claim_task, complete_task, report_progress, lock_file, unlock_file.",
+      "For questions about how MultiFox works or how to configure it, call multifox_docs instead of guessing.",
+      this.liveState(agent),
       "Call report_progress at meaningful milestones. Before editing a file that another agent might touch, take lock_file and release it when done.",
       `Working directory: ${agent.cwd}`,
       agent.spec.systemPrompt ?? "",
@@ -627,6 +629,24 @@ ${agent.mode.prompt}`
     ]
       .filter(Boolean)
       .join("\n\n");
+  }
+
+  /** What exists right now, so an agent can answer "which agents and modes do I have" without a lookup. A snapshot taken when the agent starts. */
+  private liveState(agent: AgentRuntime): string {
+    const names = (xs: { name: string }[]) => xs.map((x) => x.name).join(", ") || "none";
+
+    return [
+      "# MultiFox now",
+      "Mode: " + (agent.mode?.name ?? "none") + ". Modes: " + names(listModes(this.paths)) + ".",
+      "Running agents: " +
+        (this.list()
+          .map((a) => a.name)
+          .join(", ") || "none") +
+        ". Defined agents: " +
+        names(listAgents(this.paths)) +
+        ".",
+      "Skills: " + names(listSkills(this.paths)) + ". Workflows: none (not built yet).",
+    ].join("\n");
   }
 
   private mcpFor(names: string[]): Record<string, McpServerDef> {

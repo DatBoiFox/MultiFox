@@ -3,6 +3,7 @@ import type { PortableTool } from "./types";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
 import { delegate } from "./orchestrator";
+import { answerDocs } from "../docs/search";
 
 /**
  * Harness tools injected into every agent regardless of provider:
@@ -26,6 +27,15 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
           );
 
         return rows.join("\n") || "No other agents are running.";
+      },
+    },
+    {
+      name: "multifox_docs",
+      description:
+        "Search MultiFox's own documentation (commands, config, modes, agents, skills, tools, workflows). Use it before answering questions about how MultiFox works or how to set something up. Returns the best matching sections with their file.",
+      shape: { query: z.string() },
+      async handler({ query }) {
+        return answerDocs(query);
       },
     },
     {

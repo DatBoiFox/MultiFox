@@ -6,6 +6,7 @@ import { SkillFrontmatterSchema, type SkillDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { readText, writeText, existsSync } from "./fs-utils";
 import type { Scope } from "./agents";
+import { BUILTIN_SKILLS } from "./builtin-skills";
 
 const SKILL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -70,7 +71,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
 }
 
 export function listSkills(paths: MultiFoxPaths): SkillDef[] {
-  const byName = new Map<string, SkillDef>();
+  const byName = new Map<string, SkillDef>(BUILTIN_SKILLS.map((s) => [s.name, s]));
 
   for (const s of loadDir(paths.global.skills, "global").skills) {
     byName.set(s.name, s);

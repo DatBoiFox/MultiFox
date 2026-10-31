@@ -8,7 +8,8 @@
     "mfox": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "docs"
   ],
   "engines": {
     "node": ">=22"
@@ -18,6 +19,7 @@
     "dev": "tsx src/cli.ts",
     "start": "node dist/cli.js",
     "typecheck": "tsc --noEmit",
+    "docs": "tsx scripts/gen-docs.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

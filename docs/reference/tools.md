@@ -1,0 +1,41 @@
+<!-- Generated from the code by `npm run docs`. -->
+# Tools
+
+## Collaboration tools
+
+Every agent gets these, whatever its provider. `delegate_task` and `wait_for_agent` are for leads only.
+
+| Tool | What it does | Arguments |
+|---|---|---|
+| `list_agents` | List the other agents in this MultiFox session (name, role, provider, state, current task). |  |
+| `multifox_docs` | Search MultiFox's own documentation (commands, config, modes, agents, skills, tools, workflows). Use it before answering questions about how MultiFox works or how to set something up. Returns the best matching sections with their file. | `query` |
+| `send_message` | Send a message to another agent by name, or to '*' to broadcast. Use 'user' to message the human. | `to`, `text` |
+| `read_inbox` | Read (and clear) pending messages sent to you by other agents. |  |
+| `list_tasks` | List tasks on the shared task board. | `status` |
+| `create_task` | Add a task to the shared task board. | `title`, `description` |
+| `claim_task` | Claim an open task so other agents know you are working on it. | `id` |
+| `complete_task` | Mark a task done (or failed) with a short result summary. | `id`, `result`, `failed` |
+| `report_progress` | Report your progress (0-100) and what you are doing now. Shown on the status board. | `percent`, `note`, `task_id` |
+| `lock_file` | Take an advisory lock on a file before editing it, so other agents do not edit it at the same time. | `path` |
+| `unlock_file` | Release a file lock you hold. | `path` |
+
+### Lead only
+
+| Tool | What it does | Arguments |
+|---|---|---|
+| `delegate_task` | Spawn a helper agent (any provider) to do a task. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer. | `title`, `prompt`, `agent`, `provider`, `model`, `workspace`, `wait` |
+| `wait_for_agent` | Wait for a helper agent to finish its current work and return its last answer. | `agent` |
+
+## File and shell tools
+
+Agents on Claude and Copilot bring their own. MultiFox provides these for OpenAI-compatible (BYOM) agents.
+
+| Tool | What it does | Arguments |
+|---|---|---|
+| `read_file` | Read a text file. Optional 1-based line offset and limit. | `path`, `offset`, `limit` |
+| `write_file` | Create or overwrite a file with the given content. | `path`, `content` |
+| `edit_file` | Replace an exact string in a file. old_string must be unique unless replace_all is true. | `path`, `old_string`, `new_string`, `replace_all` |
+| `list_dir` | List entries of a directory. | `path` |
+| `glob` | Find files by glob pattern, e.g. src/**/*.ts | `pattern` |
+| `grep` | Search file contents with a JavaScript regex. Returns file:line: text. | `pattern`, `path`, `ignore_case` |
+| `bash` | Run a shell command in the workspace and return stdout/stderr. | `command`, `timeout_ms` |

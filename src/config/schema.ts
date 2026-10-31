@@ -220,5 +220,5 @@ export interface SkillDef {
   description: string;
   body: string;
   dir: string;
-  scope: "global" | "project";
+  scope: "global" | "project" | "builtin";
 }
