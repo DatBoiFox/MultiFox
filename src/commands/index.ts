@@ -246,6 +246,22 @@ export const commands: Command[] = [
     },
   },
   {
+    name:    "clear",
+    aliases: ["reset"],
+    group:   "Agents & windows",
+    usage:   "/clear [agent]",
+    description:
+      "Start a fresh conversation with the same agent: empty window, no memory of before (/new starts another agent instead)",
+    complete: agentArg(0),
+    async run({ positional }, ctx) {
+      const agent = active(ctx, positional[0]);
+
+      await ctx.manager.clearSession(agent);
+
+      ctx.ui.notify(`Cleared ${agent.name}. Fresh conversation`, "ok");
+    },
+  },
+  {
     name:        "open",
     aliases:     ["o", "win"],
     group:       "Agents & windows",

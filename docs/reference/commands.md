@@ -11,6 +11,12 @@ Type these in the prompt. Anything without a leading `/` goes to the agent in th
 
 Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-coder fix the tests) Aliases: `/n`, `/spawn`.
 
+### /clear
+
+`/clear [agent]`
+
+Start a fresh conversation with the same agent: empty window, no memory of before (/new starts another agent instead) Aliases: `/reset`.
+
 ### /open
 
 `/open <agent>`

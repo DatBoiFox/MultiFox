@@ -467,6 +467,38 @@ export class AgentManager extends EventEmitter {
     return { ref: label, note };
   }
 
+  /**
+   * Start the agent's conversation over: a fresh provider session (same provider, model, mode
+   * and tools) and an empty window. Nothing is carried over. The old transcript stays on disk.
+   */
+  async clearSession(agent: AgentRuntime): Promise<void> {
+    if (agent.busy) {
+      throw new Error(`${agent.name} is working. Wait for it to finish (or /stop it) before clearing`);
+    }
+
+    const ref = resolveProviderRef(this.paths, agent.providerName);
+
+    if (!ref) {
+      throw new Error(`Unknown provider '${agent.providerName}'`);
+    }
+
+    const session = await this.openSession(agent, ref, agent.model);
+
+    await agent.session?.close().catch(() => undefined);
+
+    agent.resetConversation();
+
+    // The new session has not heard about the mode yet (its prompt travels with the first turn).
+    const mode = agent.mode;
+
+    if (mode) {
+      agent.modeNote = `[MultiFox: you are in ${mode.name} mode${mode.description ? ` (${mode.description})` : ""}. The tool restrictions of this mode are enforced.${mode.prompt ? `\n\n${mode.prompt}` : ""}]`;
+    }
+
+    agent.attach(session);
+    this.changed();
+  }
+
   /** Look up the mode an agent starts in. A name asked for explicitly must exist; one from an agent file only warns. */
   private startMode(asked: string | undefined, fromAgent: string | undefined): ScopedModeDef | undefined {
     const name = asked ?? fromAgent;

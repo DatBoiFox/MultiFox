@@ -134,6 +134,17 @@ export class AgentRuntime extends EventEmitter {
     return this.running || this.queue.length > 0;
   }
 
+  /** Empty the window for a new conversation. The JSONL on disk keeps everything, plus a marker. */
+  resetConversation(): void {
+    this.transcript.length = 0;
+    this.streaming         = undefined;
+    this.handoff           = undefined;
+    this.modeNote          = undefined;
+    this.lastResult        = undefined;
+    this.autoWakes         = 0;
+    this.system("conversation cleared");
+  }
+
   attach(session: ProviderSession): void {
     this.session = session;
     this.setState("idle");
