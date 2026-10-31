@@ -130,7 +130,7 @@ icon: coder                      # lead | helper | scout | coder | reviewer | te
 systemPrompt: |
   You are a careful coding agent.
 skills: []
-mcp: []
+mcp: []                          # [] or * = every enabled MCP server | [a, b] = only those | [none] = no MCP
 tools:
   deny: []
 workspace: shared                # shared | worktree | path:<dir>

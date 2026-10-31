@@ -8,7 +8,7 @@ import { AgentManager } from "./core/agent-manager";
 import { ModelCatalog } from "./core/model-catalog";
 import { listAgents, getAgent, saveAgent, removeAgent, agentProblems } from "./registry/agents";
 import { listSkills, saveSkill, removeSkill, skillProblems } from "./registry/skills";
-import { listMcp, saveMcp, removeMcp } from "./registry/mcp";
+import { listMcp, saveMcp, removeMcp, mcpProblems } from "./registry/mcp";
 import { listProviders, saveProvider, removeProvider, resolveProviderRef } from "./registry/providers";
 import { readJson, readText } from "./registry/fs-utils";
 import { trustProject, untrustProject, isTrusted } from "./config/trust";
@@ -523,6 +523,10 @@ mcp
         `${m.name.padEnd(20)} ${m.scope.padEnd(8)} ${m.def.disabled ? "disabled " : ""}${"command" in m.def ? `${m.def.command} ${(m.def.args ?? []).join(" ")}` : `${m.def.type} ${m.def.url}`}`,
       );
     }
+
+    for (const p of mcpProblems(paths())) {
+      console.error(`! ${p}`);
+    }
   });
 
 mcp
@@ -547,6 +551,10 @@ mcp
         })();
 
     console.log(`Saved ${saveMcp(paths(), name, def, scopeOpt(o))}`);
+
+    for (const p of mcpProblems(paths())) {
+      console.error(`! ${p}`);
+    }
   });
 
 mcp

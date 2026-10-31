@@ -22,7 +22,7 @@ Put it in `.multifox/agents/` (project) or `~/.multifox/agents/` (global); the p
 
 Ways to create one:
 
-- `/agents new` runs a wizard; `/agents` opens the manager (`n` new, `i` import, `Enter` shows).
+- `/agents new` runs a wizard. After the name it asks you to describe the agent: answer, and your default model drafts the whole file (instructions, tool limits, skills); leave it blank to answer the questions yourself. A draft never sets permissions, provider or model, and it is saved as a normal file you can edit or `/agents rm`. `/skills new` and `/tools new` work the same way. `/agents` opens the manager (`n` new, `i` import, `Enter` shows).
 - `/agents import` copies agents from `.claude/agents` into `.multifox/agents`. It never overwrites.
 - `multifox agent add reviewer --provider copilot --role helper --deny edit,bash`.
 
@@ -83,7 +83,12 @@ Every agent has `spawn_agent(agent, task)`. It runs a defined agent on one task 
 
 ## MCP servers
 
-`/mcp add`, or edit `mcp.json` (`{ "mcpServers": { ... } }`, same shape as Claude Code). Attach to an agent with `mcp: [name]`.
+`/mcp add`, or edit `mcp.json` (`{ "mcpServers": { ... } }`, same shape as Claude Code; `{ "url": ... }` without a type is read as http).
+
+- An agent with no `mcp` list (or `mcp: ["*"]`) gets every enabled server. `mcp: [a, b]` picks servers by name, `mcp: [none]` gives the agent no MCP. A server added with `/mcp add` reaches agents started afterwards.
+- Servers in the project's `.multifox/mcp.json` only load once the project is trusted (`/trust`). Until then they are listed as hidden under `/mcp` and in `multifox mcp list`.
+- An invalid entry is skipped and reported; the other servers still load. A server that cannot connect shows a warning in the agent's transcript (BYOM providers; Claude and Copilot report their own MCP errors).
+- `/mcp disable <name>` keeps a server in the file but stops agents from getting it.
 
 ## Teams
 

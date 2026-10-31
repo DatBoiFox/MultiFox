@@ -1,8 +1,9 @@
-import type { WizardSpec } from "./types";
+import type { WizardSpec, WizardStep } from "./types";
+import { describeDraft, draftAgent, draftSkill, draftTool, type Drafter } from "./draft";
 import type { MultiFoxPaths } from "../config/paths";
 import { saveAgent } from "../registry/agents";
 import { listSkills, saveSkill } from "../registry/skills";
-import { listMcp, saveMcp } from "../registry/mcp";
+import { listMcp, mcpProblems, saveMcp } from "../registry/mcp";
 import { saveShellTool } from "../registry/tools";
 import { listProviders, saveProvider } from "../registry/providers";
 import { iconNames } from "../tui/icons";
@@ -19,49 +20,88 @@ const list = (v: string | undefined) =>
 
 const scopeStep = { key: "scope", prompt: "Save to", options: ["project", "global"], default: "project" };
 
-export function agentWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
+/**
+ * With a drafter, a wizard asks for the name, then "describe it": a description makes the model
+ * write the entry (the manual questions are skipped), blank keeps the questions. Scope is always asked.
+ */
+function withDraft(steps: WizardStep[], what: string, drafter?: Drafter): WizardStep[] {
+  if (!drafter) {
+    return steps;
+  }
+
+  const manual          = (a: Record<string, string>) => !a.describe;
+  const [name, ...rest] = steps;
+
+  return [
+    name!,
+    {
+      key:      "describe",
+      prompt:   `Describe the ${what} and the model drafts it (blank = answer the questions yourself)`,
+      optional: true,
+    },
+    ...rest.map((s) =>
+      s.key === "scope" ? s : { ...s, when: s.when ? (a: Record<string, string>) => manual(a) && s.when!(a) : manual },
+    ),
+  ];
+}
+
+export function agentWizard(paths: MultiFoxPaths, done: () => void, drafter?: Drafter): WizardSpec {
   return {
     title: "New agent",
-    steps: [
-      { key: "name", prompt: "Agent name", validate: validName },
-      { key: "description", prompt: "Description", optional: true },
-      {
-        key:     "provider",
-        prompt:  "Provider",
-        options: () => listProviders(paths).map((p) => p.name),
-        default: "claude",
-      },
-      {
-        key:      "model",
-        prompt:   "Model (blank = provider default)",
-        optional: true,
-        default:  (a) => listProviders(paths).find((p) => p.name === a.provider)?.def.defaultModel,
-      },
-      { key: "role", prompt: "Role", options: ["solo", "lead", "helper"], default: "solo" },
-      {
-        key:     "icon",
-        prompt:  "Fox icon",
-        options: () => iconNames(),
-        default: (a) => (a.role === "lead" ? "lead" : "fox"),
-      },
-      { key: "systemPrompt", prompt: "Instructions / system prompt", optional: true },
-      {
-        key:      "skills",
-        prompt:   "Skills (comma separated)",
-        optional: true,
-        options:  () => listSkills(paths).map((s) => s.name),
-      },
-      {
-        key:      "mcp",
-        prompt:   "MCP servers (comma separated, * = all)",
-        optional: true,
-        options:  () => listMcp(paths).map((m) => m.name),
-      },
-      { key: "workspace", prompt: "Workspace", options: ["shared", "worktree"], default: "shared" },
-      { key: "permissions", prompt: "Permissions", options: ["ask", "auto-edits", "yolo"], default: "ask" },
-      scopeStep,
-    ],
-    onDone(a) {
+    steps: withDraft(
+      [
+        { key: "name", prompt: "Agent name", validate: validName },
+        { key: "description", prompt: "Description", optional: true },
+        {
+          key:     "provider",
+          prompt:  "Provider",
+          options: () => listProviders(paths).map((p) => p.name),
+          default: "claude",
+        },
+        {
+          key:      "model",
+          prompt:   "Model (blank = provider default)",
+          optional: true,
+          default:  (a) => listProviders(paths).find((p) => p.name === a.provider)?.def.defaultModel,
+        },
+        { key: "role", prompt: "Role", options: ["solo", "lead", "helper"], default: "solo" },
+        {
+          key:     "icon",
+          prompt:  "Fox icon",
+          options: () => iconNames(),
+          default: (a) => (a.role === "lead" ? "lead" : "fox"),
+        },
+        { key: "systemPrompt", prompt: "Instructions / system prompt", optional: true },
+        {
+          key:      "skills",
+          prompt:   "Skills (comma separated)",
+          optional: true,
+          options:  () => listSkills(paths).map((s) => s.name),
+        },
+        {
+          key:      "mcp",
+          prompt:   "MCP servers (comma separated; blank or * = all, none = no MCP)",
+          optional: true,
+          options:  () => listMcp(paths).map((m) => m.name),
+        },
+        { key: "workspace", prompt: "Workspace", options: ["shared", "worktree"], default: "shared" },
+        { key: "permissions", prompt: "Permissions", options: ["ask", "auto-edits", "yolo"], default: "ask" },
+        scopeStep,
+      ],
+      "agent",
+      drafter,
+    ),
+    async onDone(a) {
+      if (a.describe && drafter) {
+        drafter.notify(`Drafting agent ${a.name} with your default model…`);
+
+        const d = await draftAgent(drafter.ask, paths, a.name!, a.describe, a.scope as "project");
+
+        done();
+
+        return describeDraft("agent", a.name!, d);
+      }
+
       const file = saveAgent(
         paths,
         {
@@ -88,16 +128,30 @@ export function agentWizard(paths: MultiFoxPaths, done: () => void): WizardSpec 
   };
 }
 
-export function skillWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
+export function skillWizard(paths: MultiFoxPaths, done: () => void, drafter?: Drafter): WizardSpec {
   return {
     title: "New skill",
-    steps: [
-      { key: "name", prompt: "Skill name", validate: validName },
-      { key: "description", prompt: "When should agents use it? (one line)" },
-      { key: "body", prompt: "Instructions (you can expand SKILL.md later)" },
-      scopeStep,
-    ],
-    onDone(a) {
+    steps: withDraft(
+      [
+        { key: "name", prompt: "Skill name", validate: validName },
+        { key: "description", prompt: "When should agents use it? (one line)" },
+        { key: "body", prompt: "Instructions (you can expand SKILL.md later)" },
+        scopeStep,
+      ],
+      "skill",
+      drafter,
+    ),
+    async onDone(a) {
+      if (a.describe && drafter) {
+        drafter.notify(`Drafting skill ${a.name} with your default model…`);
+
+        const d = await draftSkill(drafter.ask, paths, a.name!, a.describe, a.scope as "project");
+
+        done();
+
+        return describeDraft("skill", a.name!, d);
+      }
+
       const file = saveSkill(
         paths,
         { name: a.name!, description: a.description ?? "", body: a.body ?? "" },
@@ -112,21 +166,35 @@ export function skillWizard(paths: MultiFoxPaths, done: () => void): WizardSpec 
 }
 
 /** A shell tool: every {{name}} in the command becomes a required string argument. */
-export function toolWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
+export function toolWizard(paths: MultiFoxPaths, done: () => void, drafter?: Drafter): WizardSpec {
   return {
     title: "New shell tool",
-    steps: [
-      {
-        key:    "name",
-        prompt: "Tool name (letters, digits, _)",
-        validate: (v) =>
-          /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v) ? undefined : "Use letters, digits and _, starting with a letter",
-      },
-      { key: "description", prompt: "When should agents call it? (one line)" },
-      { key: "command", prompt: "Command, with {{arg}} placeholders (e.g. npm test -- {{filter}})" },
-      scopeStep,
-    ],
-    onDone(a) {
+    steps: withDraft(
+      [
+        {
+          key:    "name",
+          prompt: "Tool name (letters, digits, _)",
+          validate: (v) =>
+            /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v) ? undefined : "Use letters, digits and _, starting with a letter",
+        },
+        { key: "description", prompt: "When should agents call it? (one line)" },
+        { key: "command", prompt: "Command, with {{arg}} placeholders (e.g. npm test -- {{filter}})" },
+        scopeStep,
+      ],
+      "tool",
+      drafter,
+    ),
+    async onDone(a) {
+      if (a.describe && drafter) {
+        drafter.notify(`Drafting tool ${a.name} with your default model…`);
+
+        const d = await draftTool(drafter.ask, paths, a.name!, a.describe, a.scope as "project");
+
+        done();
+
+        return describeDraft("tool", a.name!, d);
+      }
+
       const names = [...new Set([...(a.command ?? "").matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)].map((m) => m[1]!))];
       const args  = Object.fromEntries(names.map((n) => [n, { type: "string", required: true }]));
 
@@ -196,7 +264,9 @@ export function mcpWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
 
       done();
 
-      return `Saved MCP server ${a.name} → ${file}. Attach with mcp: [${a.name}] in an agent.`;
+      const problems = mcpProblems(paths);
+
+      return `Saved MCP server ${a.name} → ${file}. Agents without an mcp list get it automatically; new agents pick it up when they start.${problems.length ? `\n⚠ ${problems.join("\n⚠ ")}` : ""}`;
     },
   };
 }

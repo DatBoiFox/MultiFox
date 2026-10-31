@@ -267,6 +267,10 @@ export const openAICompatAdapter: ProviderAdapter = {
   async createSession(ctx) {
     const mcp = await McpPool.connect(ctx.mcpServers, ctx.cwd);
 
+    for (const e of mcp.errors) {
+      ctx.notice?.(`⚠ MCP server failed to connect: ${e}`);
+    }
+
     return new OpenAICompatSession(ctx, mcp);
   },
   async listModels(def) {

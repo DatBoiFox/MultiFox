@@ -11,6 +11,7 @@ import { describeModel, type ModelInfo } from "../core/model-catalog";
 import { authStatuses } from "../auth";
 import { parseArgs, stripFlags, textAfter, tokenize } from "./parse";
 import { fuzzyFilter } from "./fuzzy";
+import { askModel, type Drafter } from "./draft";
 import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard, toolWizard } from "./wizards";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
@@ -1116,11 +1117,17 @@ function manage(
   }
 
   if (sub === "new" || sub === "add") {
-    const wiz = { agents: agentWizard, skills: skillWizard, tools: toolWizard, mcp: mcpWizard }[
-      what as Exclude<ManageKind, "providers">
-    ];
+    const drafter: Drafter = { ask: (p) => askModel(ctx.manager, p), notify: (m) => ctx.ui.notify(m, "info") };
+    const done             = () => ctx.reload();
 
-    ctx.ui.startWizard(wiz(paths, () => ctx.reload()));
+    const wiz = {
+      agents: () => agentWizard(paths, done, drafter),
+      skills: () => skillWizard(paths, done, drafter),
+      tools:  () => toolWizard(paths, done, drafter),
+      mcp:    () => mcpWizard(paths, done),
+    }[what as Exclude<ManageKind, "providers">];
+
+    ctx.ui.startWizard(wiz());
 
     return;
   }

@@ -3,7 +3,7 @@ import type { MultiFoxPaths } from "../config/paths";
 import type { ManageKind } from "../commands/types";
 import { agentProblems, listAgents } from "../registry/agents";
 import { listSkills, skillProblems } from "../registry/skills";
-import { listMcp } from "../registry/mcp";
+import { listMcp, mcpProblems } from "../registry/mcp";
 import { listTools, toolProblems } from "../registry/tools";
 import { listProviders } from "../registry/providers";
 import { mask } from "../config/secrets";
@@ -80,6 +80,10 @@ export function managerProblems(what: ManageKind, paths: MultiFoxPaths): string[
 
   if (what === "tools") {
     return toolProblems(paths);
+  }
+
+  if (what === "mcp") {
+    return mcpProblems(paths);
   }
 
   return [];

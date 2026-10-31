@@ -42,6 +42,9 @@ export interface ProviderContext {
   checkWrite(path: string): { ok: boolean; holder?: string };
   emit(event: AgentEvent): void;
 
+  /** Show a non-fatal note in the agent's transcript (e.g. an MCP server that failed to connect). */
+  notice?(text: string): void;
+
   /** Pass response headers so the Den can show rate limits (only rate-limit headers are kept). */
   recordHeaders?(headers: Headers): void;
 }

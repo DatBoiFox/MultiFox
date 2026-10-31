@@ -13,7 +13,7 @@ import { buildCustomTools } from "../registry/tools";
 import { createWorktree, isGitRepo, mergeWorktree, removeWorktree, worktreeDiff, type Worktree } from "./worktree";
 import { getAgent, listAgents, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
-import { listMcp } from "../registry/mcp";
+import { listMcp, mcpProblems } from "../registry/mcp";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
 import { resolveProviderRef } from "../registry/providers";
 import { expandRecord } from "../config/secrets";
@@ -336,7 +336,12 @@ export class AgentManager extends EventEmitter {
       runtime.system(`⚠ ${p}`);
     }
 
+    for (const p of mcpProblems(this.paths)) {
+      runtime.system(`⚠ MCP: ${p}`);
+    }
+
     const ctx: ProviderContext = {
+      notice:       (text) => runtime.system(text),
       agentId:      id,
       agentName:    name,
       providerName: ref.name,
@@ -665,8 +670,16 @@ ${agent.mode.prompt}`
     ].join("\n");
   }
 
+  /**
+   * An agent with no `mcp` list gets every enabled server (like Claude Code), `*` means the same,
+   * a list picks servers by name, and `none` opts out.
+   */
   private mcpFor(names: string[]): Record<string, McpServerDef> {
-    const all = listMcp(this.paths).filter((m) => !m.def.disabled && (names.includes(m.name) || names.includes("*")));
+    const everything = names.length === 0 || names.includes("*");
+
+    const all = listMcp(this.paths).filter(
+      (m) => !m.def.disabled && !names.includes("none") && (everything || names.includes(m.name)),
+    );
 
     return Object.fromEntries(
       all.map((m) => [
