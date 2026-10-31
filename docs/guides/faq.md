@@ -26,4 +26,4 @@ Yes. Every action has a key. `--no-mouse` (or `mouse: false`) turns mouse report
 
 ## Are there workflows?
 
-Not yet. Use a lead agent that delegates steps; see [recipes](recipes.md).
+Yes. `/workflow new` designs one from a description; see [workflows](workflows.md). For a looser setup, a lead agent can delegate steps; see [recipes](recipes.md).

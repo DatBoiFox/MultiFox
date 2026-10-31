@@ -141,6 +141,58 @@ Approve the active agent's pending tool request (or press y / a) Aliases: `/y`.
 
 Deny the active agent's pending tool request (or press n)
 
+## Collaboration
+
+### /workflow
+
+`/workflow [run <name> [input] | new | edit <name> | show <name> | runs | status <run> | approve|reject|cancel|resume <run> | rm <name>]`
+
+Multi-step workflows: design one in chat, run it, approve its gates (.multifox/workflows/*.yaml) Aliases: `/workflows`, `/wf`.
+
+Run without an argument it opens a picker.
+
+### /send
+
+`/send <agent> <message>`
+
+Message an agent through the bus (wakes it if idle) Aliases: `/msg`.
+
+### /broadcast
+
+`/broadcast <message>`
+
+Message every agent Aliases: `/all`.
+
+### /delegate
+
+`/delegate <agent|provider[:model]> [--worktree] <task>`
+
+Hand a task to a new helper agent (child of the active window's agent) and track it on the task board
+
+### /tasks
+
+`/tasks [add <title> | done <id> | rm <id>]`
+
+Shared task board Aliases: `/t`.
+
+### /locks
+
+`/locks [release <path>]`
+
+Show file locks held by agents (or force-release one)
+
+### /diff
+
+`/diff <agent>`
+
+Show the changes in an agent's git worktree
+
+### /merge
+
+`/merge <agent> [--cleanup]`
+
+Commit and merge an agent's worktree branch into the main branch
+
 ## Manage
 
 ### /den
@@ -214,50 +266,6 @@ Trust this project's .multifox config (MCP servers, providers, agent permissions
 `/init`
 
 Create .multifox/ in this directory (config, agents, skills, mcp.json)
-
-## Collaboration
-
-### /send
-
-`/send <agent> <message>`
-
-Message an agent through the bus (wakes it if idle) Aliases: `/msg`.
-
-### /broadcast
-
-`/broadcast <message>`
-
-Message every agent Aliases: `/all`.
-
-### /delegate
-
-`/delegate <agent|provider[:model]> [--worktree] <task>`
-
-Hand a task to a new helper agent (child of the active window's agent) and track it on the task board
-
-### /tasks
-
-`/tasks [add <title> | done <id> | rm <id>]`
-
-Shared task board Aliases: `/t`.
-
-### /locks
-
-`/locks [release <path>]`
-
-Show file locks held by agents (or force-release one)
-
-### /diff
-
-`/diff <agent>`
-
-Show the changes in an agent's git worktree
-
-### /merge
-
-`/merge <agent> [--cleanup]`
-
-Commit and merge an agent's worktree branch into the main branch
 
 ## General
 

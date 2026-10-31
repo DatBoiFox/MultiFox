@@ -26,6 +26,8 @@ import { UsageService } from "../usage/service";
 import { createAuth, type AuthService } from "../auth";
 import { ModelCatalog, formatContext } from "./model-catalog";
 import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
+import { WorkflowEngine } from "./workflow-engine";
+import { listWorkflows } from "../registry/workflows";
 
 export interface SpawnOptions {
   /** Agent template name, or a provider ref like "claude", "ollama:llama3.3". */
@@ -73,6 +75,9 @@ export class AgentManager extends EventEmitter {
 
   /** Logins and the secret store. */
   readonly auth: AuthService;
+
+  /** Runs saved workflows (.multifox/workflows) with agents from this manager. */
+  readonly workflows: WorkflowEngine;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, Set<string>>();
@@ -100,6 +105,48 @@ export class AgentManager extends EventEmitter {
     this.usage.on("change", () => this.changed());
     this.models = new ModelCatalog(this);
     this.auth   = createAuth(paths);
+
+    this.workflows = new WorkflowEngine(
+      {
+        paths,
+        cwd,
+        notify:   (m) => this.notify(m),
+        hasAgent: (n) => !!this.agentDef(n) || !!resolveProviderRef(this.paths, n),
+        hasMode:  (n) => !!getMode(this.paths, n),
+        runAgent: async (req) => {
+          const rank        = { ask: 0, "auto-edits": 1, yolo: 2 } as const;
+          const own         = this.agentDef(req.agent)?.permissions ?? this.config.permissions;
+          const permissions = req.permissions && rank[req.permissions] < rank[own] ? req.permissions : own;
+
+          const agent = await this.spawn({
+            agent: req.agent,
+            mode:  req.mode,
+            role:  "helper",
+            permissions,
+            group: req.group,
+          });
+
+          agent.task = req.label;
+          agent.send(req.prompt);
+
+          const text = await agent.waitForIdle();
+
+          if (agent.state === "error") {
+            throw new Error(`${agent.name} failed to run: ${agent.detail ?? "provider error"}`);
+          }
+
+          return { text: text ?? "", agent: agent.name };
+        },
+        stopAgents: async (names) => {
+          for (const n of names) {
+            await this.kill(n).catch(() => undefined);
+          }
+        },
+      },
+      { persist: opts.persist !== false },
+    );
+
+    this.workflows.on("change", () => this.changed());
 
     this.bus.on("message", (m) => {
       this.emit("message", m);
@@ -768,7 +815,11 @@ ${agent.mode.prompt}`
         ". Defined agents: " +
         names(listAgents(this.paths)) +
         ".",
-      "Skills: " + names(listSkills(this.paths)) + ". Workflows: none (not built yet).",
+      "Skills: " +
+        names(listSkills(this.paths)) +
+        ". Workflows: " +
+        names(listWorkflows(this.paths).filter((w) => !w.problem)) +
+        " (run with /workflow run <name>).",
     ].join("\n");
   }
 

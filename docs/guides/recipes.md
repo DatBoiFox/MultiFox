@@ -2,7 +2,7 @@
 
 ## Run a security review after coding
 
-Saved workflows are not built yet. Today you do it with a reviewer agent and a lead, or by hand.
+Best as a saved workflow: `/workflow new`, then describe it (see [workflows](workflows.md)). Without one you can use a reviewer agent and a lead, or do it by hand.
 
 **With a lead (automatic).** Define the reviewer once, in `.multifox/agents/security-reviewer.md`:
 

@@ -10,6 +10,7 @@ export interface ScopePaths {
   skills: string;
   tools: string;
   modes: string;
+  workflows: string;
   mcp: string;
   icons: string;
   themes: string;
@@ -17,7 +18,7 @@ export interface ScopePaths {
 
 export interface MultiFoxPaths {
   global: ScopePaths & { logs: string };
-  project: ScopePaths & { state: string; sessions: string; worktrees: string };
+  project: ScopePaths & { state: string; sessions: string; worktrees: string; runs: string };
   projectRoot: string;
 
   /** Whether project-scope config is trusted (see config/trust.ts). Set by loadConfig. */
@@ -33,6 +34,7 @@ function scope(root: string): ScopePaths {
     skills:    join(root, "skills"),
     tools:     join(root, "tools"),
     modes:     join(root, "modes"),
+    workflows: join(root, "workflows"),
     mcp:       join(root, "mcp.json"),
     icons:     join(root, "icons"),
     themes:    join(root, "themes"),
@@ -89,6 +91,7 @@ export function resolvePaths(cwd = process.cwd(), opts: { exactRoot?: boolean } 
       state,
       sessions:  join(state, "sessions"),
       worktrees: join(projectDir, "worktrees"),
+      runs:      join(projectDir, "runs"),
     },
     projectRoot,
   };

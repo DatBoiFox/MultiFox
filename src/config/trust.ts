@@ -38,6 +38,14 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
     }
   }
 
+  if (existsSync(paths.project.workflows)) {
+    for (const f of readdirSync(paths.project.workflows).sort()) {
+      if (/.ya?ml$/.test(f)) {
+        files.push(join(paths.project.workflows, f));
+      }
+    }
+  }
+
   return files;
 }
 
