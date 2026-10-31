@@ -7,7 +7,10 @@ import { expandRecord, expandSecret } from "../config/secrets";
 import { builtinTools, touchesOutside } from "./builtin-tools";
 import { runPortable, toJsonSchema } from "./portable";
 import { decide, denyReason } from "./policy";
-import { McpPool } from "../mcp/client";
+import { McpPool, LAZY_SCHEMA_CHARS, mcpCatalog, matchMcpTools } from "../mcp/client";
+import { z } from "zod";
+import { trimOutput, COMPACT_AT } from "../core/tokens";
+import { compactionCut, renderForSummary, summaryMessage, SUMMARY_INSTRUCTIONS, messageTokens } from "../core/compact";
 
 function client(def: ProviderDef): OpenAI {
   return new OpenAI({
@@ -29,12 +32,24 @@ class OpenAICompatSession implements ProviderSession {
   private api: OpenAI;
   private tools: PortableTool[];
 
+  /** Prompt size the API reported on its latest call. */
+  private lastPrompt = 0;
+
+  /** With many MCP tools, only the ones the model asked for carry their full schema. */
+  private lazyMcp: boolean;
+  private loadedMcp = new Set<string>();
+
   constructor(
     private ctx: ProviderContext,
     private mcp: McpPool,
   ) {
     this.api   = client(ctx.def);
     this.tools = [...builtinTools(ctx), ...ctx.tools];
+
+    this.lazyMcp =
+      mcp.tools.reduce((n, t) => n + JSON.stringify(t.inputSchema).length + t.description.length, 0) >
+      LAZY_SCHEMA_CHARS;
+
     this.messages.push({ role: "system", content: ctx.systemPrompt });
 
     for (const e of mcp.errors) {
@@ -50,8 +65,24 @@ class OpenAICompatSession implements ProviderSession {
         function: { name: t.name, description: t.description, parameters: toJsonSchema(t) },
       }));
 
-    for (const t of this.mcp.tools) {
-      if (decide(t.name, "yolo", this.ctx.toolPolicy) === "deny") {
+    const mcpTools = this.mcp.tools.filter((t) => decide(t.name, "yolo", this.ctx.toolPolicy) !== "deny");
+
+    if (this.lazyMcp && mcpTools.length) {
+      defs.push({
+        type: "function",
+        function: {
+          name: "mcp_load_tools",
+          description: `MCP tools are loaded on request to save context. Call this with the exact tool names (or a short search query) you need; they become callable on your next step. Available:
+${mcpCatalog(mcpTools)}`,
+          parameters: z.toJSONSchema(
+            z.object({ names: z.array(z.string()).optional(), query: z.string().optional() }),
+          ) as Record<string, unknown>,
+        },
+      });
+    }
+
+    for (const t of mcpTools) {
+      if (this.lazyMcp && !this.loadedMcp.has(t.name)) {
         continue;
       }
 
@@ -76,10 +107,13 @@ class OpenAICompatSession implements ProviderSession {
       throw new Error(`Provider '${ctx.providerName}' has no model; set one with /model or defaultModel`);
     }
 
-    const tools   = this.toolDefs();
     let finalText = "";
 
     for (let turn = 0; turn < ctx.maxTurns; turn++) {
+      await this.compactIfNeeded(model);
+
+      const tools = this.toolDefs();
+
       ctx.emit({ type: "status", state: "thinking" });
 
       const { data: stream, response } = await this.api.chat.completions
@@ -103,11 +137,17 @@ class OpenAICompatSession implements ProviderSession {
       try {
         for await (const chunk of stream) {
           if (chunk.usage) {
+            const prompt = chunk.usage.prompt_tokens ?? 0;
+
             ctx.emit({
-              type:         "usage",
-              inputTokens:  chunk.usage.prompt_tokens ?? 0,
-              outputTokens: chunk.usage.completion_tokens ?? 0,
+              type:            "usage",
+              inputTokens:     prompt,
+              outputTokens:    chunk.usage.completion_tokens ?? 0,
+              cacheReadTokens: chunk.usage.prompt_tokens_details?.cached_tokens,
             });
+
+            this.lastPrompt = prompt;
+            ctx.emit({ type: "context", tokens: prompt });
           }
 
           const delta = chunk.choices?.[0]?.delta;
@@ -232,6 +272,23 @@ class OpenAICompatSession implements ProviderSession {
       return "The user denied this tool call. Try a different approach or ask the user.";
     }
 
+    if (name === "mcp_load_tools") {
+      const a     = args as { names?: string[]; query?: string };
+      const found = matchMcpTools(this.mcp.tools, a.names, a.query).slice(0, 12);
+
+      for (const t of found) {
+        this.loadedMcp.add(t.name);
+      }
+
+      const out = found.length
+        ? `Loaded: ${found.map((t) => t.name).join(", ")}. Call them now.`
+        : "No MCP tool matched. Check the names in this tool's description.";
+
+      ctx.emit({ type: "tool_result", id, name, output: out });
+
+      return out;
+    }
+
     ctx.emit({ type: "status", state: "tool", detail: name });
 
     const portable = this.tools.find((t) => t.name === name);
@@ -239,12 +296,80 @@ class OpenAICompatSession implements ProviderSession {
     const res = portable
       ? await runPortable(portable, args)
       : name.startsWith("mcp__")
-        ? await this.mcp.call(name, args)
+        ? await this.mcp.call(name, args).then((r) => ({ ...r, output: trimOutput(r.output, { max: 20_000 }) }))
         : { output: `Unknown tool ${name}`, isError: true };
 
     ctx.emit({ type: "tool_result", id, name, output: res.output, isError: res.isError });
 
     return res.output;
+  }
+
+  /** Summarize older turns once the context nears the window. */
+  private async compactIfNeeded(model: string): Promise<void> {
+    const at     = this.ctx.compactAt ?? COMPACT_AT;
+    const window = this.ctx.contextWindow?.();
+
+    if (!at || !window) {
+      return;
+    }
+
+    const size = Math.max(
+      this.lastPrompt,
+      this.messages.reduce((n, m) => n + messageTokens(m), 0),
+    );
+
+    if (size < window * at) {
+      return;
+    }
+
+    try {
+      await this.compact(model, Math.floor(window * 0.2));
+    } catch (err) {
+      this.ctx.notice?.(`⚠ Could not compact the context: ${(err as Error).message}`);
+    }
+  }
+
+  /** Replace everything but the newest turns with a model-written summary. Returns a one-line report. */
+  async compact(
+    model = this.ctx.model ?? this.ctx.def.defaultModel ?? "",
+    keepTokens?: number,
+  ): Promise<string | undefined> {
+    const window = this.ctx.contextWindow?.();
+    const cut    = compactionCut(this.messages, keepTokens ?? Math.floor((window ?? 100_000) * 0.2));
+
+    if (!cut) {
+      return undefined;
+    }
+
+    const before = this.messages.reduce((n, m) => n + messageTokens(m), 0);
+
+    const res = await this.api.chat.completions.create(
+      {
+        model: this.ctx.compactModel ?? model,
+        messages: [
+          { role: "system", content: SUMMARY_INSTRUCTIONS },
+          { role: "user", content: renderForSummary(this.messages.slice(1, cut)) },
+        ],
+      },
+      { signal: this.abort.signal },
+    );
+
+    const summary = res.choices[0]?.message?.content?.trim();
+
+    if (!summary) {
+      throw new Error("the model returned no summary");
+    }
+
+    this.messages   = [this.messages[0]!, summaryMessage(summary), ...this.messages.slice(cut)];
+    this.lastPrompt = 0;
+
+    const after = this.messages.reduce((n, m) => n + messageTokens(m), 0);
+    const note  = `Compacted the conversation: ~${before} → ~${after} tokens (${cut - 1} older messages summarized)`;
+
+    this.ctx.notice?.(`🗜 ${note}`);
+    this.ctx.emit({ type: "context", tokens: after });
+
+    return note;
   }
 
   async setModel(model: string): Promise<void> {

@@ -1,4 +1,5 @@
 import YAML from "yaml";
+import { phaseOffer } from "./handoff";
 import type { Command, CommandContext, PickerSpec, Suggestion, WizardSpec } from "./types";
 import { EFFORT_LEVELS, MODE_NAME_RE } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
@@ -77,6 +78,7 @@ export async function chooseMode(ctx: CommandContext, name: string | undefined):
     throw new Error("Open an agent window first; /mode changes the mode of the agent on screen");
   }
 
+  const previous       = agent.mode?.name;
   const { mode, note } = await ctx.manager.setMode(agent, name);
   const next           = mode?.exitTo ? ` · next: /mode ${mode.exitTo}` : "";
 
@@ -84,6 +86,12 @@ export async function chooseMode(ctx: CommandContext, name: string | undefined):
     mode ? `${agent.name} → ${modeLabel(mode)} mode${next}${note ? `. ${note}` : ""}` : `${agent.name}: mode off`,
     note ? "warn" : "ok",
   );
+
+  const offer = phaseOffer(ctx.manager, agent, previous, mode?.name);
+
+  if (offer) {
+    ctx.ui.startWizard(offer);
+  }
 }
 
 function modePicker(ctx: CommandContext): PickerSpec {

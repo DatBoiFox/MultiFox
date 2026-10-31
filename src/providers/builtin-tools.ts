@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import type { PortableTool } from "../core/types";
 import type { ProviderContext } from "./provider";
 import { truncate } from "./portable";
+import { trimOutput } from "../core/tokens";
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".multifox", ".next", "build", "coverage"]);
 
@@ -299,7 +300,7 @@ export function runShell(
 
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolvePromise(truncate(`${out.trim()}\n[exit ${code ?? "killed"}]`));
+      resolvePromise(truncate(`${trimOutput(out)}\n[exit ${code ?? "killed"}]`));
     });
 
     child.on("error", (err) => {

@@ -24,7 +24,9 @@ import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
 import { DenView, denRows } from "./DenView";
 import { PromptLine, editLine, emptyLine, type LineState, type PromptSuggestion } from "./PromptLine";
-import { theme } from "./theme";
+import { theme, contextChip } from "./theme";
+import { topicOffer, phaseOffer } from "../commands/handoff";
+import type { AgentRuntime } from "../core/agent-runtime";
 import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
 import { resolveProviderRef } from "../registry/providers";
@@ -406,8 +408,18 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         ui.openWindow(target.id);
       }
 
-      target.send(text);
-      setScroll(0);
+      const sendNow = (a: AgentRuntime) => {
+        a.send(text);
+        setScroll(0);
+      };
+
+      const offer = topicOffer(manager, target, text, sendNow);
+
+      if (offer) {
+        ui.startWizard(offer);
+      } else {
+        sendNow(target);
+      }
     } catch (e) {
       notify((e as Error).message, "error");
     }
@@ -518,10 +530,20 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       return;
     }
 
-    const next = nextMode(manager.paths, activeAgent.mode?.name);
+    const previous = activeAgent.mode?.name;
+    const next     = nextMode(manager.paths, previous);
 
     manager
       .setMode(activeAgent, next)
+      .then(({ mode, note }) => {
+        const offer = phaseOffer(manager, activeAgent, previous, mode?.name);
+
+        if (offer) {
+          ui.startWizard(offer);
+        }
+
+        return { mode, note };
+      })
       .then(({ mode, note }) =>
         notify(
           mode
@@ -1160,6 +1182,8 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     ? `${activeAgent.providerName}/${activeAgent.model}`
     : `${manager.config.defaultProvider}/${manager.config.defaultModel ?? resolveProviderRef(manager.paths, manager.config.defaultProvider)?.def.defaultModel ?? "default"} (default)`;
 
+  const ctxChip = activeAgent ? contextChip(activeAgent.contextTokens, activeAgent.contextWindow?.()) : undefined;
+
   const modelLabel = activeAgent
     ? `${activeAgent.providerName}:${activeAgent.model} (${activeAgent.name})`
     : (() => {
@@ -1447,6 +1471,14 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
             <Text color={theme.muted}> </Text>
             <Clickable onClick={() => cycleMode()}>
               <Text color={theme.muted}>⇧Tab</Text>
+            </Clickable>
+          </>
+        ) : null}
+        {ctxChip ? (
+          <>
+            <Text color={theme.muted}> · </Text>
+            <Clickable onClick={() => runCmd("/compact")}>
+              <Text color={ctxChip.color}>{ctxChip.text}</Text>
             </Clickable>
           </>
         ) : null}

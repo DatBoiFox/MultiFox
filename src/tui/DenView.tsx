@@ -50,6 +50,18 @@ function dot(state: ProbeState, ascii: boolean): string {
 /** Green below 70 %, yellow below 90 %, red above. */
 const meterColor = (pct: number) => (pct >= 90 ? theme.err : pct >= 70 ? theme.warn : theme.ok);
 
+/** Share of input served from the prompt cache across agents that report it, weighted by their input. */
+export function cacheShare(snaps: AgentSnapshot[]): number | undefined {
+  const known = snaps.filter((s) => s.cacheHitPct !== undefined && s.inputTokens > 0);
+  const total = known.reduce((n, s) => n + s.inputTokens, 0);
+
+  if (!total) {
+    return undefined;
+  }
+
+  return Math.round((known.reduce((n, s) => n + s.inputTokens * (s.cacheHitPct! / 100), 0) / total) * 100);
+}
+
 /** Tokens, cost and agents this MultiFox session spent on one provider. */
 function sessionUsage(snapshots: AgentSnapshot[], provider: string) {
   const mine = snapshots.filter((s) => s.provider === provider);
@@ -60,6 +72,7 @@ function sessionUsage(snapshots: AgentSnapshot[], provider: string) {
     input:  mine.reduce((n, s) => n + s.inputTokens, 0),
     output: mine.reduce((n, s) => n + s.outputTokens, 0),
     cost:   mine.reduce((n, s) => n + s.costUsd, 0),
+    cache:  cacheShare(mine),
   };
 }
 
@@ -247,6 +260,7 @@ function ProviderDetail({
         {usage.agents ? (
           <Text>
             {formatTokens(usage.input)} in · {formatTokens(usage.output)} out
+            {usage.cache !== undefined ? ` · ${usage.cache}% cached` : ""}
             {usage.cost ? ` · $${usage.cost.toFixed(2)}` : ""} · {usage.agents} agent{usage.agents === 1 ? "" : "s"}
             {usage.live !== usage.agents ? ` (${usage.live} running)` : ""}
           </Text>

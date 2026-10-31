@@ -50,6 +50,12 @@ export class AgentRuntime extends EventEmitter {
   inputTokens = 0;
   outputTokens = 0;
   costUsd = 0;
+
+  /** Context size on the latest model call, and the window of the model (set by the manager). */
+  contextTokens = 0;
+  contextWindow?: () => number | undefined;
+  private cacheRead = 0;
+  private cacheInput = 0;
   unread = 0;
 
   /** How the user organizes agents in the rail; session only. */
@@ -74,7 +80,16 @@ export class AgentRuntime extends EventEmitter {
   private running = false;
   private streaming?: TranscriptEntry;
   private idleWaiters: Array<(result: string | undefined) => void> = [];
-  private sessionDir?: string;
+  sessionDir?: string;
+
+  /** Prompts to skip before the topic-shift offer may appear again (after the user chose to continue). */
+  topicSnooze = 0;
+
+  /** Set by the context_reset tool: the checkpoint to carry over once the turn ends. */
+  pendingReset?: string;
+
+  /** Manager hook that restarts the provider session with the checkpoint. */
+  onReset?: (summary: string) => Promise<void>;
 
   constructor(init: RuntimeInit) {
     super();
@@ -145,6 +160,14 @@ export class AgentRuntime extends EventEmitter {
     this.system("conversation cleared");
   }
 
+  /** Forget the model's context but keep the visible transcript (a self-requested reset). */
+  resetModelContext(): void {
+    this.streaming     = undefined;
+    this.handoff       = undefined;
+    this.modeNote      = undefined;
+    this.contextTokens = 0;
+  }
+
   attach(session: ProviderSession): void {
     this.session = session;
     this.setState("idle");
@@ -213,6 +236,16 @@ export class AgentRuntime extends EventEmitter {
 
         try {
           await this.session.send(prompt);
+
+          const reset = this.pendingReset;
+
+          this.pendingReset = undefined;
+
+          if (reset) {
+            await this.onReset?.(reset).catch((e: Error) =>
+              this.handleEvent({ type: "error", message: `Context reset failed: ${e.message}` }),
+            );
+          }
         } catch (err) {
           this.handleEvent({ type: "error", message: (err as Error).message });
         } finally {
@@ -288,6 +321,16 @@ export class AgentRuntime extends EventEmitter {
         this.inputTokens += ev.inputTokens;
         this.outputTokens += ev.outputTokens;
         this.costUsd += ev.costUsd ?? 0;
+
+        if (ev.cacheReadTokens !== undefined) {
+          this.cacheRead += ev.cacheReadTokens;
+          this.cacheInput += ev.inputTokens;
+        }
+
+        this.emit("update");
+        break;
+      case "context":
+        this.contextTokens = ev.tokens;
         this.emit("update");
         break;
       case "error":
@@ -371,6 +414,9 @@ export class AgentRuntime extends EventEmitter {
       inputTokens:       this.inputTokens,
       outputTokens:      this.outputTokens,
       costUsd:           this.costUsd,
+      contextTokens:     this.contextTokens,
+      contextWindow:     this.contextWindow?.(),
+      cacheHitPct:       this.cacheInput > 0 ? Math.round((this.cacheRead / this.cacheInput) * 100) : undefined,
       parentId:          this.parentId,
       pendingPermission: this.pendingPermission,
       unread:            this.unread,

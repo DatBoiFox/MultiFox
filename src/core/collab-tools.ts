@@ -56,6 +56,21 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
         return answerDocs(query);
       },
     },
+    ...(self.spec.role === "helper"
+      ? []
+      : [
+          {
+            name: "context_reset",
+            description:
+              "Checkpoint your work and clear your own context. Call it after finishing a subtask or task-board item, or when told your context is getting full. Put everything you will need in 'summary': the goal, decisions and why, files changed (paths), what is left to do, and open problems. After this turn ends your conversation is dropped and the summary is all you start from.",
+            shape: { summary: z.string().min(40) },
+            async handler({ summary }: { summary: string }) {
+              self.pendingReset = summary;
+
+              return "Checkpoint saved. Your context is cleared when this turn ends; finish with a one-line status for the user.";
+            },
+          } satisfies PortableTool,
+        ]),
     {
       name:        "spawn_agent",
       description: subagentDescription(manager, self),

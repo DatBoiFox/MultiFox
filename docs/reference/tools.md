@@ -9,6 +9,7 @@ Every agent gets these, whatever its provider. `delegate_task` and `wait_for_age
 |---|---|---|
 | `list_agents` | List the other agents in this MultiFox session (name, role, provider, state, current task). |  |
 | `multifox_docs` | Search MultiFox's own documentation (commands, config, modes, agents, skills, tools, workflows). Use it before answering questions about how MultiFox works or how to set something up. Returns the best matching sections with their file. | `query` |
+| `context_reset` | Checkpoint your work and clear your own context. Call it after finishing a subtask or task-board item, or when told your context is getting full. Put everything you will need in 'summary': the goal, decisions and why, files changed (paths), what is left to do, and open problems. After this turn ends your conversation is dropped and the summary is all you start from. | `summary` |
 | `spawn_agent` | Run a defined agent on one self-contained task in its own fresh context and get back only its summary. Use it for side work that would fill your context (searching, reviewing, researching); give the task everything the agent needs, since it does not see your conversation. Available agents: none. | `agent`, `task` |
 | `send_message` | Send a message to another agent by name, or to '*' to broadcast. Use 'user' to message the human. | `to`, `text` |
 | `read_inbox` | Read (and clear) pending messages sent to you by other agents. |  |

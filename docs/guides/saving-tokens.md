@@ -1,0 +1,26 @@
+# Saving tokens
+
+Input tokens are most of the bill: every step of a turn sends the whole conversation again. Keeping the context small and the start of the prompt stable matters far more than short answers.
+
+## See it
+
+- The footer shows `ctx 42%` for the agent on screen: green below 60%, yellow from 60%, red from 80%. Click it to run `/compact`.
+- The session header shows `cache 87%`, the share of input served from the prompt cache (providers that report it). The Den shows the same for a provider under "This session".
+- The `↑` figure counts input tokens and is much larger than `↓` (output) because of the resending.
+
+## Shrink it
+
+- `/compact` summarizes the older part of the conversation and keeps the newest turns word for word. On providers MultiFox runs itself (OpenAI-compatible endpoints) it also happens by itself at `limits.compactAt` of the context window (default 0.75, `0` turns it off). If you set a `fast` alias on the same provider, it writes the summaries. Claude compacts through its own engine, so `/compact` passes the command through; Copilot manages its own history.
+- `/handoff` summarizes the conversation, starts a fresh session on the same agent and carries only the summary over.
+- `/clear` starts over with nothing carried.
+- Long shell and MCP output is trimmed before it reaches the model: colour codes and progress bars are dropped, repeated lines are folded, and the head and tail are kept.
+- With many MCP tools, OpenAI-compatible agents only see a name list and call `mcp_load_tools` for the ones they need.
+
+## Nudges
+
+- When a prompt has little in common with a long conversation, MultiFox asks "Start a fresh chat?" with three choices: continue, new chat, new chat with a summary. Switch it off with `nudges.topicShift: false`.
+- When the mode changes (plan to build) in a big conversation, it offers to carry over a summary only. Switch it off with `nudges.phaseHandoff: false`.
+
+## Agents managing themselves
+
+Agents (except helpers) have a `context_reset(summary)` tool. They are told to call it after finishing a task-board item or subtask, and they get a reminder once their context passes 60%. The summary is saved as `checkpoint.md` in the session folder and starts the next turn; the window keeps showing the whole conversation.

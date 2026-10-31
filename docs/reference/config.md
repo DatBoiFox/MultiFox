@@ -16,10 +16,13 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `theme` | string | `"fox"` |  |
 | `aliases` | map of string | `{}` |  |
 | `modelInfo` | map of object | `{}` |  |
+| `nudges.topicShift` | boolean | `true` |  |
+| `nudges.phaseHandoff` | boolean | `true` |  |
 | `limits.maxConcurrentAgents` | integer | `8` |  |
 | `limits.maxDelegationDepth` | integer | `2` |  |
 | `limits.lockTtlSeconds` | integer | `600` |  |
 | `limits.maxTurns` | integer | `50` |  |
+| `limits.compactAt` | number | `0.75` |  |
 | `keybinds` | map of string | `{}` |  |
 | `bash.shell` | string |  |  |
 | `bash.timeoutMs` | number | `120000` |  |

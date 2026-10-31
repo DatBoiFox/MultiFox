@@ -12,6 +12,7 @@ import { authStatuses } from "../auth";
 import { parseArgs, stripFlags, textAfter, tokenize } from "./parse";
 import { fuzzyFilter } from "./fuzzy";
 import { askModel, type Drafter } from "./draft";
+import { handoffAgent } from "./handoff";
 import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard, toolWizard } from "./wizards";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
@@ -259,6 +260,54 @@ export const commands: Command[] = [
       await ctx.manager.clearSession(agent);
 
       ctx.ui.notify(`Cleared ${agent.name}. Fresh conversation`, "ok");
+    },
+  },
+  {
+    name:  "compact",
+    group: "Agents & windows",
+    usage: "/compact [agent]",
+    description:
+      "Summarize the older part of the conversation to free context (the ctx chip in the footer shows how full it is)",
+    complete: agentArg(0),
+    async run({ positional }, ctx) {
+      const agent = active(ctx, positional[0]);
+
+      if (agent.busy) {
+        throw new Error(`${agent.name} is working. Wait for it to finish (or /stop it) before compacting`);
+      }
+
+      if (agent.session?.compact) {
+        ctx.ui.notify("Compacting…", "info");
+
+        const note = await agent.session.compact();
+
+        ctx.ui.notify(note ?? "Nothing to compact yet", note ? "ok" : "info");
+      } else if (agent.providerName === "claude") {
+        // The Claude Code engine has its own /compact; sending it as a prompt runs it.
+        agent.send("/compact");
+        ctx.ui.notify(`Asked ${agent.name} to compact its conversation`, "ok");
+      } else {
+        throw new Error(`${agent.providerName} compacts its own history; /handoff or /clear are the options here`);
+      }
+    },
+  },
+  {
+    name:        "handoff",
+    group:       "Agents & windows",
+    usage:       "/handoff [agent]",
+    description: "Summarize the conversation, start it fresh, and carry only the summary over into the new one",
+    complete:    agentArg(0),
+    async run({ positional }, ctx) {
+      const agent = active(ctx, positional[0]);
+
+      ctx.ui.notify("Summarizing…", "info");
+
+      const { summaryTokens, fullTokens } = await handoffAgent(ctx.manager, agent);
+
+      ctx.ui.notify(
+        `Handed off ${agent.name}: fresh context with a summary (~${summaryTokens} tokens instead of ~${fullTokens})`,
+        "ok",
+      );
     },
   },
   {

@@ -41,6 +41,8 @@ export const HARNESS_TOOLS = new Set([
   "claim_task",
   "complete_task",
   "report_progress",
+  "context_reset",
+  "mcp_load_tools",
   "lock_file",
   "unlock_file",
 ]);

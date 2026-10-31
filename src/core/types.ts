@@ -52,7 +52,17 @@ export type AgentEvent =
   | { type: "tool_call"; id: string; name: string; input: unknown }
   | { type: "tool_result"; id: string; name?: string; output: string; isError?: boolean }
   | { type: "status"; state: AgentState; detail?: string }
-  | { type: "usage"; inputTokens: number; outputTokens: number; costUsd?: number }
+  | {
+      type: "usage";
+      inputTokens: number;
+      outputTokens: number;
+      costUsd?: number;
+      cacheReadTokens?: number;
+      cacheWriteTokens?: number;
+    }
+
+  /** Size of the conversation the model saw on its latest call (what the context meter shows). */
+  | { type: "context"; tokens: number }
   | { type: "error"; message: string }
   | { type: "turn_done"; result?: string };
 
@@ -131,6 +141,13 @@ export interface AgentSnapshot {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+
+  /** Tokens in the context on the latest model call, and the model's window when known. */
+  contextTokens?: number;
+  contextWindow?: number;
+
+  /** Share of input tokens served from the prompt cache, 0..100; undefined when the provider reports none. */
+  cacheHitPct?: number;
   parentId?: string;
   pendingPermission?: { id: string; toolName: string; input: unknown };
   unread: number;

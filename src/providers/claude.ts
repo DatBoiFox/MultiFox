@@ -183,7 +183,18 @@ class ClaudeSession implements ProviderSession {
 
         break;
       }
-      case "assistant":
+      case "assistant": {
+        if (!msg.parent_tool_use_id) {
+          const u = msg.message.usage;
+
+          const tokens =
+            (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
+
+          if (tokens) {
+            ctx.emit({ type: "context", tokens });
+          }
+        }
+
         for (const block of msg.message.content) {
           if (block.type === "tool_use") {
             this.toolNames.set(block.id, block.name);
@@ -200,6 +211,7 @@ class ClaudeSession implements ProviderSession {
         }
 
         break;
+      }
       case "user": {
         const content = msg.message.content;
 
@@ -236,8 +248,10 @@ class ClaudeSession implements ProviderSession {
           type: "usage",
           inputTokens:
             (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0),
-          outputTokens: u?.output_tokens ?? 0,
-          costUsd:      msg.total_cost_usd,
+          outputTokens:     u?.output_tokens ?? 0,
+          cacheReadTokens:  u?.cache_read_input_tokens ?? 0,
+          cacheWriteTokens: u?.cache_creation_input_tokens ?? 0,
+          costUsd:          msg.total_cost_usd,
         });
 
         if (msg.subtype !== "success") {

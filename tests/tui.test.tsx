@@ -1025,6 +1025,62 @@ describe("Mouse", () => {
     expect(lastFrame()).toContain("no mode");
   });
 
+  it("shows the context chip in the footer and runs /compact when clicked", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(400);
+    expect(strip(lastFrame()!)).not.toContain("ctx ");
+
+    const agent = manager!.list()[0]!;
+
+    agent.contextWindow = () => 1000;
+    agent.handleEvent({ type: "context", tokens: 850 });
+    await wait(300);
+    expect(strip(lastFrame()!)).toContain("ctx 85%");
+    await click("ctx 85%");
+    await wait(100);
+
+    // the mock provider has no compaction of its own, so the command explains the options
+    expect(strip(lastFrame()!)).toContain("compacts its own history");
+  });
+
+  it("offers a fresh chat for an unrelated prompt and starts it from the option button", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(400);
+
+    const agent = manager!.list()[0]!;
+
+    for (const t of [
+      "fix the login test in auth.ts",
+      "now the logout test in auth.ts",
+      "and the session test in auth.ts",
+    ]) {
+      agent.transcript.push({ ts: Date.now(), kind: "user", text: t });
+      agent.transcript.push({ ts: Date.now(), kind: "assistant", text: "done with " + t });
+    }
+
+    agent.contextTokens = 20_000;
+    stdin.write("write a poem about autumn leaves falling quietly");
+    await wait(30);
+    stdin.write("\r");
+    await wait(300);
+    expect(strip(lastFrame()!)).toContain("Start a fresh chat?");
+    await click("New chat (nothing carried over)");
+    await wait(600);
+
+    const texts = agent.transcript.map((e) => e.text);
+
+    expect(texts).toContain("write a poem about autumn leaves falling quietly");
+    expect(texts).not.toContain("fix the login test in auth.ts");
+  });
+
   it("fills the prompt from home examples and runs status hints as buttons", async () => {
     const { lastFrame, stdin, click } = await setup();
 

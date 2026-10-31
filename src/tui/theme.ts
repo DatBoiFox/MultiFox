@@ -1,4 +1,5 @@
 import type { AgentState } from "../core/types";
+import { contextLevel, contextPercent } from "../core/tokens";
 
 export const theme = {
   fox:      "#ff8c1a",
@@ -43,6 +44,23 @@ export function formatDuration(ms: number): string {
 
 export function formatTokens(n: number): string {
   return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+/** "ctx 42%" in green, yellow or red; undefined until the context size is known. */
+export function contextChip(
+  tokens: number | undefined,
+  window: number | undefined,
+): { text: string; color: string } | undefined {
+  const level = contextLevel(tokens ?? 0, window);
+
+  if (!level) {
+    return undefined;
+  }
+
+  return {
+    text:  `ctx ${contextPercent(tokens ?? 0, window)}%`,
+    color: level === "high" ? theme.err : level === "warn" ? theme.warn : theme.ok,
+  };
 }
 
 export function progressBar(percent: number | undefined, width = 10, ascii = false): string {

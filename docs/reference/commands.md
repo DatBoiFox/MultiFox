@@ -17,6 +17,18 @@ Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-
 
 Start a fresh conversation with the same agent: empty window, no memory of before (/new starts another agent instead) Aliases: `/reset`.
 
+### /compact
+
+`/compact [agent]`
+
+Summarize the older part of the conversation to free context (the ctx chip in the footer shows how full it is)
+
+### /handoff
+
+`/handoff [agent]`
+
+Summarize the conversation, start it fresh, and carry only the summary over into the new one
+
 ### /open
 
 `/open <agent>`

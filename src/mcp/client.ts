@@ -14,6 +14,28 @@ export interface McpTool {
   inputSchema: Record<string, unknown>;
 }
 
+/** Past this much schema text, the BYOM loop lists MCP tools by name and loads their schemas on request. */
+export const LAZY_SCHEMA_CHARS = 6_000;
+
+/** One line per tool for the lazy catalog: exposed name and the start of its description. */
+export function mcpCatalog(tools: McpTool[]): string {
+  return tools.map((t) => `- ${t.name}: ${t.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n");
+}
+
+/** Tools whose exposed name contains a requested name, or whose name/description matches the query words. */
+export function matchMcpTools(tools: McpTool[], names: string[] = [], query = ""): McpTool[] {
+  const words = query
+    .toLowerCase()
+    .split(/\W+/)
+    .filter((w) => w.length > 2);
+
+  return tools.filter(
+    (t) =>
+      names.some((n) => t.name === n || t.name.includes(n)) ||
+      (words.length > 0 && words.some((w) => `${t.name} ${t.description}`.toLowerCase().includes(w))),
+  );
+}
+
 /**
  * MCP client connections for providers without native MCP support (the BYOM loop).
  * Claude and Copilot receive MCP server configs directly and manage their own connections.

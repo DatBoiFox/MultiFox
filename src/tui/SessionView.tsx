@@ -184,6 +184,7 @@ export function SessionView({
           {" "}
           · {formatDuration(s.activeMs)} · {formatTokens(s.inputTokens)}↑ {formatTokens(s.outputTokens)}↓
           {s.costUsd ? ` · $${s.costUsd.toFixed(3)}` : ""}
+          {s.cacheHitPct !== undefined ? ` · cache ${s.cacheHitPct}%` : ""}
           {s.progress !== undefined ? ` · ${progressBar(s.progress, 8, iconMode === "ascii")} ${s.progress}%` : ""}
         </Text>
       </Box>

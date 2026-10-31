@@ -1,0 +1,363 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempEnv, fakeOpenAI } from "./helpers";
+import { loadConfig } from "../src/config/loader";
+import { AgentManager } from "../src/core/agent-manager";
+import { saveProvider } from "../src/registry/providers";
+import { trimOutput, contextLevel, contextPercent } from "../src/core/tokens";
+import { looksLikeNewTopic } from "../src/core/topic";
+import { mcpCatalog, matchMcpTools } from "../src/mcp/client";
+import { cacheShare } from "../src/tui/DenView";
+import { topicOffer, phaseOffer } from "../src/commands/handoff";
+import { createCollabTools } from "../src/core/collab-tools";
+import type { AgentSnapshot } from "../src/core/types";
+import { compactionCut, renderForSummary, summaryMessage } from "../src/core/compact";
+
+let env: ReturnType<typeof tempEnv> | undefined;
+let manager: AgentManager | undefined;
+let server: Awaited<ReturnType<typeof fakeOpenAI>> | undefined;
+
+afterEach(async () => {
+  await manager?.shutdown();
+  await server?.close();
+  env?.cleanup();
+  manager = undefined;
+  server  = undefined;
+  env     = undefined;
+});
+
+describe("trimOutput", () => {
+  it("strips colour codes, folds repeated lines and progress rewrites", () => {
+    const esc = String.fromCharCode(27);
+    const cr  = String.fromCharCode(13);
+
+    const raw = [
+      `${esc}[31mFAIL${esc}[0m a.test`,
+      "noise",
+      "noise",
+      "noise",
+      "noise",
+      "",
+      "",
+      "",
+      `10%${cr}50%${cr}100%`,
+      "done",
+    ].join("\n");
+
+    const out = trimOutput(raw);
+
+    expect(out).toContain("FAIL a.test");
+    expect(out).not.toContain(esc);
+    expect(out).toContain("noise  [repeated 4x]");
+    expect(out).toContain("100%");
+    expect(out).not.toContain("10%");
+    expect(out).not.toMatch(/\n\n\n/);
+  });
+
+  it("keeps the head and the tail of long output", () => {
+    const lines = Array.from({ length: 2000 }, (_, i) => `line ${i}`);
+    const out   = trimOutput(lines.join("\n"), { max: 1000 });
+
+    expect(out.length).toBeLessThan(1200);
+    expect(out).toContain("line 0");
+    expect(out).toContain("line 1999");
+    expect(out).toContain("chars omitted");
+  });
+
+  it("leaves short plain output alone", () => {
+    expect(trimOutput("ok\nall good")).toBe("ok\nall good");
+  });
+});
+
+describe("context meter", () => {
+  it("turns yellow at 60% and red at 80%", () => {
+    expect(contextLevel(100, undefined)).toBeUndefined();
+    expect(contextLevel(0, 1000)).toBeUndefined();
+    expect(contextLevel(500, 1000)).toBe("ok");
+    expect(contextLevel(600, 1000)).toBe("warn");
+    expect(contextLevel(800, 1000)).toBe("high");
+    expect(contextPercent(250, 1000)).toBe(25);
+  });
+});
+
+describe("compactionCut", () => {
+  const msg = (role: string, n: number, extra: object = {}) => ({ role, content: "x".repeat(n), ...extra });
+
+  it("keeps the system prompt and a tail, and never starts the tail on a tool result", () => {
+    const messages = [
+      msg("system", 40),
+      msg("user", 400),
+      msg("assistant", 400, { tool_calls: [{ type: "function", function: { name: "read", arguments: "{}" } }] }),
+      msg("tool", 400),
+      msg("assistant", 400),
+      msg("user", 400),
+    ];
+
+    const cut = compactionCut(messages, 150)!;
+
+    expect(cut).toBeGreaterThan(1);
+    expect(messages[cut]!.role).not.toBe("tool");
+  });
+
+  it("returns undefined when there is nothing to cut", () => {
+    expect(compactionCut([msg("system", 10), msg("user", 10)], 1000)).toBeUndefined();
+  });
+
+  it("renders a summary request and the replacement message", () => {
+    const text = renderForSummary([msg("user", 5), msg("tool", 5000)]);
+
+    expect(text).toContain("User: xxxxx");
+    expect(text).toContain("[cut]");
+    expect(summaryMessage(" did things ").content).toContain("did things");
+  });
+});
+
+describe("openai-compat context handling", () => {
+  function setup(overrides: Record<string, unknown> = {}) {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, overrides);
+
+    manager = new AgentManager(config, paths, env.project);
+
+    return manager;
+  }
+
+  it("reports context size and cache hits, and shows them in the snapshot", async () => {
+    server = await fakeOpenAI(() => ({ text: "hi" }));
+
+    const m = setup({ modelInfo: { "fake/fake-model": { context: 1000 } } });
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake" });
+
+    a.send("hello");
+    await a.waitForIdle();
+
+    const s = a.snapshot();
+
+    expect(s.contextTokens).toBe(10);
+    expect(s.contextWindow).toBe(1000);
+
+    // the fake API reports no cached-token details, so no cache figure is shown
+    expect(s.cacheHitPct).toBeUndefined();
+  });
+
+  it("summarizes older turns when the context passes the compaction threshold", async () => {
+    server = await fakeOpenAI((body) =>
+      body.stream ? { text: "reply ".repeat(30) } : { text: "SUMMARY: user asked for things" },
+    );
+
+    const m = setup({ modelInfo: { "fake/fake-model": { context: 400 } } });
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake" });
+
+    for (const q of ["first " + "a".repeat(300), "second " + "b".repeat(300), "third " + "c".repeat(300)]) {
+      a.send(q);
+      await a.waitForIdle();
+    }
+
+    const summaryCall = server.requests.find((r) => !r.stream);
+
+    expect(summaryCall, "a summary request was made").toBeDefined();
+
+    const last   = server.requests.at(-1)!;
+    const joined = JSON.stringify(last.messages);
+
+    expect(joined).toContain("SUMMARY: user asked for things");
+    expect(last.messages[0].role).toBe("system");
+    expect(joined).toContain("third");
+    expect(a.transcript.some((e) => e.text.includes("Compacted the conversation"))).toBe(true);
+  });
+
+  it("does not compact when compactAt is 0", async () => {
+    server = await fakeOpenAI(() => ({ text: "reply ".repeat(30) }));
+
+    const m = setup({ modelInfo: { "fake/fake-model": { context: 400 } }, limits: { compactAt: 0 } });
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake" });
+
+    for (const q of ["a".repeat(500), "b".repeat(500)]) {
+      a.send(q);
+      await a.waitForIdle();
+    }
+
+    expect(server.requests.some((r) => !r.stream)).toBe(false);
+  });
+});
+
+describe("topic shift", () => {
+  const recent = ["fix the failing login test in auth.ts", "I updated auth.ts, the login test passes now"];
+  const base   = { recent, userTurns: 5, contextTokens: 20_000 };
+
+  it("flags an unrelated prompt in a big conversation", () => {
+    expect(looksLikeNewTopic({ ...base, prompt: "write a poem about autumn leaves falling quietly" })).toBe(true);
+  });
+
+  it("lets a related, short or early prompt through", () => {
+    expect(looksLikeNewTopic({ ...base, prompt: "also add a logout test to auth.ts please" })).toBe(false);
+    expect(looksLikeNewTopic({ ...base, prompt: "yes do it" })).toBe(false);
+
+    expect(
+      looksLikeNewTopic({ ...base, userTurns: 1, prompt: "write a poem about autumn leaves falling quietly" }),
+    ).toBe(false);
+
+    expect(
+      looksLikeNewTopic({ ...base, contextTokens: 500, prompt: "write a poem about autumn leaves falling quietly" }),
+    ).toBe(false);
+  });
+});
+
+describe("lazy MCP", () => {
+  const tools = [
+    {
+      name:        "mcp__gh__create_issue",
+      server:      "gh",
+      toolName:    "create_issue",
+      description: "Create a GitHub issue",
+      inputSchema: {},
+    },
+    {
+      name:        "mcp__gh__list_prs",
+      server:      "gh",
+      toolName:    "list_prs",
+      description: "List pull requests",
+      inputSchema: {},
+    },
+    { name: "mcp__db__query", server: "db", toolName: "query", description: "Run a SQL query", inputSchema: {} },
+  ];
+
+  it("lists tools by name and finds them by name or query", () => {
+    expect(mcpCatalog(tools)).toContain("- mcp__db__query: Run a SQL query");
+    expect(matchMcpTools(tools, ["mcp__gh__list_prs"]).map((t) => t.toolName)).toEqual(["list_prs"]);
+    expect(matchMcpTools(tools, [], "sql").map((t) => t.toolName)).toEqual(["query"]);
+    expect(matchMcpTools(tools, ["nothing"])).toEqual([]);
+  });
+});
+
+describe("cacheShare", () => {
+  it("weights each agent's hit rate by its input", () => {
+    const snap = (inputTokens: number, cacheHitPct?: number) => ({ inputTokens, cacheHitPct }) as AgentSnapshot;
+
+    expect(cacheShare([snap(1000, 90), snap(1000, 10)])).toBe(50);
+    expect(cacheShare([snap(1000, undefined)])).toBeUndefined();
+  });
+});
+
+describe("context_reset and offers", () => {
+  function setup(overrides: Record<string, unknown> = {}) {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, overrides);
+
+    manager = new AgentManager(config, paths, env.project);
+
+    return manager;
+  }
+
+  it("clears the model's context after the turn and carries the checkpoint, keeping the transcript", async () => {
+    const summary = "Goal: ship the parser. Decided: use recursive descent. Changed src/parser.ts. Left: tests.";
+    let turn      = 0;
+
+    server = await fakeOpenAI(() =>
+      ++turn === 1 ? { toolCalls: [{ name: "context_reset", args: { summary } }] } : { text: "ok" },
+    );
+
+    const m = setup();
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake" });
+
+    a.send("do a long task");
+    await a.waitForIdle();
+    a.send("next thing");
+    await a.waitForIdle();
+
+    const last = server.requests.at(-1)!;
+    const sent = JSON.stringify(last.messages);
+
+    expect(sent).toContain("Your own checkpoint");
+    expect(sent).toContain("recursive descent");
+    expect(sent).not.toContain("do a long task");
+    expect(last.messages[0].content).toContain("context_reset");
+    expect(a.transcript.some((e) => e.text === "do a long task")).toBe(true);
+    expect(a.transcript.some((e) => e.text.includes("reset its context"))).toBe(true);
+    expect(readFileSync(join(a.sessionDir!, "checkpoint.md"), "utf8")).toContain("recursive descent");
+  });
+
+  it("does not give helpers the context_reset tool", async () => {
+    const m      = setup();
+    const lead   = await m.spawn({ name: "boss", role: "solo", provider: "mock" });
+    const helper = await m.spawn({ name: "worker", role: "helper", provider: "mock" });
+    const names  = (r: typeof lead) => createCollabTools(m, r).map((t) => t.name);
+
+    expect(names(lead)).toContain("context_reset");
+    expect(names(helper)).not.toContain("context_reset");
+  });
+
+  it("offers a fresh chat for an unrelated prompt, and not when switched off or related", async () => {
+    const m = setup();
+    const a = await m.spawn({ name: "fox", provider: "mock" });
+
+    for (const t of [
+      "fix the login test in auth.ts",
+      "now the logout test in auth.ts",
+      "and the session test in auth.ts",
+    ]) {
+      a.transcript.push({ ts: Date.now(), kind: "user", text: t });
+      a.transcript.push({ ts: Date.now(), kind: "assistant", text: `done with ${t}` });
+    }
+
+    a.contextTokens = 20_000;
+
+    const send = () => undefined;
+
+    expect(topicOffer(m, a, "write a poem about autumn leaves falling quietly", send)?.title).toContain("fresh chat");
+    expect(topicOffer(m, a, "also check the session test in auth.ts again", send)).toBeUndefined();
+    m.config.nudges.topicShift = false;
+    expect(topicOffer(m, a, "write a poem about autumn leaves falling quietly", send)).toBeUndefined();
+  });
+
+  it("offers a summary-only handoff when the mode changes", async () => {
+    const m = setup();
+    const a = await m.spawn({ name: "fox", provider: "mock" });
+
+    for (const t of ["plan the parser", "refine the plan"]) {
+      a.transcript.push({ ts: Date.now(), kind: "user", text: t });
+    }
+
+    a.contextTokens = 20_000;
+    expect(phaseOffer(m, a, "plan", "build")?.title).toContain("plan → build");
+    expect(phaseOffer(m, a, undefined, "build")).toBeUndefined();
+    expect(phaseOffer(m, a, "plan", "plan")).toBeUndefined();
+  });
+});

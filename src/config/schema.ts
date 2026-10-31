@@ -172,14 +172,28 @@ export const ConfigSchema = z.object({
       }),
     )
     .default({}),
+
+  /** Prompts offered to the user to save tokens. */
+  nudges: z
+    .object({
+      /** "Start a fresh chat?" when a prompt has little to do with the conversation. */
+      topicShift: z.boolean().default(true),
+
+      /** "Carry a summary only?" when the mode changes (plan → build). */
+      phaseHandoff: z.boolean().default(true),
+    })
+    .default({ topicShift: true, phaseHandoff: true }),
   limits: z
     .object({
       maxConcurrentAgents: z.number().int().positive().default(8),
       maxDelegationDepth:  z.number().int().min(0).default(2),
       lockTtlSeconds:      z.number().int().positive().default(600),
       maxTurns:            z.number().int().positive().default(50),
+
+      /** Share of the context window (0..1) at which MultiFox-run providers summarize older turns; 0 turns it off. */
+      compactAt: z.number().min(0).max(1).default(0.75),
     })
-    .default({ maxConcurrentAgents: 8, maxDelegationDepth: 2, lockTtlSeconds: 600, maxTurns: 50 }),
+    .default({ maxConcurrentAgents: 8, maxDelegationDepth: 2, lockTtlSeconds: 600, maxTurns: 50, compactAt: 0.75 }),
   keybinds: z.record(z.string(), z.string()).default({}),
   bash: z
     .object({

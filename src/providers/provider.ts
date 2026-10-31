@@ -33,6 +33,15 @@ export interface ProviderContext {
   /** Reasoning effort of the active mode (providers that have no such setting ignore it). */
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
   maxTurns: number;
+
+  /** Context window of the current model in tokens, when known. */
+  contextWindow?(): number | undefined;
+
+  /** Share of the window (0..1) at which the provider compacts its own history; 0 = never. */
+  compactAt?: number;
+
+  /** Cheaper model of the same provider for summaries (the `fast` alias), when there is one. */
+  compactModel?: string;
   bash: { shell?: string; timeoutMs: number; passSecrets?: boolean };
 
   /** Ask the user (via the TUI) to approve a tool call. */
@@ -57,6 +66,9 @@ export interface ProviderSession {
 
   /** Switch model for subsequent turns, keeping history. */
   setModel?(model: string): Promise<void>;
+
+  /** Summarize older turns to free context; resolves to a report line, or undefined when there was nothing to cut. */
+  compact?(): Promise<string | undefined>;
 
   /** Apply the reasoning effort of a new mode to a running session. */
   setEffort?(effort: ProviderContext["effort"]): Promise<void>;

@@ -61,6 +61,21 @@ export async function fakeOpenAI(
 
       const reply = script(body);
 
+      if (!body.stream) {
+        res.writeHead(200, { "content-type": "application/json" });
+
+        return res.end(
+          JSON.stringify({
+            id:      "x",
+            object:  "chat.completion",
+            created: 0,
+            model:   body.model,
+            choices: [{ index: 0, message: { role: "assistant", content: reply.text ?? "" }, finish_reason: "stop" }],
+            usage:   { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          }),
+        );
+      }
+
       res.writeHead(200, { "content-type": "text/event-stream" });
 
       const chunk = (delta: unknown, finish: string | null = null) =>

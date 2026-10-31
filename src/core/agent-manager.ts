@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import { isAbsolute, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
 import { AGENT_NAME_RE, type Config, type McpServerDef, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import type { AgentRole, AgentSnapshot, AgentSpec, PermissionMode } from "./types";
@@ -282,7 +284,9 @@ export class AgentManager extends EventEmitter {
       group: opts.group ?? parent?.group,
     });
 
-    runtime.mode = startMode;
+    runtime.mode          = startMode;
+    runtime.onReset       = (summary) => this.resetContext(runtime, summary);
+    runtime.contextWindow = () => this.models.info(runtime.providerName, runtime.model).context;
     this.agents.set(id, runtime);
     this.bus.register(id);
     runtime.on("update", () => this.changed());
@@ -291,9 +295,21 @@ export class AgentManager extends EventEmitter {
     runtime.beforeTurn = () => {
       const msgs = this.bus.drain(id);
 
-      return msgs.length
+      const inbox = msgs.length
         ? MessageBus.format(msgs, (mid) => (mid === "user" ? "user" : (this.agents.get(mid)?.name ?? mid)))
         : "";
+
+      // A lead whose context is getting full is reminded about context_reset.
+      const window = runtime.contextWindow?.();
+
+      const nudge =
+        runtime.spec.role !== "helper" && contextLevel(runtime.contextTokens, window)
+          ? runtime.contextTokens / window! >= CONTEXT_WARN
+            ? `[MultiFox: your context is ${contextPercent(runtime.contextTokens, window)}% full. When you finish the current subtask, call context_reset with a full summary.]`
+            : ""
+          : "";
+
+      return [inbox, nudge].filter(Boolean).join("\n\n");
     };
 
     for (const w of warnings) {
@@ -320,6 +336,17 @@ export class AgentManager extends EventEmitter {
     }
 
     return runtime;
+  }
+
+  /** The `fast` alias, when it points at a model of the same provider (summaries then cost less). */
+  private compactModelFor(provider: string): string | undefined {
+    if (!this.config.aliases.fast) {
+      return undefined;
+    }
+
+    const fast = this.models.resolve("fast", provider);
+
+    return fast && fast.provider === provider && fast.model ? fast.model : undefined;
   }
 
   /** Create a provider session for an agent (when it starts, and when it moves to another provider). */
@@ -368,6 +395,9 @@ export class AgentManager extends EventEmitter {
       },
       agentDeny:         spec.tools.deny,
       maxTurns:          spec.maxTurns ?? this.config.limits.maxTurns,
+      contextWindow:     () => this.models.info(runtime.providerName, runtime.model).context,
+      compactAt:         this.config.limits.compactAt,
+      compactModel:      this.compactModelFor(ref.name),
       bash:              this.config.bash,
       requestPermission: (toolName, input) => this.requestPermission(runtime, toolName, input),
       checkWrite: (path) => {
@@ -471,8 +501,8 @@ export class AgentManager extends EventEmitter {
    * Start the agent's conversation over: a fresh provider session (same provider, model, mode
    * and tools) and an empty window. Nothing is carried over. The old transcript stays on disk.
    */
-  async clearSession(agent: AgentRuntime): Promise<void> {
-    if (agent.busy) {
+  async clearSession(agent: AgentRuntime, opts: { fromTurn?: boolean; keepTranscript?: boolean } = {}): Promise<void> {
+    if (agent.busy && !opts.fromTurn) {
       throw new Error(`${agent.name} is working. Wait for it to finish (or /stop it) before clearing`);
     }
 
@@ -486,7 +516,11 @@ export class AgentManager extends EventEmitter {
 
     await agent.session?.close().catch(() => undefined);
 
-    agent.resetConversation();
+    if (opts.keepTranscript) {
+      agent.resetModelContext();
+    } else {
+      agent.resetConversation();
+    }
 
     // The new session has not heard about the mode yet (its prompt travels with the first turn).
     const mode = agent.mode;
@@ -497,6 +531,36 @@ export class AgentManager extends EventEmitter {
 
     agent.attach(session);
     this.changed();
+  }
+
+  /**
+   * The agent asked for a fresh context (the context_reset tool): the checkpoint is saved next to
+   * its session log, the provider session restarts, and the checkpoint opens the next turn. The
+   * window keeps showing the whole conversation.
+   */
+  private async resetContext(agent: AgentRuntime, summary: string): Promise<void> {
+    const dir = agent.sessionDir;
+
+    if (dir) {
+      try {
+        writeFileSync(
+          join(dir, "checkpoint.md"),
+          `${summary}
+`,
+        );
+      } catch {
+        // the checkpoint still travels in the next prompt; the file is only a convenience
+      }
+    }
+
+    await this.clearSession(agent, { fromTurn: true, keepTranscript: true });
+
+    agent.handoff = `[Your own checkpoint from before a context reset. Everything else from earlier is gone; continue from this.]
+${summary}`;
+
+    agent.system(
+      `🦊 ${agent.name} reset its context and kept a checkpoint of about ${Math.ceil(summary.length / 4)} tokens`,
+    );
   }
 
   /** Look up the mode an agent starts in. A name asked for explicitly must exist; one from an agent file only warns. */
@@ -665,13 +729,19 @@ ${mode.prompt}`
           ? "You are a HELPER agent: focus on the task you were given, report progress, and finish with complete_task."
           : "You work directly with the user.";
 
+    // Order matters for prompt caching: what is identical for every agent comes first (providers
+    // cache the longest shared prefix), then what differs per agent, then the per-session state.
     return [
-      `# MultiFox\nYou are agent '${agent.name}' running inside MultiFox, a multi-agent harness. Other agents may work in parallel, possibly in the same repository.`,
-      role,
+      "# MultiFox\nYou run inside MultiFox, a multi-agent harness. Other agents may work in parallel, possibly in the same repository.",
       "Collaboration tools: list_agents, send_message, read_inbox, list_tasks, create_task, claim_task, complete_task, report_progress, lock_file, unlock_file.",
       "For questions about how MultiFox works or how to configure it, call multifox_docs instead of guessing.",
-      this.liveState(agent),
       "Call report_progress at meaningful milestones. Before editing a file that another agent might touch, take lock_file and release it when done.",
+      agent.spec.role === "helper"
+        ? ""
+        : "Keep your context small: when you finish a task-board item or a distinct subtask, or when told your context is over 60% full, call context_reset with a summary of the goal, decisions, files changed and what is left. Do not reset in the middle of a subtask.",
+      `You are agent '${agent.name}'.`,
+      role,
+      this.liveState(agent),
       `Working directory: ${agent.cwd}`,
       agent.spec.systemPrompt ?? "",
       agent.mode
