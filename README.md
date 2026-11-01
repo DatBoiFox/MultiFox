@@ -146,7 +146,7 @@ Every agent gets these tools, whatever its provider:
 | `list_tasks`, `create_task`, `claim_task`, `complete_task`, `report_progress` | Shared task board. Progress feeds the status board. |
 | `memory_read`, `memory_write` | Short notes shared by all agents of the project (`state/memory.md`). They are handed back after a context reset or handoff. |
 | `lock_file`, `unlock_file` | Advisory file locks. Write and edit tools refuse to change files another agent has locked. |
-| `delegate_task`, `wait_for_agent` | Leads only. Start a helper on any provider, optionally in its own git worktree, and collect its result. |
+| `delegate_task`, `wait_for_agent` | Leads only. Start a helper on any provider, optionally in its own git worktree, and collect its result. The helper gets only the brief you write (plus the optional `files` to start with and the shared notes), not your conversation, and answers in under 300 words; a longer answer is cut for you and saved in full under `.multifox/state/results/`. |
 
 To use worktrees, set `workspace: worktree` on an agent (or pass `--worktree`). The agent then works on branch `mfox/<agent>-<id>` under `.multifox/worktrees/`. Use `/diff <agent>` to review its changes and `/merge <agent> [--cleanup]` to merge them back.
 

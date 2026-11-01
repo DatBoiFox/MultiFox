@@ -29,3 +29,7 @@ Agents (except helpers) have a `context_reset(summary)` tool. They are told to c
 ## Shared notes
 
 All agents of a project share a short notes file, `.multifox/state/memory.md` (gitignored, capped at 6000 characters, about 1500 tokens). `memory_read` returns it and `memory_write` adds a one-line note signed with the agent's name (`mode: replace` rewrites it, to condense). Agents are told to read it when they start a task and to note decisions, conventions and findings, not progress. The notes are put in front of an agent after a `context_reset`, a `/handoff` and a provider switch, so what the team learned survives a fresh context. Helpers can read and write them too.
+
+## Small briefs for helpers
+
+`delegate_task` starts a helper with only what the lead writes in `prompt`, an optional `files` list of paths to start with, and the shared notes. The lead's conversation is never copied over. Helpers are asked for a final answer under 300 words, and an answer over 6000 characters is cut in the lead's context with a pointer to the whole text in `.multifox/state/results/<task>.md` (the same for `wait_for_agent`). A lead can open that file when it needs the detail.

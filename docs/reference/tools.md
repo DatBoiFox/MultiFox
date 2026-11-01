@@ -27,7 +27,7 @@ Every agent gets these, whatever its provider. `delegate_task` and `wait_for_age
 
 | Tool | What it does | Arguments |
 |---|---|---|
-| `delegate_task` | Spawn a helper agent (any provider) to do a task. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer. | `title`, `prompt`, `agent`, `provider`, `model`, `workspace`, `wait`, `files` |
+| `delegate_task` | Spawn a helper agent (any provider) to do a task. The helper does not see your conversation: put everything it needs in 'prompt' and list the paths it should start with in 'files'. It also gets the shared project notes. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer (long answers are cut, with the full text saved to a file). | `title`, `prompt`, `agent`, `provider`, `model`, `workspace`, `wait`, `files` |
 | `wait_for_agent` | Wait for a helper agent to finish its current work and return its last answer. | `agent` |
 
 ## File and shell tools

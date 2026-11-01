@@ -10,6 +10,25 @@ export interface DelegateArgs {
   model?: string;
   workspace?: "shared" | "worktree";
   wait?: boolean;
+
+  /** Files for the helper to start from. */
+  files?: string[];
+}
+
+/** A helper's answer longer than this is cut in the lead's context; the whole text is saved to a file. */
+export const HELPER_RESULT_CHARS = 6000;
+
+/** Cut a helper's answer to what the lead needs; the full text stays on disk when there is somewhere to put it. */
+export function capResult(manager: AgentManager, key: string, text: string | undefined): string {
+  const t = (text ?? "").trim();
+
+  if (t.length <= HELPER_RESULT_CHARS) {
+    return t || "(no result)";
+  }
+
+  const file = manager.saveResult(key, t);
+
+  return `${t.slice(0, HELPER_RESULT_CHARS)}\n[answer cut at ${HELPER_RESULT_CHARS} of ${t.length} characters${file ? `; the whole answer is in ${file}` : ""}]`;
 }
 
 /**
@@ -39,17 +58,23 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
   helper.task   = args.title;
   lead.system(`🦊 delegated ${task.id} "${args.title}" to ${helper.name} (${helper.providerName}:${helper.model})`);
 
+  const notes = manager.memory.handoffBlock();
+
   const brief = [
     `You are helper agent '${helper.name}', working for lead agent '${lead.name}'.`,
     `Task ${task.id}: ${args.title}`,
     "",
     args.prompt,
+    args.files?.length ? `\nStart with these files: ${args.files.join(", ")}` : "",
+    notes ? `\n${notes}` : "",
     "",
-    `Report progress with report_progress. When finished, call complete_task with id ${task.id} and a concise result, then reply with a summary.`,
+    `Report progress with report_progress. When finished, call complete_task with id ${task.id} and a concise result, then reply with a short final answer (under 300 words): what you did or found, the files you changed, and any open problem. Only that reply goes back to the lead, so leave out raw output.`,
     helper.worktree
       ? `You are working in your own git worktree (${helper.worktree.branch}); your changes will be merged by the lead/user.`
       : "",
-  ].join("\n");
+  ]
+    .filter((l, i, all) => l !== "" || all[i - 1] !== "")
+    .join("\n");
 
   helper.send(brief, lead.id);
 
@@ -72,7 +97,7 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
     `${helper.name} finished ${task.id} (${t?.status ?? "done"}).`,
     helper.worktree ? `Changes are on branch ${helper.worktree.branch}; the user can run /merge ${helper.name}.` : "",
     "",
-    result ?? "(no result)",
+    capResult(manager, task.id, result),
   ].join("\n");
 }
 

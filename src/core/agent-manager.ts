@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
 import { AGENT_NAME_RE, type Config, type McpServerDef, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
@@ -585,6 +585,24 @@ export class AgentManager extends EventEmitter {
 
     agent.attach(session);
     this.changed();
+  }
+
+  /** Keep the whole of a long helper answer on disk and return its path relative to the project, or undefined when nothing is persisted. */
+  saveResult(key: string, text: string): string | undefined {
+    if (!this.stateDir) {
+      return undefined;
+    }
+
+    try {
+      const file = join(this.stateDir, "results", `${key.replace(/[^\w.-]/g, "_")}.md`);
+
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${text}\n`);
+
+      return relative(this.paths.projectRoot, file).replace(/\\/g, "/");
+    } catch {
+      return undefined;
+    }
   }
 
   /**

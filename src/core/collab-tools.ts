@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PortableTool } from "./types";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
-import { delegate, spawnSubagent } from "./orchestrator";
+import { delegate, spawnSubagent, capResult } from "./orchestrator";
 import { answerDocs } from "../docs/search";
 
 /** The agents a subagent can be: every definition except leads, listed with what they are for. */
@@ -228,7 +228,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
       {
         name: "delegate_task",
         description:
-          "Spawn a helper agent (any provider) to do a task. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer.",
+          "Spawn a helper agent (any provider) to do a task. The helper does not see your conversation: put everything it needs in 'prompt' and list the paths it should start with in 'files'. It also gets the shared project notes. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer (long answers are cut, with the full text saved to a file).",
         shape: {
           title:     z.string(),
           prompt:    z.string(),
@@ -260,7 +260,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
 
           self.setState("thinking");
 
-          return `${a.name} finished:\n${result ?? "(no result)"}`;
+          return `${a.name} finished:\n${capResult(manager, `${a.name}-${a.id}`, result)}`;
         },
       },
     );
