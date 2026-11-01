@@ -25,3 +25,7 @@ Input tokens are most of the bill: every step of a turn sends the whole conversa
 ## Agents managing themselves
 
 Agents (except helpers) have a `context_reset(summary)` tool. They are told to call it after finishing a task-board item or subtask, and they get a reminder once their context passes 60%. The summary is saved as `checkpoint.md` in the session folder and starts the next turn; the window keeps showing the whole conversation.
+
+## Shared notes
+
+All agents of a project share a short notes file, `.multifox/state/memory.md` (gitignored, capped at 6000 characters, about 1500 tokens). `memory_read` returns it and `memory_write` adds a one-line note signed with the agent's name (`mode: replace` rewrites it, to condense). Agents are told to read it when they start a task and to note decisions, conventions and findings, not progress. The notes are put in front of an agent after a `context_reset`, a `/handoff` and a provider switch, so what the team learned survives a fresh context. Helpers can read and write them too.

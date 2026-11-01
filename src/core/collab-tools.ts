@@ -181,6 +181,26 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
       },
     },
     {
+      name: "memory_read",
+      description:
+        "Read the shared project notes: decisions, conventions and findings that all agents of this project keep. Read them when you start a task.",
+      shape: {},
+      async handler() {
+        return manager.memory.read() || "No project notes yet.";
+      },
+    },
+    {
+      name: "memory_write",
+      description:
+        "Add a short note to the shared project notes (one line: a decision and why, a convention, a finding other agents or you later will need). Do not log progress or what you did. With mode 'replace' the whole text is replaced, to condense the notes when they are full.",
+      shape: { text: z.string(), mode: z.enum(["append", "replace"]).optional() },
+      async handler({ text, mode }) {
+        const res = mode === "replace" ? manager.memory.replace(text) : manager.memory.append(text, self.name);
+
+        return res.ok ? `Saved. The notes are now ${res.text.length} characters.` : `Not saved: ${res.error}`;
+      },
+    },
+    {
       name: "lock_file",
       description:
         "Take an advisory lock on a file before editing it, so other agents do not edit it at the same time.",
@@ -217,6 +237,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
           model:     z.string().optional(),
           workspace: z.enum(["shared", "worktree"]).optional(),
           wait:      z.boolean().optional(),
+          files:     z.array(z.string()).optional(),
         },
         async handler(args) {
           return delegate(manager, self, args);

@@ -144,6 +144,7 @@ Every agent gets these tools, whatever its provider:
 |---|---|
 | `list_agents`, `send_message`, `read_inbox` | Message bus. Messages wake idle agents (with a limit) and are added to the start of the agent's next turn. |
 | `list_tasks`, `create_task`, `claim_task`, `complete_task`, `report_progress` | Shared task board. Progress feeds the status board. |
+| `memory_read`, `memory_write` | Short notes shared by all agents of the project (`state/memory.md`). They are handed back after a context reset or handoff. |
 | `lock_file`, `unlock_file` | Advisory file locks. Write and edit tools refuse to change files another agent has locked. |
 | `delegate_task`, `wait_for_agent` | Leads only. Start a helper on any provider, optionally in its own git worktree, and collect its result. |
 

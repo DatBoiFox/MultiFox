@@ -18,6 +18,8 @@ Every agent gets these, whatever its provider. `delegate_task` and `wait_for_age
 | `claim_task` | Claim an open task so other agents know you are working on it. | `id` |
 | `complete_task` | Mark a task done (or failed) with a short result summary. | `id`, `result`, `failed` |
 | `report_progress` | Report your progress (0-100) and what you are doing now. Shown on the status board. | `percent`, `note`, `task_id` |
+| `memory_read` | Read the shared project notes: decisions, conventions and findings that all agents of this project keep. Read them when you start a task. |  |
+| `memory_write` | Add a short note to the shared project notes (one line: a decision and why, a convention, a finding other agents or you later will need). Do not log progress or what you did. With mode 'replace' the whole text is replaced, to condense the notes when they are full. | `text`, `mode` |
 | `lock_file` | Take an advisory lock on a file before editing it, so other agents do not edit it at the same time. | `path` |
 | `unlock_file` | Release a file lock you hold. | `path` |
 
@@ -25,7 +27,7 @@ Every agent gets these, whatever its provider. `delegate_task` and `wait_for_age
 
 | Tool | What it does | Arguments |
 |---|---|---|
-| `delegate_task` | Spawn a helper agent (any provider) to do a task. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer. | `title`, `prompt`, `agent`, `provider`, `model`, `workspace`, `wait` |
+| `delegate_task` | Spawn a helper agent (any provider) to do a task. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer. | `title`, `prompt`, `agent`, `provider`, `model`, `workspace`, `wait`, `files` |
 | `wait_for_agent` | Wait for a helper agent to finish its current work and return its last answer. | `agent` |
 
 ## File and shell tools
