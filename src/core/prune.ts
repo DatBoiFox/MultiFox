@@ -7,7 +7,7 @@ export interface PrunableMessage extends ChatLike {
 }
 
 /** Marks a tool result that was replaced by a stub; pruning leaves these alone. */
-export const CLEARED_MARK = "[cleared · ";
+export const CLEARED_MARK = "[cleared";
 
 /** Results smaller than this are not worth a stub. */
 const MIN_TOKENS = 200;
@@ -84,8 +84,11 @@ function describeCall(call: CallInfo): string {
 
 const text = (m: PrunableMessage): string => (typeof m.content === "string" ? m.content : "");
 
-const stub = (call: CallInfo | undefined, content: string, why: string): string =>
-  `${CLEARED_MARK}${call ? describeCall(call) : "tool result"} · ~${estimateTokens(content)} tokens · ${why}]`;
+const stub = (call: CallInfo | undefined, content: string, why: string, id?: string): string =>
+  `${CLEARED_MARK}${id ? ` ${id}` : ""} · ${call ? describeCall(call) : "tool result"} · ~${estimateTokens(content)} tokens · ${why}]`;
+
+/** Keeps a copy of a cleared result and returns the id the stub points to (undefined: nothing was kept). */
+export type SaveCleared = (label: string, content: string) => string | undefined;
 
 const sameCall = (a: CallInfo, b: CallInfo) => a.name === b.name && JSON.stringify(a.args) === JSON.stringify(b.args);
 
@@ -95,17 +98,30 @@ const sameCall = (a: CallInfo, b: CallInfo) => a.name === b.name && JSON.stringi
  * repeated word for word is dropped wherever it sits, because the later copy says the same.
  * Never touches assistant text, user messages, or the call/result pairing, so the API still accepts the history.
  */
-export function pruneToolResults<T extends PrunableMessage>(messages: T[], keepTokens: number): PruneResult<T> {
+export function pruneToolResults<T extends PrunableMessage>(
+  messages: T[],
+  keepTokens: number,
+  save?: SaveCleared,
+): PruneResult<T> {
   const calls = callsById(messages);
   const out   = messages.slice();
   let cleared = 0;
   let saved   = 0;
 
-  const clear = (i: number, call: CallInfo | undefined, why: string) => {
+  const clear = (i: number, call: CallInfo | undefined, why: string, keep: boolean) => {
     const m       = out[i]!;
     const content = text(m);
-    const next    = stub(call, content, why);
-    const gain    = estimateTokens(content) - estimateTokens(next);
+
+    // A recalled result goes back to the id it came from instead of being stored twice.
+    const id =
+      !keep || !call
+        ? undefined
+        : call.name === "recall" && typeof call.args.id === "string"
+          ? call.args.id
+          : save?.(describeCall(call), content);
+
+    const next = stub(call, content, id ? `recall ${id} to get it back, or run the tool again` : why, id);
+    const gain = estimateTokens(content) - estimateTokens(next);
 
     if (gain <= 0) {
       return;
@@ -145,7 +161,7 @@ export function pruneToolResults<T extends PrunableMessage>(messages: T[], keepT
     const content = text(out[i]!);
 
     if (newest.some((n) => sameCall(n.call, call) && n.content === content)) {
-      clear(i, call, "the same result appears again later");
+      clear(i, call, "the same result appears again later", false);
     } else {
       newest.push({ call, content });
     }
@@ -168,7 +184,7 @@ export function pruneToolResults<T extends PrunableMessage>(messages: T[], keepT
     const call = eligible(out[i]!);
 
     if (call) {
-      clear(i, call, "cleared to save context; call the tool again if you need it");
+      clear(i, call, "run the tool again if you need it", true);
     }
   }
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tempEnv, fakeOpenAI } from "./helpers";
 import { loadConfig } from "../src/config/loader";
@@ -12,7 +13,15 @@ import { cacheShare } from "../src/tui/DenView";
 import { topicOffer, phaseOffer } from "../src/commands/handoff";
 import { createCollabTools } from "../src/core/collab-tools";
 import type { AgentSnapshot } from "../src/core/types";
-import { compactionCut, renderForSummary, summaryMessage, summaryOf, summaryInput } from "../src/core/compact";
+import {
+  compactionCut,
+  renderForSummary,
+  summaryMessage,
+  summaryOf,
+  summaryRecallIds,
+  summaryInput,
+} from "../src/core/compact";
+import { ContextStore, recallTool } from "../src/core/context-store";
 import { pruneToolResults, CLEARED_MARK, type PrunableMessage } from "../src/core/prune";
 
 let env: ReturnType<typeof tempEnv> | undefined;
@@ -202,6 +211,128 @@ describe("pruneToolResults", () => {
   });
 });
 
+describe("cleared context is kept and can be recalled", () => {
+  const dirs: string[] = [];
+
+  const store = () => {
+    const d = mkdtempSync(join(tmpdir(), "mfox-ctx-"));
+
+    dirs.push(d);
+
+    return new ContextStore(join(d, "context"));
+  };
+
+  afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+  it("saves, reads, lists and searches entries, and keeps numbering across instances", () => {
+    const a   = store();
+    const id1 = a.save("tool", "read_file src/a.ts", "alpha\nneedle here\nomega");
+    const id2 = a.save("messages", "2 earlier messages", "nothing special");
+
+    expect([id1, id2]).toEqual(["c1", "c2"]);
+    expect(a.get("c1")!.content).toContain("needle");
+    expect(a.get("../etc/passwd")).toBeUndefined();
+    expect(a.get("c9")).toBeUndefined();
+    expect(a.search("NEEDLE").map((r) => r.entry.id)).toEqual(["c1"]);
+    expect(a.search("NEEDLE")[0]!.hits).toEqual(["needle here"]);
+    expect(a.search("earlier").map((r) => r.entry.id)).toEqual(["c2"]); // label match
+
+    const again = new ContextStore((a as any).dir);
+
+    expect(again.save("tool", "x", "y")).toBe("c3");
+  });
+
+  it("the recall tool returns an entry in parts, searches, lists, and explains a miss", async () => {
+    const s = store();
+
+    s.save("tool", "read_file big.txt", "0123456789".repeat(10));
+
+    const tool = recallTool(s);
+
+    expect(await tool.handler({})).toContain("c1 · read_file big.txt");
+
+    const part = await tool.handler({ id: "c1", limit: 30 });
+
+    expect(part).toContain("0123456789".repeat(3));
+    expect(part).toContain("70 more chars; call recall with offset 30");
+    expect(await tool.handler({ id: "c1", offset: 90 })).toContain("0123456789");
+    expect(await tool.handler({ query: "012" })).toContain("c1 · read_file big.txt");
+    expect(await tool.handler({ query: "zzz" })).toContain("No cleared item");
+    expect(await tool.handler({ id: "c7" })).toContain("Nothing stored under 'c7'. Stored: c1.");
+  });
+
+  it("pruning stores each cleared result and puts its id in the stub, but not what it merely dropped as a repeat", () => {
+    const saved: [string, string][] = [];
+
+    const save = (label: string, content: string) => {
+      saved.push([label, content]);
+
+      return `c${saved.length}`;
+    };
+
+    const call = (id: string, name: string, args: object) => ({
+      role:       "assistant",
+      content:    null,
+      tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+    });
+
+    const res = (id: string, c: string) => ({ role: "tool", tool_call_id: id, content: c });
+
+    const m = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "go" },
+      call("1", "read_file", { path: "a.ts" }),
+      res("1", "a".repeat(4000)),
+      call("2", "read_file", { path: "a.ts" }),
+      res("2", "a".repeat(4000)),
+      call("3", "grep", { pattern: "x" }),
+      res("3", "g".repeat(4000)),
+      { role: "assistant", content: "done" },
+      { role: "user", content: "next" },
+    ];
+
+    const out = pruneToolResults(m, 50, save);
+
+    expect(saved).toHaveLength(2); // the repeat (call 1) was dropped without a copy
+    expect(out.messages[3]!.content).toContain("appears again later");
+    expect(out.messages[5]!.content).toContain("[cleared c1 · read_file a.ts");
+    expect(out.messages[5]!.content).toContain("recall c1");
+    expect(out.messages[7]!.content).toContain("[cleared c2 · grep x");
+    expect(saved[0]![1]).toBe("a".repeat(4000));
+  });
+
+  it("clearing a recalled result points back at the same id instead of storing it again", () => {
+    const save = () => {
+      throw new Error("must not store again");
+    };
+
+    const m = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "go" },
+      {
+        role:       "assistant",
+        content:    null,
+        tool_calls: [{ id: "1", type: "function", function: { name: "recall", arguments: '{"id":"c4"}' } }],
+      },
+      { role: "tool", tool_call_id: "1", content: "r".repeat(4000) },
+      { role: "user", content: "next" },
+    ];
+
+    const out = pruneToolResults(m, 50, save);
+
+    expect(out.messages[3]!.content).toContain("[cleared c4 · recall");
+  });
+
+  it("a summary message lists the stored copies and still round-trips", () => {
+    const msg = summaryMessage("## Goal\nship it", ["c1", "c4"]);
+
+    expect(msg.content).toContain("[Details kept on disk: recall c1, c4]");
+    expect(summaryOf(msg)).toBe("## Goal\nship it");
+    expect(summaryRecallIds(msg)).toEqual(["c1", "c4"]);
+    expect(summaryRecallIds(summaryMessage("x"))).toEqual([]);
+  });
+});
+
 describe("openai-compat context handling", () => {
   function tempProject(): string {
     env ??= tempEnv();
@@ -321,6 +452,57 @@ describe("openai-compat context handling", () => {
     const idx = last.messages.findIndex((x: any) => x.role === "tool");
 
     expect(last.messages[idx - 1].tool_calls[0].id).toBe(last.messages[idx].tool_call_id);
+  });
+
+  it("keeps cleared output on disk, and the agent can recall it", async () => {
+    writeFileSync(join(tempProject(), "big.txt"), "line of file content\n".repeat(200));
+
+    server = await fakeOpenAI((body) => {
+      const last = body.messages.at(-1);
+
+      if (last.role === "user" && String(last.content).startsWith("read")) {
+        return { toolCalls: [{ name: "read_file", args: { path: "big.txt" } }] };
+      }
+
+      if (last.role === "user" && String(last.content).startsWith("recall")) {
+        return { toolCalls: [{ name: "recall", args: { id: "c1" } }] };
+      }
+
+      return { text: "ok" };
+    });
+
+    const m = setup({ modelInfo: { "fake/fake-model": { context: 2000 } }, limits: { compactAt: 0 } });
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake" });
+
+    for (const q of ["read big.txt", "thanks", "recall that file"]) {
+      a.send(q);
+      await a.waitForIdle();
+    }
+
+    const stored = join(a.sessionDir!, "context", "c1.json");
+
+    expect(JSON.parse(readFileSync(stored, "utf8")).content).toContain("line of file content");
+
+    const stub = JSON.stringify(
+      server.requests.find((r) => JSON.stringify(r.messages).includes("[cleared c1"))?.messages,
+    );
+
+    expect(stub).toContain("recall c1 to get it back");
+
+    // the recall call itself ran without asking (permissions are the default `ask`) and returned the file
+    const last  = server.requests.at(-1)!;
+    const tools = last.messages.filter((x: any) => x.role === "tool");
+
+    expect(tools.at(-1).content).toContain("line of file content");
+    expect(readdirSync(join(a.sessionDir!, "context"))).toContain("c1.json");
   });
 
   it("does not prune when pruneAt is 0", async () => {

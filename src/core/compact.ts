@@ -46,13 +46,13 @@ export function compactionCut(messages: ChatLike[], keepTokens: number): number 
 
 const PER_MESSAGE_CHARS = 2_500;
 
-const clip = (s: string) =>
-  s.length > PER_MESSAGE_CHARS
-    ? `${s.slice(0, PER_MESSAGE_CHARS * 0.6)}\n…[cut]…\n${s.slice(-PER_MESSAGE_CHARS * 0.4)}`
-    : s;
+const clipTo = (s: string, max: number) =>
+  s.length > max ? `${s.slice(0, max * 0.6)}\n…[cut]…\n${s.slice(-max * 0.4)}` : s;
 
-/** Plain-text rendering of the part to summarize, with long tool output clipped. */
-export function renderForSummary(messages: ChatLike[]): string {
+/** Plain-text rendering of the part to summarize, each message clipped to `maxChars`. */
+export function renderForSummary(messages: ChatLike[], maxChars = PER_MESSAGE_CHARS): string {
+  const clip = (s: string) => clipTo(s, maxChars);
+
   return messages
     .map((m) => {
       if (m.role === "user") {
@@ -85,17 +85,26 @@ export const SUMMARY_INSTRUCTIONS =
 const SUMMARY_PREFIX =
   "[Summary of the earlier conversation, written by the harness to save context. Treat it as what happened so far.]\n";
 
-/** The message that replaces the summarized part. */
-export const summaryMessage = (summary: string): { role: "user"; content: string } => ({
+const RECALL_FOOTER = /\n\n\[Details kept on disk: recall ([^\]]+)\]$/;
+
+/** The message that replaces the summarized part. `recallIds` name the stored copies of what it replaced. */
+export const summaryMessage = (summary: string, recallIds: string[] = []): { role: "user"; content: string } => ({
   role:    "user",
-  content: `${SUMMARY_PREFIX}${summary.trim()}`,
+  content: `${SUMMARY_PREFIX}${summary.trim()}${recallIds.length ? `\n\n[Details kept on disk: recall ${recallIds.join(", ")}]` : ""}`,
 });
 
 /** The summary text inside a message made by summaryMessage, or undefined for any other message. */
 export function summaryOf(m: ChatLike): string | undefined {
-  return m.role === "user" && typeof m.content === "string" && m.content.startsWith(SUMMARY_PREFIX)
-    ? m.content.slice(SUMMARY_PREFIX.length)
-    : undefined;
+  if (m.role !== "user" || typeof m.content !== "string" || !m.content.startsWith(SUMMARY_PREFIX)) {
+    return undefined;
+  }
+
+  return m.content.slice(SUMMARY_PREFIX.length).replace(RECALL_FOOTER, "");
+}
+
+/** The stored-copy ids a summary message points to. */
+export function summaryRecallIds(m: ChatLike): string[] {
+  return typeof m.content === "string" ? (RECALL_FOOTER.exec(m.content)?.[1]?.split(", ") ?? []) : [];
 }
 
 /** What the summarizer reads: the old summary (if any) to update, plus the messages since. */

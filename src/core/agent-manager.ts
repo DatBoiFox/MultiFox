@@ -445,6 +445,7 @@ export class AgentManager extends EventEmitter {
       contextWindow:     () => this.models.info(runtime.providerName, runtime.model).context,
       compactAt:         this.config.limits.compactAt,
       pruneAt:           this.config.limits.pruneAt,
+      sessionDir:        runtime.sessionDir,
       compactModel:      this.compactModelFor(ref.name),
       bash:              this.config.bash,
       requestPermission: (toolName, input) => this.requestPermission(runtime, toolName, input),

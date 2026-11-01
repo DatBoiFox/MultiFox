@@ -15,11 +15,14 @@ import {
   renderForSummary,
   summaryMessage,
   summaryOf,
+  summaryRecallIds,
   summaryInput,
   SUMMARY_INSTRUCTIONS,
   messageTokens,
 } from "../core/compact";
 import { pruneToolResults } from "../core/prune";
+import { ContextStore, recallTool } from "../core/context-store";
+import { join } from "node:path";
 
 function client(def: ProviderDef): OpenAI {
   return new OpenAI({
@@ -48,12 +51,16 @@ class OpenAICompatSession implements ProviderSession {
   private lazyMcp: boolean;
   private loadedMcp = new Set<string>();
 
+  /** Copies of what pruning and compaction removed, for the `recall` tool. */
+  private store?: ContextStore;
+
   constructor(
     private ctx: ProviderContext,
     private mcp: McpPool,
   ) {
     this.api   = client(ctx.def);
-    this.tools = [...builtinTools(ctx), ...ctx.tools];
+    this.store = ctx.sessionDir ? new ContextStore(join(ctx.sessionDir, "context")) : undefined;
+    this.tools = [...builtinTools(ctx), ...ctx.tools, ...(this.store ? [recallTool(this.store)] : [])];
 
     this.lazyMcp =
       mcp.tools.reduce((n, t) => n + JSON.stringify(t.inputSchema).length + t.description.length, 0) >
@@ -326,7 +333,11 @@ ${mcpCatalog(mcpTools)}`,
     const pruneAt  = this.ctx.pruneAt ?? PRUNE_AT;
 
     if (pruneAt && size >= window * pruneAt) {
-      const res = pruneToolResults(this.messages, Math.floor(window * 0.25));
+      const res = pruneToolResults(
+        this.messages,
+        Math.floor(window * 0.25),
+        this.store && ((label, content) => this.store!.save("tool", label, content)),
+      );
 
       if (res.cleared) {
         this.messages   = res.messages;
@@ -369,17 +380,16 @@ ${mcpCatalog(mcpTools)}`,
     const before = this.messages.reduce((n, m) => n + messageTokens(m), 0);
 
     // An earlier summary is updated, not summarized again as plain text, so details do not drift away.
-    const previous = this.messages[1] ? summaryOf(this.messages[1]) : undefined;
+    const previous   = this.messages[1] ? summaryOf(this.messages[1]) : undefined;
+    const older      = this.messages[1] ? summaryRecallIds(this.messages[1]) : [];
+    const summarized = this.messages.slice(previous === undefined ? 1 : 2, cut);
 
     const res = await this.api.chat.completions.create(
       {
         model: this.ctx.compactModel ?? model,
         messages: [
           { role: "system", content: SUMMARY_INSTRUCTIONS },
-          {
-            role:    "user",
-            content: summaryInput(previous, renderForSummary(this.messages.slice(previous === undefined ? 1 : 2, cut))),
-          },
+          { role: "user", content: summaryInput(previous, renderForSummary(summarized)) },
         ],
       },
       { signal: this.abort.signal },
@@ -391,7 +401,18 @@ ${mcpCatalog(mcpTools)}`,
       throw new Error("the model returned no summary");
     }
 
-    this.messages   = [this.messages[0]!, summaryMessage(summary), ...this.messages.slice(cut)];
+    const stored = this.store?.save(
+      "messages",
+      `${summarized.length} earlier messages, as they were before the summary`,
+      renderForSummary(summarized, Infinity),
+    );
+
+    this.messages = [
+      this.messages[0]!,
+      summaryMessage(summary, stored ? [...older, stored] : older),
+      ...this.messages.slice(cut),
+    ];
+
     this.lastPrompt = 0;
 
     const after = this.messages.reduce((n, m) => n + messageTokens(m), 0);
