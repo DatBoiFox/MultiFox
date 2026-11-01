@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv, fakeOpenAI } from "./helpers";
 import { loadConfig } from "../src/config/loader";
@@ -12,7 +12,8 @@ import { cacheShare } from "../src/tui/DenView";
 import { topicOffer, phaseOffer } from "../src/commands/handoff";
 import { createCollabTools } from "../src/core/collab-tools";
 import type { AgentSnapshot } from "../src/core/types";
-import { compactionCut, renderForSummary, summaryMessage } from "../src/core/compact";
+import { compactionCut, renderForSummary, summaryMessage, summaryOf, summaryInput } from "../src/core/compact";
+import { pruneToolResults, CLEARED_MARK, type PrunableMessage } from "../src/core/prune";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
@@ -113,9 +114,104 @@ describe("compactionCut", () => {
   });
 });
 
+describe("pruneToolResults", () => {
+  const call = (id: string, name: string, args: object) => ({
+    role:       "assistant",
+    content:    null,
+    tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+  });
+
+  const result = (id: string, n: number, ch = "x") => ({ role: "tool", tool_call_id: id, content: ch.repeat(n) });
+  const user   = (t: string) => ({ role: "user", content: t });
+
+  type M = { role: string; content: string | null; tool_calls?: PrunableMessage["tool_calls"]; tool_call_id?: string };
+
+  const history = (): M[] => [
+    { role: "system", content: "sys" },
+    user("first"),
+    call("1", "read_file", { path: "src/a.ts" }),
+    result("1", 4000),
+    call("2", "write_file", { path: "src/a.ts", content: "..." }),
+    result("2", 4000, "w"),
+    { role: "assistant", content: "done" },
+    user("second"),
+    call("3", "grep", { pattern: "foo" }),
+    result("3", 4000, "g"),
+  ];
+
+  it("stubs old tool output, keeps the current turn and write results, and keeps pairing intact", () => {
+    const before                       = history();
+    const { messages, cleared, saved } = pruneToolResults(before, 100);
+
+    expect(cleared).toBe(1);
+    expect(saved).toBeGreaterThan(900);
+    expect(messages).toHaveLength(before.length);
+    expect(messages[3]!.content).toContain(CLEARED_MARK);
+    expect(messages[3]!.content).toContain("read_file src/a.ts");
+    expect(messages[3]!.tool_call_id).toBe("1");
+    expect(messages[5]!.content).toBe(before[5]!.content);
+    expect(messages[9]!.content).toBe(before[9]!.content);
+    expect(before[3]!.content).toHaveLength(4000);
+  });
+
+  it("is idempotent", () => {
+    const once  = pruneToolResults(history(), 100);
+    const twice = pruneToolResults(once.messages, 100);
+
+    expect(twice.cleared).toBe(0);
+    expect(twice.messages).toEqual(once.messages);
+  });
+
+  it("drops an older result that an identical later call repeated, even inside the tail", () => {
+    const m = [
+      { role: "system", content: "sys" },
+      user("go"),
+      call("1", "read_file", { path: "a.ts" }),
+      result("1", 4000),
+      call("2", "read_file", { path: "a.ts" }),
+      result("2", 4000),
+    ];
+
+    const { messages, cleared } = pruneToolResults(m, 100_000);
+
+    expect(cleared).toBe(1);
+    expect(messages[3]!.content).toContain("appears again later");
+    expect(messages[5]!.content).toHaveLength(4000);
+  });
+
+  it("keeps both when the file changed between reads", () => {
+    const m = [
+      { role: "system", content: "sys" },
+      user("go"),
+      call("1", "read_file", { path: "a.ts" }),
+      result("1", 4000, "a"),
+      call("2", "read_file", { path: "a.ts" }),
+      result("2", 4000, "b"),
+    ];
+
+    expect(pruneToolResults(m, 100_000).cleared).toBe(0);
+  });
+
+  it("round-trips a summary so the next compaction can update it", () => {
+    const msg = summaryMessage("## Goal\nship it");
+
+    expect(summaryOf(msg)).toBe("## Goal\nship it");
+    expect(summaryOf({ role: "user", content: "hello" })).toBeUndefined();
+    expect(summaryInput("old", "new stuff")).toBe("PREVIOUS SUMMARY:\nold\n\nNEW MESSAGES:\nnew stuff");
+    expect(summaryInput(undefined, "new stuff")).toBe("new stuff");
+  });
+});
+
 describe("openai-compat context handling", () => {
+  function tempProject(): string {
+    env ??= tempEnv();
+    mkdirSync(env.project, { recursive: true });
+
+    return env.project;
+  }
+
   function setup(overrides: Record<string, unknown> = {}) {
-    env = tempEnv();
+    env ??= tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
 
     const { config, paths } = loadConfig(env.project, overrides);
@@ -183,6 +279,71 @@ describe("openai-compat context handling", () => {
     expect(last.messages[0].role).toBe("system");
     expect(joined).toContain("third");
     expect(a.transcript.some((e) => e.text.includes("Compacted the conversation"))).toBe(true);
+  });
+
+  const readScript = (body: any) => {
+    const last = body.messages.at(-1);
+
+    if (last.role === "user" && String(last.content).startsWith("read")) {
+      return { toolCalls: [{ name: "read_file", args: { path: "big.txt" } }] };
+    }
+
+    return { text: "ok" };
+  };
+
+  it("clears old tool output when the context passes pruneAt, keeping calls and results paired", async () => {
+    writeFileSync(join(tempProject(), "big.txt"), "line of file content\n".repeat(200));
+    server = await fakeOpenAI(readScript);
+
+    const m = setup({ modelInfo: { "fake/fake-model": { context: 2000 } }, limits: { compactAt: 0 } });
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake", permissions: "yolo" });
+
+    for (const q of ["read big.txt", "thanks", "and now?"]) {
+      a.send(q);
+      await a.waitForIdle();
+    }
+
+    const last   = server.requests.at(-1)!;
+    const joined = JSON.stringify(last.messages);
+
+    expect(joined).toContain(CLEARED_MARK);
+    expect(joined).not.toContain("line of file content");
+    expect(a.transcript.some((e) => e.text.includes("Cleared 1 old tool result"))).toBe(true);
+
+    const idx = last.messages.findIndex((x: any) => x.role === "tool");
+
+    expect(last.messages[idx - 1].tool_calls[0].id).toBe(last.messages[idx].tool_call_id);
+  });
+
+  it("does not prune when pruneAt is 0", async () => {
+    writeFileSync(join(tempProject(), "big.txt"), "line of file content\n".repeat(200));
+    server = await fakeOpenAI(readScript);
+
+    const m = setup({ modelInfo: { "fake/fake-model": { context: 2000 } }, limits: { compactAt: 0, pruneAt: 0 } });
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake", permissions: "yolo" });
+
+    for (const q of ["read big.txt", "thanks"]) {
+      a.send(q);
+      await a.waitForIdle();
+    }
+
+    expect(JSON.stringify(server.requests.at(-1)!.messages)).toContain("line of file content");
   });
 
   it("does not compact when compactAt is 0", async () => {

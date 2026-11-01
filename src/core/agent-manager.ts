@@ -444,6 +444,7 @@ export class AgentManager extends EventEmitter {
       maxTurns:          spec.maxTurns ?? this.config.limits.maxTurns,
       contextWindow:     () => this.models.info(runtime.providerName, runtime.model).context,
       compactAt:         this.config.limits.compactAt,
+      pruneAt:           this.config.limits.pruneAt,
       compactModel:      this.compactModelFor(ref.name),
       bash:              this.config.bash,
       requestPermission: (toolName, input) => this.requestPermission(runtime, toolName, input),

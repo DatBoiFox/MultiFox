@@ -4,7 +4,7 @@ import { estimateTokens } from "./tokens";
 export interface ChatLike {
   role: string;
   content?: unknown;
-  tool_calls?: ReadonlyArray<{ type?: string; function?: { name: string; arguments: string } }>;
+  tool_calls?: ReadonlyArray<{ id?: string; type?: string; function?: { name: string; arguments: string } }>;
 }
 
 const text = (m: ChatLike): string =>
@@ -75,12 +75,30 @@ export function renderForSummary(messages: ChatLike[]): string {
 
 export const SUMMARY_INSTRUCTIONS =
   "You compress a coding-agent conversation so work can continue with a much smaller context. " +
-  "Write a dense summary of the conversation below: the user's goal and constraints, decisions made and why, " +
-  "files read or changed (with paths), commands run and their outcomes, errors still open, and the next steps. " +
-  "Keep exact names, paths and numbers. Do not add anything that is not in the conversation. No preamble.";
+  "Write the summary under exactly these headings, leaving a heading out only when it has nothing to say:\n" +
+  "## Goal\n## Constraints (user rules, things not to do)\n## Decisions (what was chosen and why)\n" +
+  "## Files (paths read or changed, and what changed)\n## Commands (run, with outcome)\n## Open problems\n## Next steps\n" +
+  "Keep exact names, paths and numbers. Do not add anything that is not in the conversation. No preamble. " +
+  "If a PREVIOUS SUMMARY is given, update it with the NEW MESSAGES: keep everything still true, drop what is finished or obsolete, " +
+  "and never lose a constraint unless the user withdrew it.";
+
+const SUMMARY_PREFIX =
+  "[Summary of the earlier conversation, written by the harness to save context. Treat it as what happened so far.]\n";
 
 /** The message that replaces the summarized part. */
 export const summaryMessage = (summary: string): { role: "user"; content: string } => ({
   role:    "user",
-  content: `[Summary of the earlier conversation, written by the harness to save context. Treat it as what happened so far.]\n${summary.trim()}`,
+  content: `${SUMMARY_PREFIX}${summary.trim()}`,
 });
+
+/** The summary text inside a message made by summaryMessage, or undefined for any other message. */
+export function summaryOf(m: ChatLike): string | undefined {
+  return m.role === "user" && typeof m.content === "string" && m.content.startsWith(SUMMARY_PREFIX)
+    ? m.content.slice(SUMMARY_PREFIX.length)
+    : undefined;
+}
+
+/** What the summarizer reads: the old summary (if any) to update, plus the messages since. */
+export function summaryInput(previous: string | undefined, rendered: string): string {
+  return previous ? `PREVIOUS SUMMARY:\n${previous}\n\nNEW MESSAGES:\n${rendered}` : rendered;
+}

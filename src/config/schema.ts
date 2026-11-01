@@ -192,8 +192,18 @@ export const ConfigSchema = z.object({
 
       /** Share of the context window (0..1) at which MultiFox-run providers summarize older turns; 0 turns it off. */
       compactAt: z.number().min(0).max(1).default(0.75),
+
+      /** Share of the window (0..1) at which MultiFox-run providers clear old tool output (file reads, searches, command output); 0 turns it off. */
+      pruneAt: z.number().min(0).max(1).default(0.5),
     })
-    .default({ maxConcurrentAgents: 8, maxDelegationDepth: 2, lockTtlSeconds: 600, maxTurns: 50, compactAt: 0.75 }),
+    .default({
+      maxConcurrentAgents: 8,
+      maxDelegationDepth:  2,
+      lockTtlSeconds:      600,
+      maxTurns:            50,
+      compactAt:           0.75,
+      pruneAt:             0.5,
+    }),
   keybinds: z.record(z.string(), z.string()).default({}),
   bash: z
     .object({

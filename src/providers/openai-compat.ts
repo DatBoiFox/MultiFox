@@ -9,8 +9,17 @@ import { runPortable, toJsonSchema } from "./portable";
 import { decide, denyReason } from "./policy";
 import { McpPool, LAZY_SCHEMA_CHARS, mcpCatalog, matchMcpTools } from "../mcp/client";
 import { z } from "zod";
-import { trimOutput, COMPACT_AT } from "../core/tokens";
-import { compactionCut, renderForSummary, summaryMessage, SUMMARY_INSTRUCTIONS, messageTokens } from "../core/compact";
+import { trimOutput, COMPACT_AT, PRUNE_AT } from "../core/tokens";
+import {
+  compactionCut,
+  renderForSummary,
+  summaryMessage,
+  summaryOf,
+  summaryInput,
+  SUMMARY_INSTRUCTIONS,
+  messageTokens,
+} from "../core/compact";
+import { pruneToolResults } from "../core/prune";
 
 function client(def: ProviderDef): OpenAI {
   return new OpenAI({
@@ -304,21 +313,37 @@ ${mcpCatalog(mcpTools)}`,
     return res.output;
   }
 
-  /** Summarize older turns once the context nears the window. */
+  /** Keep the context under the window: clear old tool output first, summarize older turns if that is not enough. */
   private async compactIfNeeded(model: string): Promise<void> {
-    const at     = this.ctx.compactAt ?? COMPACT_AT;
     const window = this.ctx.contextWindow?.();
 
-    if (!at || !window) {
+    if (!window) {
       return;
     }
 
-    const size = Math.max(
-      this.lastPrompt,
-      this.messages.reduce((n, m) => n + messageTokens(m), 0),
-    );
+    const estimate = () => this.messages.reduce((n, m) => n + messageTokens(m), 0);
+    let size       = Math.max(this.lastPrompt, estimate());
+    const pruneAt  = this.ctx.pruneAt ?? PRUNE_AT;
 
-    if (size < window * at) {
+    if (pruneAt && size >= window * pruneAt) {
+      const res = pruneToolResults(this.messages, Math.floor(window * 0.25));
+
+      if (res.cleared) {
+        this.messages   = res.messages;
+        this.lastPrompt = Math.max(0, this.lastPrompt - res.saved);
+        size            = Math.max(this.lastPrompt, estimate());
+
+        this.ctx.notice?.(
+          `✂ Cleared ${res.cleared} old tool result${res.cleared > 1 ? "s" : ""} (~${res.saved} tokens); the agent can run them again`,
+        );
+
+        this.ctx.emit({ type: "context", tokens: size });
+      }
+    }
+
+    const at = this.ctx.compactAt ?? COMPACT_AT;
+
+    if (!at || size < window * at) {
       return;
     }
 
@@ -343,12 +368,18 @@ ${mcpCatalog(mcpTools)}`,
 
     const before = this.messages.reduce((n, m) => n + messageTokens(m), 0);
 
+    // An earlier summary is updated, not summarized again as plain text, so details do not drift away.
+    const previous = this.messages[1] ? summaryOf(this.messages[1]) : undefined;
+
     const res = await this.api.chat.completions.create(
       {
         model: this.ctx.compactModel ?? model,
         messages: [
           { role: "system", content: SUMMARY_INSTRUCTIONS },
-          { role: "user", content: renderForSummary(this.messages.slice(1, cut)) },
+          {
+            role:    "user",
+            content: summaryInput(previous, renderForSummary(this.messages.slice(previous === undefined ? 1 : 2, cut))),
+          },
         ],
       },
       { signal: this.abort.signal },

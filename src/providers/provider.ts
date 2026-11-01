@@ -40,6 +40,9 @@ export interface ProviderContext {
   /** Share of the window (0..1) at which the provider compacts its own history; 0 = never. */
   compactAt?: number;
 
+  /** Share of the window (0..1) at which the provider clears old tool output; 0 = never. */
+  pruneAt?: number;
+
   /** Cheaper model of the same provider for summaries (the `fast` alias), when there is one. */
   compactModel?: string;
   bash: { shell?: string; timeoutMs: number; passSecrets?: boolean };
