@@ -250,3 +250,102 @@ describe("rewind and branch", () => {
     });
   });
 });
+
+describe("helper context budgets", () => {
+  function setup(limits: Record<string, unknown> = {}) {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, {
+      modelInfo: { "fake/fake-model": { context: 1000 } },
+      limits,
+    } as Record<string, unknown>);
+
+    manager = new AgentManager(config, paths, env.project);
+
+    return manager;
+  }
+
+  const withServer = async (m: AgentManager) => {
+    server = await fakeOpenAI(() => ({ text: "ok" }));
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+  };
+
+  it("gives helpers half the window by default and leaves leads alone", async () => {
+    const m = setup();
+
+    await withServer(m);
+
+    const lead   = await m.spawn({ agent: "fake", name: "boss", role: "solo" });
+    const helper = await m.spawn({ agent: "fake", name: "worker", role: "helper" });
+
+    expect(lead.snapshot().contextWindow).toBe(1000);
+    expect(lead.snapshot().contextBudgeted).toBeUndefined();
+    expect(helper.snapshot().contextWindow).toBe(500);
+    expect(helper.snapshot().contextBudgeted).toBe(true);
+  });
+
+  it("can be tuned or switched off", async () => {
+    const m = setup({ helperContextShare: 0.25 });
+
+    await withServer(m);
+    expect((await m.spawn({ agent: "fake", name: "a", role: "helper" })).snapshot().contextWindow).toBe(250);
+
+    for (const off of [0, 1]) {
+      const m2 = setup({ helperContextShare: off });
+
+      await withServer(m2);
+
+      const h = await m2.spawn({ agent: "fake", name: "b", role: "helper" });
+
+      expect(h.snapshot().contextWindow).toBe(1000);
+      expect(h.snapshot().contextBudgeted).toBeUndefined();
+    }
+  });
+
+  it("does not claim a budget for providers MultiFox cannot enforce it on", async () => {
+    const m      = setup();
+    const helper = await m.spawn({ agent: "mock", name: "mocky", role: "helper" });
+
+    expect(helper.snapshot().contextBudgeted).toBeUndefined();
+  });
+
+  it("makes a helper compact earlier than a lead on the same window", async () => {
+    // 1000-token window: a lead compacts at 750, a helper (budget 500) at 375.
+    let summaries = 0;
+
+    server = await fakeOpenAI((body) => {
+      if (!body.stream) {
+        summaries++;
+
+        return { text: "SUMMARY" };
+      }
+
+      return { text: "reply ".repeat(120) };
+    });
+
+    const m = setup({ pruneAt: 0 });
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const helper = await m.spawn({ agent: "fake", name: "worker", role: "helper" });
+
+    for (const p of ["one", "two", "three", "four"]) {
+      helper.send(p);
+      await helper.waitForIdle();
+    }
+
+    expect(summaries).toBeGreaterThan(0);
+  });
+});

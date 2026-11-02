@@ -41,3 +41,9 @@ All agents of a project share a short notes file, `.multifox/state/memory.md` (g
 - The earlier conversation is carried into the next prompt as text, the same way a model switch does it, so tool output from earlier turns is not replayed.
 - `/branch [turn]` starts a second agent (`<name>-branch`, or `--name x`) from the conversation up to before that turn, or all of it, with the same provider, model and mode. The original is untouched, so you can try two approaches side by side. An agent with its own worktree gets a fresh one: the original's file changes are not in it.
 - Both need an idle agent.
+
+## Context budgets in teams
+
+Helpers do one focused job, so they get a smaller context budget than the lead. With `limits.helperContextShare` (default `0.5`) a helper may use half of its model's window: pruning, compaction and the `ctx` percentage all count against that smaller number. Set it to `0` or `1` to give helpers the whole window. The budget applies to OpenAI-compatible providers, where MultiFox runs the agent loop; Claude and Copilot manage their own context and are not limited.
+
+The status board (`S`) has a `CTX` column for every agent and a line naming the agents that hold the most context right now, so you can see which one to `/compact`, `/handoff` or `/clear`. A `*` after a percentage means that agent has a budget below the model's window.

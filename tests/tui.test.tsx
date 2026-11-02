@@ -132,6 +132,54 @@ describe("StatusBoard", () => {
     expect(out).toContain("40%");
     expect(out).toContain("01:05");
   });
+
+  it("shows each agent's context and who holds the most", () => {
+    const base: AgentSnapshot = {
+      id:            "a1",
+      name:          "lead",
+      role:          "lead",
+      provider:      "fake",
+      model:         "m",
+      state:         "idle",
+      cwd:           "/x",
+      startedAt:     0,
+      activeMs:      0,
+      inputTokens:   0,
+      outputTokens:  0,
+      costUsd:       0,
+      unread:        0,
+      contextTokens: 7100,
+      contextWindow: 10000,
+    };
+
+    const helper: AgentSnapshot = {
+      ...base,
+      id:              "h1",
+      name:            "scout",
+      role:            "helper",
+      parentId:        "a1",
+      contextTokens:   2400,
+      contextWindow:   5000,
+      contextBudgeted: true,
+    };
+
+    const out = render(
+      <StatusBoard agents={[base, helper]} selected={0} iconMode="ascii" frame={0} width={110} nameOf={(id) => id} />,
+    ).lastFrame()!;
+
+    expect(out).toContain("CTX");
+    expect(out).toContain("71%");
+    expect(out).toContain("48%*");
+    expect(out).toContain("Most context in use: lead 7.1k (71%) · scout 2.4k (48%*)");
+    expect(out).toContain("helper's context budget");
+
+    // a single agent has nobody to be compared with
+    expect(
+      render(
+        <StatusBoard agents={[base]} selected={0} iconMode="ascii" frame={0} width={110} nameOf={(id) => id} />,
+      ).lastFrame(),
+    ).not.toContain("Most context");
+  });
 });
 
 describe("TabBar", () => {

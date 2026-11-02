@@ -342,7 +342,7 @@ export class AgentManager extends EventEmitter {
 
     runtime.mode          = startMode;
     runtime.onReset       = (summary) => this.resetContext(runtime, summary);
-    runtime.contextWindow = () => this.models.info(runtime.providerName, runtime.model).context;
+    runtime.contextWindow = () => this.windowFor(runtime);
     this.agents.set(id, runtime);
     this.bus.register(id);
     runtime.on("update", () => this.changed());
@@ -394,6 +394,13 @@ export class AgentManager extends EventEmitter {
     return runtime;
   }
 
+  /** The model's window, cut down to the agent's budget (helpers in a team). */
+  private windowFor(runtime: AgentRuntime): number | undefined {
+    const full = this.models.info(runtime.providerName, runtime.model).context;
+
+    return full ? Math.floor(full * runtime.contextShare) : undefined;
+  }
+
   /** The `fast` alias, when it points at a model of the same provider (summaries then cost less). */
   private compactModelFor(provider: string): string | undefined {
     if (!this.config.aliases.fast) {
@@ -412,8 +419,15 @@ export class AgentManager extends EventEmitter {
     model: string | undefined,
   ): Promise<ProviderSession> {
     const { id, spec, cwd, name } = runtime;
-    const adapter                 = await getAdapter(ref.def.type);
-    const custom                  = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash });
+
+    // Helpers get a smaller context budget, but only where MultiFox runs the loop and can enforce it.
+    const share = this.config.limits.helperContextShare;
+
+    runtime.contextShare =
+      ref.def.type === "openai-compat" && spec.role === "helper" && share > 0 && share < 1 ? share : 1;
+
+    const adapter = await getAdapter(ref.def.type);
+    const custom  = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash });
 
     for (const p of custom.problems) {
       runtime.system(`⚠ ${p}`);
@@ -451,7 +465,7 @@ export class AgentManager extends EventEmitter {
       },
       agentDeny:         spec.tools.deny,
       maxTurns:          spec.maxTurns ?? this.config.limits.maxTurns,
-      contextWindow:     () => this.models.info(runtime.providerName, runtime.model).context,
+      contextWindow:     () => this.windowFor(runtime),
       compactAt:         this.config.limits.compactAt,
       pruneAt:           this.config.limits.pruneAt,
       sessionDir:        runtime.sessionDir,

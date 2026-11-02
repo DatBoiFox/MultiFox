@@ -146,6 +146,9 @@ export interface AgentSnapshot {
   contextTokens?: number;
   contextWindow?: number;
 
+  /** The window above is a budget smaller than the model's (helpers in a team). */
+  contextBudgeted?: boolean;
+
   /** Share of input tokens served from the prompt cache, 0..100; undefined when the provider reports none. */
   cacheHitPct?: number;
   parentId?: string;
