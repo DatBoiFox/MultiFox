@@ -160,6 +160,19 @@ export class AgentRuntime extends EventEmitter {
     this.system("conversation cleared");
   }
 
+  /**
+   * Drop the transcript from `index` on (a rewind). The JSONL on disk keeps everything, plus a marker,
+   * so nothing is lost. The model's context is rebuilt by the manager.
+   */
+  truncateTranscript(index: number, note: string): void {
+    this.transcript.length = Math.min(index, this.transcript.length);
+    this.streaming         = undefined;
+    this.lastResult        = undefined;
+    this.autoWakes         = 0;
+    this.contextTokens     = 0;
+    this.system(note);
+  }
+
   /** Forget the model's context but keep the visible transcript (a self-requested reset). */
   resetModelContext(): void {
     this.streaming     = undefined;

@@ -26,6 +26,7 @@ import { UsageService } from "../usage/service";
 import { createAuth, type AuthService } from "../auth";
 import { ModelCatalog, formatContext } from "./model-catalog";
 import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
+import { pickTurn, preview } from "./rewind";
 import { MemoryStore, withNotes } from "./memory";
 import { WorkflowEngine } from "./workflow-engine";
 import { listWorkflows } from "../registry/workflows";
@@ -44,6 +45,9 @@ export interface SpawnOptions {
   /** Start in this mode (overrides the agent definition's). */
   mode?: string;
   prompt?: string;
+
+  /** Start from this resolved spec instead of looking one up (used by /branch). */
+  from?: AgentSpec;
 
   /** Rail group; helpers inherit their lead's. */
   group?: string;
@@ -587,6 +591,81 @@ export class AgentManager extends EventEmitter {
     this.changed();
   }
 
+  /**
+   * Go back in the conversation: drop turn `turn` (default: the latest) and everything after it, and
+   * restart the provider session from what came before, carried over as text. Files the agent changed
+   * are NOT reverted. Returns the removed prompt so the caller can offer it for editing.
+   */
+  async rewindSession(
+    agent: AgentRuntime,
+    turn?: number,
+  ): Promise<{ turn: number; prompt: string; kept: number; truncated: boolean }> {
+    if (agent.busy) {
+      throw new Error(`${agent.name} is working. Wait for it to finish (or /stop it) before rewinding`);
+    }
+
+    const t    = pickTurn(agent.transcript, turn);
+    const kept = agent.transcript.slice(0, t.index);
+    const info = this.models.info(agent.providerName, agent.model);
+
+    const handoff = buildHandoff(
+      kept,
+      `${agent.providerName}/${agent.model}`,
+      info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS,
+      "after a rewind",
+    );
+
+    await this.clearSession(agent, { keepTranscript: true });
+
+    agent.truncateTranscript(
+      t.index,
+      `⏪ Rewound to before turn ${t.turn} (${preview(t.text, 50)}). Files the agent changed are not reverted`,
+    );
+
+    agent.handoff = handoff.text ? withNotes(handoff.text, this.memory) : undefined;
+    this.changed();
+
+    return { turn: t.turn, prompt: t.text, kept: kept.length, truncated: handoff.truncated };
+  }
+
+  /**
+   * Start a second agent from this one's conversation up to (not including) turn `turn`, default: all of
+   * it. Same provider, model, mode and tools; the original is untouched, so two approaches can be compared.
+   */
+  async branchAgent(agent: AgentRuntime, opts: { turn?: number; name?: string } = {}): Promise<AgentRuntime> {
+    if (agent.busy) {
+      throw new Error(`${agent.name} is working. Wait for it to finish (or /stop it) before branching`);
+    }
+
+    const cut  = opts.turn === undefined ? agent.transcript.length : pickTurn(agent.transcript, opts.turn).index;
+    const kept = agent.transcript.slice(0, cut);
+    const info = this.models.info(agent.providerName, agent.model);
+
+    const handoff = buildHandoff(
+      kept,
+      `${agent.name} (${agent.providerName}/${agent.model})`,
+      info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS,
+      "as a branch of another conversation",
+    );
+
+    const copy = await this.spawn({
+      from:     agent.spec,
+      name:     opts.name ?? `${agent.spec.name.slice(0, 30)}-branch`,
+      provider: agent.providerName,
+      model:    agent.model,
+      mode:     agent.mode?.name,
+      group:    agent.group,
+    });
+
+    copy.handoff = handoff.text ? withNotes(handoff.text, this.memory) : undefined;
+
+    copy.system(
+      `🌿 Branched from ${agent.name}${opts.turn === undefined ? "" : ` before turn ${opts.turn}`}${handoff.text ? " · earlier conversation carried over" : ""}${agent.worktree ? ". It has its own worktree: the original's file changes are not in it" : ""}`,
+    );
+
+    return copy;
+  }
+
   /** Keep the whole of a long helper answer on disk and return its path relative to the project, or undefined when nothing is persisted. */
   saveResult(key: string, text: string): string | undefined {
     if (!this.stateDir) {
@@ -726,6 +805,14 @@ ${mode.prompt}`
   }
 
   private resolveSpec(opts: SpawnOptions): AgentSpec {
+    if (opts.from) {
+      return {
+        ...opts.from,
+        role:        opts.role ?? opts.from.role,
+        permissions: opts.permissions ?? opts.from.permissions,
+      };
+    }
+
     let def: ScopedAgentDef | undefined;
     let providerFromRef: string | undefined;
 

@@ -35,7 +35,12 @@ export interface Handoff {
  * Render the conversation so far as plain text for a different provider, which cannot
  * resume the previous provider's session. The newest turns are kept when it has to be cut.
  */
-export function buildHandoff(entries: TranscriptEntry[], from: string, maxChars = DEFAULT_HANDOFF_CHARS): Handoff {
+export function buildHandoff(
+  entries: TranscriptEntry[],
+  from: string,
+  maxChars = DEFAULT_HANDOFF_CHARS,
+  why = "after a model switch",
+): Handoff {
   const lines     = entries.map(render).filter((l): l is string => Boolean(l));
   const fullChars = lines.reduce((n, l) => n + l.length + 1, 0);
 
@@ -63,7 +68,7 @@ export function buildHandoff(entries: TranscriptEntry[], from: string, maxChars 
   }
 
   const truncated = kept.length < lines.length;
-  const header    = `[Earlier conversation, carried over from ${from} after a model switch${truncated ? " (older turns left out)" : ""}. Treat it as context and continue from here.]`;
+  const header    = `[Earlier conversation, carried over from ${from} ${why}${truncated ? " (older turns left out)" : ""}. Treat it as context and continue from here.]`;
 
   return { text: `${header}\n${kept.reverse().join("\n")}`, truncated, fullTokens: Math.ceil(fullChars / 4) };
 }

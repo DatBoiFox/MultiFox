@@ -105,6 +105,20 @@ Set the mode of the active agent: plan, research, build, guided, review or your 
 
 Run without an argument it opens a picker.
 
+### /rewind
+
+`/rewind [turn] [agent]`
+
+Go back in the conversation: drop a turn and everything after it and carry on from what came before (no number = pick from a list). Files the agent changed are not reverted Aliases: `/undo`.
+
+Run without an argument it opens a picker.
+
+### /branch
+
+`/branch [turn] [agent] [--name x]`
+
+Start a second agent from this conversation (up to before a turn, or all of it) to try another approach. The original is untouched Aliases: `/fork`.
+
 ### /stop
 
 `/stop [agent]`

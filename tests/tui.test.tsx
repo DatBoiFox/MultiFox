@@ -1214,6 +1214,41 @@ describe("Mouse", () => {
     expect(lastFrame()).not.toContain("Open agent");
   });
 
+  it("rewinds from the /rewind picker with a click, and cancels with the footer hint", async () => {
+    const { lastFrame, click, stdin } = await setup();
+    const agent                       = await manager!.spawn({ agent: "mock", name: "alpha" });
+
+    for (const t of ["first prompt", "second prompt"]) {
+      agent.transcript.push({ ts: Date.now(), kind: "user", text: t });
+      agent.transcript.push({ ts: Date.now(), kind: "assistant", text: `answer to ${t}` });
+    }
+
+    await click("0 home"); // re-render with the new agent
+    stdin.write("/open alpha");
+    await wait(30);
+    stdin.write("\r");
+    await wait(200);
+    stdin.write("/rewind");
+    await wait(30);
+    stdin.write("\r");
+    await wait(500); // the picker's rows register after it mounts
+    expect(strip(lastFrame()!)).toContain("Rewind alpha to before");
+    await click("Esc cancel");
+    expect(strip(lastFrame()!)).not.toContain("Rewind alpha to before");
+
+    stdin.write("/rewind");
+    await wait(30);
+    stdin.write("\r");
+    await wait(500);
+
+    // a click selects the row, a double click rewinds to before that turn
+    await click("Turn 2");
+    await click("Turn 2");
+    await wait(300);
+    expect(agent.transcript.filter((e) => e.kind === "user").map((e) => e.text)).toEqual(["first prompt"]);
+    expect(strip(lastFrame()!)).toContain("Rewound alpha to before turn 2");
+  });
+
   it("opens the model picker from the status chip and stars with the footer hint", async () => {
     const { lastFrame, click } = await setup();
 
