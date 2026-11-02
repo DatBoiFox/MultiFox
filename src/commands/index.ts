@@ -26,6 +26,7 @@ import { trustProject, untrustProject } from "../config/trust";
 import { AGENT_NAME_RE } from "../config/schema";
 import { modeCommand } from "./modes";
 import { workflowCommand } from "./workflows";
+import { branchCommand, rewindCommand } from "./rewind";
 import YAML from "yaml";
 import type { ProviderStatus } from "../usage/types";
 import { formatReset } from "../usage/resets";
@@ -589,6 +590,8 @@ export const commands: Command[] = [
     },
   },
   modeCommand,
+  rewindCommand,
+  branchCommand,
   workflowCommand,
   {
     name:        "stop",

@@ -33,3 +33,17 @@ All agents of a project share a short notes file, `.multifox/state/memory.md` (g
 ## Small briefs for helpers
 
 `delegate_task` starts a helper with only what the lead writes in `prompt`, an optional `files` list of paths to start with, and the shared notes. The lead's conversation is never copied over. Helpers are asked for a final answer under 300 words, and an answer over 6000 characters is cut in the lead's context with a pointer to the whole text in `.multifox/state/results/<task>.md` (the same for `wait_for_agent`). A lead can open that file when it needs the detail.
+
+## Going back: /rewind and /branch
+
+- `/rewind` opens a list of your prompts in the conversation (newest first). Choosing one drops that turn and everything after it, and the agent carries on from what came before. `/rewind 3` does the same without the list; `/rewind` is also `/undo`. The dropped turns are no longer sent on every step, so it saves tokens as well as undoing a wrong turn. The session log on disk keeps everything.
+- **Files are not reverted.** Rewinding changes the conversation only. If the agent edited files in the turns you dropped, undo those yourself (for example with git) or tell the agent.
+- The earlier conversation is carried into the next prompt as text, the same way a model switch does it, so tool output from earlier turns is not replayed.
+- `/branch [turn]` starts a second agent (`<name>-branch`, or `--name x`) from the conversation up to before that turn, or all of it, with the same provider, model and mode. The original is untouched, so you can try two approaches side by side. An agent with its own worktree gets a fresh one: the original's file changes are not in it.
+- Both need an idle agent.
+
+## Context budgets in teams
+
+Helpers do one focused job, so they get a smaller context budget than the lead. With `limits.helperContextShare` (default `0.5`) a helper may use half of its model's window: pruning, compaction and the `ctx` percentage all count against that smaller number. Set it to `0` or `1` to give helpers the whole window. The budget applies to OpenAI-compatible providers, where MultiFox runs the agent loop; Claude and Copilot manage their own context and are not limited.
+
+The status board (`S`) has a `CTX` column for every agent and a line naming the agents that hold the most context right now, so you can see which one to `/compact`, `/handoff` or `/clear`. A `*` after a percentage means that agent has a budget below the model's window.

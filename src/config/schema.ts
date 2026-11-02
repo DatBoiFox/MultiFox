@@ -195,6 +195,9 @@ export const ConfigSchema = z.object({
 
       /** Share of the window (0..1) at which MultiFox-run providers clear old tool output (file reads, searches, command output); 0 turns it off. */
       pruneAt: z.number().min(0).max(1).default(0.5),
+
+      /** Share of the model's window a helper may use (0..1); compaction and pruning count against this smaller budget. 0 or 1 = no budget. Only for OpenAI-compatible providers, which MultiFox runs itself. */
+      helperContextShare: z.number().min(0).max(1).default(0.5),
     })
     .default({
       maxConcurrentAgents: 8,
@@ -203,6 +206,7 @@ export const ConfigSchema = z.object({
       maxTurns:            50,
       compactAt:           0.75,
       pruneAt:             0.5,
+      helperContextShare:  0.5,
     }),
   keybinds: z.record(z.string(), z.string()).default({}),
   bash: z

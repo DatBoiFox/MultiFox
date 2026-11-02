@@ -54,6 +54,9 @@ export class AgentRuntime extends EventEmitter {
   /** Context size on the latest model call, and the window of the model (set by the manager). */
   contextTokens = 0;
   contextWindow?: () => number | undefined;
+
+  /** Share of the model's window this agent may use (set by the manager); 1 = all of it. */
+  contextShare = 1;
   private cacheRead = 0;
   private cacheInput = 0;
   unread = 0;
@@ -158,6 +161,19 @@ export class AgentRuntime extends EventEmitter {
     this.lastResult        = undefined;
     this.autoWakes         = 0;
     this.system("conversation cleared");
+  }
+
+  /**
+   * Drop the transcript from `index` on (a rewind). The JSONL on disk keeps everything, plus a marker,
+   * so nothing is lost. The model's context is rebuilt by the manager.
+   */
+  truncateTranscript(index: number, note: string): void {
+    this.transcript.length = Math.min(index, this.transcript.length);
+    this.streaming         = undefined;
+    this.lastResult        = undefined;
+    this.autoWakes         = 0;
+    this.contextTokens     = 0;
+    this.system(note);
   }
 
   /** Forget the model's context but keep the visible transcript (a self-requested reset). */
@@ -416,6 +432,7 @@ export class AgentRuntime extends EventEmitter {
       costUsd:           this.costUsd,
       contextTokens:     this.contextTokens,
       contextWindow:     this.contextWindow?.(),
+      contextBudgeted:   this.contextShare < 1 ? true : undefined,
       cacheHitPct:       this.cacheInput > 0 ? Math.round((this.cacheRead / this.cacheInput) * 100) : undefined,
       parentId:          this.parentId,
       pendingPermission: this.pendingPermission,

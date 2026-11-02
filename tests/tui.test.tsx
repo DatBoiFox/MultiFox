@@ -132,6 +132,54 @@ describe("StatusBoard", () => {
     expect(out).toContain("40%");
     expect(out).toContain("01:05");
   });
+
+  it("shows each agent's context and who holds the most", () => {
+    const base: AgentSnapshot = {
+      id:            "a1",
+      name:          "lead",
+      role:          "lead",
+      provider:      "fake",
+      model:         "m",
+      state:         "idle",
+      cwd:           "/x",
+      startedAt:     0,
+      activeMs:      0,
+      inputTokens:   0,
+      outputTokens:  0,
+      costUsd:       0,
+      unread:        0,
+      contextTokens: 7100,
+      contextWindow: 10000,
+    };
+
+    const helper: AgentSnapshot = {
+      ...base,
+      id:              "h1",
+      name:            "scout",
+      role:            "helper",
+      parentId:        "a1",
+      contextTokens:   2400,
+      contextWindow:   5000,
+      contextBudgeted: true,
+    };
+
+    const out = render(
+      <StatusBoard agents={[base, helper]} selected={0} iconMode="ascii" frame={0} width={110} nameOf={(id) => id} />,
+    ).lastFrame()!;
+
+    expect(out).toContain("CTX");
+    expect(out).toContain("71%");
+    expect(out).toContain("48%*");
+    expect(out).toContain("Most context in use: lead 7.1k (71%) · scout 2.4k (48%*)");
+    expect(out).toContain("helper's context budget");
+
+    // a single agent has nobody to be compared with
+    expect(
+      render(
+        <StatusBoard agents={[base]} selected={0} iconMode="ascii" frame={0} width={110} nameOf={(id) => id} />,
+      ).lastFrame(),
+    ).not.toContain("Most context");
+  });
 });
 
 describe("TabBar", () => {
@@ -1212,6 +1260,41 @@ describe("Mouse", () => {
     await wait(80);
     await click("Esc cancel");
     expect(lastFrame()).not.toContain("Open agent");
+  });
+
+  it("rewinds from the /rewind picker with a click, and cancels with the footer hint", async () => {
+    const { lastFrame, click, stdin } = await setup();
+    const agent                       = await manager!.spawn({ agent: "mock", name: "alpha" });
+
+    for (const t of ["first prompt", "second prompt"]) {
+      agent.transcript.push({ ts: Date.now(), kind: "user", text: t });
+      agent.transcript.push({ ts: Date.now(), kind: "assistant", text: `answer to ${t}` });
+    }
+
+    await click("0 home"); // re-render with the new agent
+    stdin.write("/open alpha");
+    await wait(30);
+    stdin.write("\r");
+    await wait(200);
+    stdin.write("/rewind");
+    await wait(30);
+    stdin.write("\r");
+    await wait(500); // the picker's rows register after it mounts
+    expect(strip(lastFrame()!)).toContain("Rewind alpha to before");
+    await click("Esc cancel");
+    expect(strip(lastFrame()!)).not.toContain("Rewind alpha to before");
+
+    stdin.write("/rewind");
+    await wait(30);
+    stdin.write("\r");
+    await wait(500);
+
+    // a click selects the row, a double click rewinds to before that turn
+    await click("Turn 2");
+    await click("Turn 2");
+    await wait(300);
+    expect(agent.transcript.filter((e) => e.kind === "user").map((e) => e.text)).toEqual(["first prompt"]);
+    expect(strip(lastFrame()!)).toContain("Rewound alpha to before turn 2");
   });
 
   it("opens the model picker from the status chip and stars with the footer hint", async () => {

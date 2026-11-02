@@ -24,6 +24,7 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `limits.maxTurns` | integer | `50` |  |
 | `limits.compactAt` | number | `0.75` |  |
 | `limits.pruneAt` | number | `0.5` |  |
+| `limits.helperContextShare` | number | `0.5` |  |
 | `keybinds` | map of string | `{}` |  |
 | `bash.shell` | string |  |  |
 | `bash.timeoutMs` | number | `120000` |  |
