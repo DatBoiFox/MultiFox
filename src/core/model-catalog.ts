@@ -281,8 +281,17 @@ export class ModelCatalog {
         };
 
         // The first provider to list a model wins; its short id counts too (`openai/gpt-5` → `gpt-5`).
+        // Later listings only fill in what the first one left out (some entries carry no price).
         for (const key of [norm(id), norm(id.slice(id.lastIndexOf("/") + 1))]) {
-          learned[key] ??= meta;
+          const have = learned[key];
+
+          if (!have) {
+            learned[key] = { ...meta };
+          } else {
+            for (const k of Object.keys(meta) as Array<keyof Meta>) {
+              (have as Record<string, unknown>)[k] ??= meta[k];
+            }
+          }
         }
       }
     }

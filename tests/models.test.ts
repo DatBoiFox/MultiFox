@@ -110,6 +110,31 @@ describe("ModelCatalog", () => {
     expect(c.toggleFavorite("claude/claude-opus-5-5")).toBe(false);
   });
 
+  it("fills in a price the first models.dev listing of a model left out", async () => {
+    const m = setup();
+
+    const fake = (async () =>
+      new Response(
+        JSON.stringify({
+          first: { models: { "gpt-5": { limit: { context: 400_000 }, tool_call: true } } },
+          second: {
+            models: { "gpt-5": { limit: { context: 128_000 }, cost: { input: 1.25, output: 10 }, reasoning: true } },
+          },
+        }),
+      )) as unknown as typeof fetch;
+
+    await m.models.refreshMetadata(fake);
+
+    // the first listing keeps what it said (context), the second only supplies what was missing
+    expect(m.models.info("openai", "gpt-5")).toMatchObject({
+      context:   400_000,
+      priceIn:   1.25,
+      priceOut:  10,
+      tools:     true,
+      reasoning: true,
+    });
+  });
+
   it("learns context windows and prices from models.dev data", async () => {
     const m = setup();
 
