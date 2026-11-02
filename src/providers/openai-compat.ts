@@ -5,10 +5,12 @@ import type { ProviderDef } from "../config/schema";
 import type { PortableTool } from "../core/types";
 import { expandRecord, expandSecret } from "../config/secrets";
 import { builtinTools, touchesOutside } from "./builtin-tools";
+import { guardAccess } from "./access";
 import { runPortable, toJsonSchema } from "./portable";
 import { decide, denyReason } from "./policy";
 import { McpPool, LAZY_SCHEMA_CHARS, mcpCatalog, matchMcpTools } from "../mcp/client";
 import { z } from "zod";
+import { stripUnsafeKeys } from "../registry/fs-utils";
 import { trimOutput, COMPACT_AT, PRUNE_AT } from "../core/tokens";
 import {
   compactionCut,
@@ -262,7 +264,7 @@ ${mcpCatalog(mcpTools)}`,
     let args: unknown = {};
 
     try {
-      args = rawArgs ? JSON.parse(rawArgs) : {};
+      args = rawArgs ? stripUnsafeKeys(JSON.parse(rawArgs)) : {};
     } catch {
       ctx.emit({ type: "tool_result", id, name, output: "Invalid JSON arguments", isError: true });
 
@@ -271,7 +273,13 @@ ${mcpCatalog(mcpTools)}`,
 
     ctx.emit({ type: "tool_call", id, name, input: args });
 
-    let verdict = decide(name, ctx.permissions, ctx.toolPolicy, args);
+    const guarded = guardAccess(name, args, decide(name, ctx.permissions, ctx.toolPolicy, args), {
+      cwd:            ctx.cwd,
+      permissions:    ctx.permissions,
+      protectedRoots: ctx.protectedRoots,
+    });
+
+    let verdict = guarded.verdict;
 
     // Reads are automatic only inside the workspace.
     if (verdict === "allow" && ctx.permissions !== "yolo" && touchesOutside(ctx.cwd, name, args)) {
@@ -282,7 +290,7 @@ ${mcpCatalog(mcpTools)}`,
       ctx.emit({ type: "tool_result", id, name, output: "Denied by user/policy", isError: true });
 
       if (verdict === "deny") {
-        return `${denyReason(name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
+        return `${guarded.message ?? denyReason(name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
       }
 
       return "The user denied this tool call. Try a different approach or ask the user.";
@@ -442,7 +450,7 @@ ${mcpCatalog(mcpTools)}`,
 export const openAICompatAdapter: ProviderAdapter = {
   type: "openai-compat",
   async createSession(ctx) {
-    const mcp = await McpPool.connect(ctx.mcpServers, ctx.cwd);
+    const mcp = await McpPool.connect(ctx.mcpServers, ctx.cwd, ctx.bash);
 
     for (const e of mcp.errors) {
       ctx.notice?.(`⚠ MCP server failed to connect: ${e}`);

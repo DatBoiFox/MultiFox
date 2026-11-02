@@ -1,4 +1,5 @@
 import YAML from "yaml";
+import { stripUnsafeKeys } from "./fs-utils";
 
 export interface Frontmatter {
   data: Record<string, unknown>;
@@ -17,7 +18,7 @@ export function splitFrontmatter(text: string): Frontmatter {
   const body = m[2]!.trim();
 
   try {
-    const fm = YAML.parse(m[1]!) ?? {};
+    const fm = stripUnsafeKeys(YAML.parse(m[1]!)) ?? {};
 
     if (typeof fm !== "object" || Array.isArray(fm)) {
       return { data: {}, body, error: "frontmatter must be a mapping" };

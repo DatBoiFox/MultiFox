@@ -69,7 +69,7 @@ export function HomeView({ manager, iconMode, fill, press }: HomeViewProps) {
       {untrusted ? (
         <Clickable onClick={() => fill?.("/trust")}>
           <Text color={theme.warn}>
-            {"\n"}⚠ This project's .multifox config is not trusted: its MCP servers, providers, permissions and shell
+            {"\n"}⚠ This project's config is not trusted: its MCP servers, providers, permissions, shell and .claude/
             settings are ignored. Review {shortPath(manager.paths.project.root, 50)} and run /trust to enable them.
           </Text>
         </Clickable>

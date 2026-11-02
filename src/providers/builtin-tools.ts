@@ -1,47 +1,29 @@
 import { z } from "zod";
-import { readFile, writeFile, mkdir, readdir, stat } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir, stat, lstat } from "node:fs/promises";
 import { glob } from "node:fs/promises";
-import { realpathSync, existsSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve, join, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, join } from "node:path";
 import { spawn } from "node:child_process";
 import type { PortableTool } from "../core/types";
 import type { ProviderContext } from "./provider";
 import { truncate } from "./portable";
 import { trimOutput } from "../core/tokens";
+import { isInside, isProtectedPath, isUncOrDevicePath } from "../core/path-guard";
+import { PROTECTED_MESSAGE } from "./access";
+import { envOptions, scrubbedEnv, type BashSettings } from "../core/env";
+import { regexMatcher } from "../core/regex-worker";
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".multifox", ".next", "build", "coverage"]);
 
-const MAX_GREP_PATTERN = 500;
-const MAX_GREP_FILES   = 5000;
+const MAX_GREP_PATTERN    = 500;
+const MAX_GREP_FILES      = 5000;
+const MAX_GREP_FILE_BYTES = 1_000_000;
 
-/** Resolve symlinks of the nearest existing ancestor, so links cannot smuggle a path out. */
-function realish(path: string): string {
-  let existing         = path;
-  const rest: string[] = [];
-
-  while (!existsSync(existing)) {
-    const parent = dirname(existing);
-
-    if (parent === existing) {
-      return path;
-    }
-
-    rest.unshift(basename(existing));
-    existing = parent;
-  }
-
-  try {
-    return join(realpathSync.native(existing), ...rest);
-  } catch {
-    return path;
-  }
-}
-
-/** Whether `path` (after resolving symlinks) is inside `root`. */
+/**
+ * Whether `path` is inside `root` after resolving symlinks. UNC paths and paths through a
+ * dangling symlink count as outside (see core/path-guard.ts).
+ */
 export function insideWorkspace(root: string, path: string): boolean {
-  const rel = relative(realish(resolve(root)), realish(resolve(root, path)));
-
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  return isInside(root, path);
 }
 
 /**
@@ -54,7 +36,8 @@ export function touchesOutside(cwd: string, toolName: string, args: unknown): bo
   if (toolName === "glob") {
     const pattern = String(a.pattern ?? "");
 
-    return isAbsolute(pattern) || /(^|[\\/])\.\.([\\/]|$)/.test(pattern);
+    // Any `..` counts, including inside braces (`{..,src}/x`) or classes, where a segment test misses it.
+    return isAbsolute(pattern) || isUncOrDevicePath(pattern) || pattern.includes("..");
   }
 
   if (["read_file", "list_dir", "grep", "write_file", "edit_file"].includes(toolName)) {
@@ -64,30 +47,52 @@ export function touchesOutside(cwd: string, toolName: string, args: unknown): bo
   return false;
 }
 
-/** Environment for agent shell commands, without credentials unless explicitly allowed. */
-export function shellEnv(passSecrets = false): NodeJS.ProcessEnv {
-  if (passSecrets) {
-    return process.env;
+/**
+ * Environment for agent shell commands: the allowlist from core/env.ts plus `bash.env.allow`, or
+ * everything with `bash.passSecrets`. `extra` is added on top (custom tool arguments, workflow values).
+ */
+export function shellEnv(
+  bash?: Pick<BashSettings, "passSecrets" | "env">,
+  extra?: Record<string, string>,
+): NodeJS.ProcessEnv {
+  if (bash?.passSecrets) {
+    return { ...process.env, ...extra };
   }
 
-  const secret =
-    /(_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIALS?)$|^(ANTHROPIC_|OPENAI_|AZURE_OPENAI_|COPILOT_|GH_TOKEN$|GITHUB_TOKEN$|AWS_SECRET|AWS_SESSION)/i;
-
-  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !secret.test(k)));
+  return scrubbedEnv({ ...envOptions(bash), extra });
 }
 
 /**
  * File system + shell tools for providers that do not bring their own (the BYOM loop).
  * Paths resolve against the agent's working directory; writes outside it need approval.
  */
-export function builtinTools(ctx: Pick<ProviderContext, "cwd" | "checkWrite" | "bash">): PortableTool[] {
-  const abs = (p: string) => (isAbsolute(p) ? p : resolve(ctx.cwd, p));
+export function builtinTools(
+  ctx: Pick<ProviderContext, "cwd" | "checkWrite" | "bash" | "protectedRoots">,
+): PortableTool[] {
+  const abs = (p: string) => {
+    // Checked as text before any fs call: touching a UNC share on Windows leaks the NTLM hash.
+    if (isUncOrDevicePath(p)) {
+      throw new Error(`Network and device paths are not allowed: ${p}`);
+    }
+
+    const full = isAbsolute(p) ? p : resolve(ctx.cwd, p);
+
+    if (isUncOrDevicePath(full)) {
+      throw new Error(`Network and device paths are not allowed: ${p}`);
+    }
+
+    return full;
+  };
 
   const guardWrite = (p: string) => {
     const full = abs(p);
 
     if (!insideWorkspace(ctx.cwd, full)) {
       throw new Error(`Refusing to write outside the workspace: ${full}`);
+    }
+
+    if (ctx.protectedRoots && isProtectedPath(full, ctx.protectedRoots)) {
+      throw new Error(PROTECTED_MESSAGE);
     }
 
     const lock = ctx.checkWrite(full);
@@ -178,10 +183,18 @@ export function builtinTools(ctx: Pick<ProviderContext, "cwd" | "checkWrite" | "
       async handler({ pattern }) {
         const out: string[] = [];
 
+        // A pattern that stays in the workspace only returns workspace files: a match reached
+        // through a link to somewhere else is dropped (an approved outside pattern is not filtered).
+        const confined = !touchesOutside(ctx.cwd, "glob", { pattern });
+
         for await (const f of glob(pattern, {
           cwd:     ctx.cwd,
           exclude: (p: string) => IGNORED_DIRS.has(p.split(/[\\/]/).pop()!),
         })) {
+          if (confined && !insideWorkspace(ctx.cwd, resolve(ctx.cwd, String(f)))) {
+            continue;
+          }
+
           out.push(String(f).replace(/\\/g, "/"));
 
           if (out.length >= 500) {
@@ -201,14 +214,24 @@ export function builtinTools(ctx: Pick<ProviderContext, "cwd" | "checkWrite" | "
           throw new Error(`Pattern too long (max ${MAX_GREP_PATTERN} chars)`);
         }
 
-        const re             = new RegExp(pattern, ignore_case ? "i" : "");
+        // The regex runs in a worker with a time limit, so a backtracking pattern cannot hang MultiFox.
+        const matcher        = regexMatcher(pattern, ignore_case ? "i" : "");
         const hits: string[] = [];
         let files            = 0;
+        const start          = abs(path ?? ".");
+
+        // A search that starts in the workspace stays there: links are not followed, and every file
+        // is checked again (a junction or a link swapped in during the walk still counts as outside).
+        const confined = insideWorkspace(ctx.cwd, start);
 
         const walk = async (dir: string): Promise<void> => {
           for (const e of await readdir(dir, { withFileTypes: true })) {
             if (hits.length >= 300 || files >= MAX_GREP_FILES) {
               return;
+            }
+
+            if (e.isSymbolicLink()) {
+              continue;
             }
 
             const full = join(dir, e.name);
@@ -221,7 +244,11 @@ export function builtinTools(ctx: Pick<ProviderContext, "cwd" | "checkWrite" | "
               continue;
             }
 
-            if ((await stat(full)).size > 1_000_000) {
+            if (!e.isFile() || (confined && !insideWorkspace(ctx.cwd, full))) {
+              continue;
+            }
+
+            if ((await lstat(full)).size > MAX_GREP_FILE_BYTES) {
               continue;
             }
 
@@ -233,22 +260,33 @@ export function builtinTools(ctx: Pick<ProviderContext, "cwd" | "checkWrite" | "
               continue;
             }
 
-            text.split(/\r?\n/).forEach((line, i) => {
-              if (hits.length < 300 && re.test(line)) {
-                hits.push(`${relative(ctx.cwd, full).replace(/\\/g, "/")}:${i + 1}: ${line.trim().slice(0, 200)}`);
-              }
-            });
+            const lines = text.split(/\r?\n/);
+
+            for (const i of await matcher.match(text, 300 - hits.length)) {
+              hits.push(`${relative(ctx.cwd, full).replace(/\\/g, "/")}:${i + 1}: ${lines[i]!.trim().slice(0, 200)}`);
+            }
           }
         };
 
-        const start = abs(path ?? ".");
+        try {
+          const st = await stat(start);
 
-        if ((await stat(start)).isFile()) {
-          (await readFile(start, "utf8"))
-            .split(/\r?\n/)
-            .forEach((line, i) => re.test(line) && hits.push(`${i + 1}: ${line}`));
-        } else {
-          await walk(start);
+          if (st.isFile()) {
+            if (st.size > MAX_GREP_FILE_BYTES) {
+              throw new Error(`File too large to search (over ${MAX_GREP_FILE_BYTES / 1_000_000} MB)`);
+            }
+
+            const text  = await readFile(start, "utf8");
+            const lines = text.split(/\r?\n/);
+
+            for (const i of await matcher.match(text, 300)) {
+              hits.push(`${i + 1}: ${lines[i]}`);
+            }
+          } else {
+            await walk(start);
+          }
+        } finally {
+          await matcher.close();
         }
 
         return hits.join("\n") || "(no matches)";
@@ -259,18 +297,23 @@ export function builtinTools(ctx: Pick<ProviderContext, "cwd" | "checkWrite" | "
       description: "Run a shell command in the workspace and return stdout/stderr.",
       shape:       { command: z.string(), timeout_ms: z.number().int().positive().optional() },
       async handler({ command, timeout_ms }) {
-        return runShell(command, ctx.cwd, ctx.bash.shell, timeout_ms ?? ctx.bash.timeoutMs, ctx.bash.passSecrets);
+        return runShell(command, ctx.cwd, ctx.bash.shell, timeout_ms ?? ctx.bash.timeoutMs, ctx.bash);
       },
     },
   ];
 }
 
+/**
+ * Run a command line in the agent's shell. `env` is the bash config (or a bare `passSecrets` flag);
+ * `extra` adds variables, e.g. a custom tool's arguments (see registry/tools.ts).
+ */
 export function runShell(
   command: string,
   cwd: string,
   shell: string | undefined,
   timeoutMs: number,
-  passSecrets = false,
+  env: boolean | Pick<BashSettings, "passSecrets" | "env"> = false,
+  extra?: Record<string, string>,
 ): Promise<string> {
   return new Promise((resolvePromise) => {
     const sh = shell ?? (process.platform === "win32" ? "powershell.exe" : "/bin/bash");
@@ -279,8 +322,13 @@ export function runShell(
       ? ["-NoProfile", "-NonInteractive", "-Command", command]
       : ["-lc", command];
 
-    const child = spawn(sh, args, { cwd, env: shellEnv(passSecrets), windowsHide: true });
-    let out     = "";
+    const child = spawn(sh, args, {
+      cwd,
+      env:         shellEnv(typeof env === "boolean" ? { passSecrets: env } : env, extra),
+      windowsHide: true,
+    });
+
+    let out = "";
 
     const onData = (d: Buffer) => {
       out += d.toString();

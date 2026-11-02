@@ -3,7 +3,7 @@ import type { Config } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { listProviders } from "../registry/providers";
 import { getAdapter } from "../providers/provider";
-import { readJson, writeJson } from "../registry/fs-utils";
+import { isSafeKey, readJson, writeJson } from "../registry/fs-utils";
 
 /** A model a provider offers, with whatever is known about it. */
 export interface ModelInfo {
@@ -110,7 +110,9 @@ export class ModelCatalog {
     const cached = readJson<Record<string, Meta>>(this.cacheFile());
 
     for (const [id, m] of Object.entries(cached ?? {})) {
-      this.meta.set(id, m);
+      if (isSafeKey(id) && m && typeof m === "object") {
+        this.meta.set(id, m);
+      }
     }
   }
 
@@ -160,10 +162,11 @@ export class ModelCatalog {
    * only provider that offers it).
    */
   resolve(input: string, currentProvider?: string): ModelRef | undefined {
-    let text = input.trim();
+    let text      = input.trim();
+    const aliases = this.host.config.aliases;
 
-    for (let hops = 0; hops < 3 && this.host.config.aliases[text]; hops++) {
-      text = this.host.config.aliases[text]!;
+    for (let hops = 0; hops < 3 && Object.hasOwn(aliases, text) && typeof aliases[text] === "string"; hops++) {
+      text = aliases[text]!;
     }
 
     if (!text) {
@@ -267,26 +270,38 @@ export class ModelCatalog {
       throw new Error(`models.dev answered ${res.status}`);
     }
 
-    const data = (await res.json()) as Record<string, { models?: Record<string, ModelsDevEntry> }>;
-    const learned: Record<string, Meta> = {};
+    const data = (await res.json()) as Record<string, { models?: Record<string, ModelsDevEntry> } | null>;
 
-    for (const provider of Object.values(data)) {
-      for (const [id, m] of Object.entries(provider.models ?? {})) {
+    // A Map, not an object, so a listing with an id like `__proto__` can't reach Object.prototype.
+    const learned = new Map<string, Meta>();
+
+    for (const provider of Object.values(data ?? {})) {
+      const models = provider && typeof provider === "object" ? provider.models : undefined;
+
+      for (const [id, m] of Object.entries(models && typeof models === "object" ? models : {})) {
+        if (!m || typeof m !== "object") {
+          continue;
+        }
+
         const meta: Meta = {
-          context:   m.limit?.context,
-          priceIn:   m.cost?.input,
-          priceOut:  m.cost?.output,
-          tools:     m.tool_call,
-          reasoning: m.reasoning,
+          context:   num(m.limit?.context),
+          priceIn:   num(m.cost?.input),
+          priceOut:  num(m.cost?.output),
+          tools:     bool(m.tool_call),
+          reasoning: bool(m.reasoning),
         };
 
         // The first provider to list a model wins; its short id counts too (`openai/gpt-5` → `gpt-5`).
         // Later listings only fill in what the first one left out (some entries carry no price).
         for (const key of [norm(id), norm(id.slice(id.lastIndexOf("/") + 1))]) {
-          const have = learned[key];
+          if (!isSafeKey(key)) {
+            continue;
+          }
+
+          const have = learned.get(key);
 
           if (!have) {
-            learned[key] = { ...meta };
+            learned.set(key, { ...meta });
           } else {
             for (const k of Object.keys(meta) as Array<keyof Meta>) {
               (have as Record<string, unknown>)[k] ??= meta[k];
@@ -296,12 +311,15 @@ export class ModelCatalog {
       }
     }
 
-    this.meta = new Map(Object.entries(learned));
-    writeJson(this.cacheFile(), learned);
+    this.meta = learned;
+    writeJson(this.cacheFile(), Object.fromEntries(learned));
 
     return this.meta.size;
   }
 }
+
+const num  = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
 
 interface ModelsDevEntry {
   limit?: { context?: number };

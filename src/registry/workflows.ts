@@ -5,8 +5,9 @@ import { z } from "zod";
 import type { MultiFoxPaths } from "../config/paths";
 import { preservingTrust, projectTrusted } from "../config/trust";
 import { MODE_NAME_RE } from "../config/schema";
-import { existsSync, readText, writeText } from "./fs-utils";
+import { existsSync, readText, writeText, stripUnsafeKeys } from "./fs-utils";
 import type { Scope } from "./agents";
+import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
 
 export const WORKFLOW_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
 export const STEP_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
@@ -189,7 +190,7 @@ export function parseWorkflow(text: string, fallbackName: string): { def?: Workf
   let raw: unknown;
 
   try {
-    raw = YAML.parse(text);
+    raw = stripUnsafeKeys(YAML.parse(text));
   } catch (e) {
     return { error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
   }
@@ -454,6 +455,39 @@ export const shellSafe = (s: string): string =>
     .replace(/[`$\\"';&|<>(){}\r\n]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+
+/** The shell `exec` runs a step's `run:` line with. */
+export const stepShell = (): string => (process.platform === "win32" ? "cmd.exe" : "/bin/sh");
+
+/**
+ * A `run:` line with its `{{...}}` values passed as environment variables (`MF_V1`, `MF_V2`, …), so
+ * a value from a step's output or an input is never parsed as shell syntax. On cmd.exe, which
+ * expands variables before parsing, values are stripped of shell characters and quoted instead.
+ * A value that would be a whole argument and starts with `-` is refused, since the program would
+ * read it as an option (`--upload-pack=…`).
+ */
+export function renderShell(template: string, ctx: EvalContext, shell = stepShell()): Rendered {
+  const cmd = shellKind(shell) === "cmd";
+
+  return renderWithEnv(
+    template,
+    /\{\{\s*([^{}]+?)\s*\}\}/g,
+    shell,
+    (m) => {
+      const v = text(literalOrPath(m[1]!, ctx));
+
+      return cmd ? shellSafe(v).replace(/[%!^]/g, " ") : v;
+    },
+    (_m, n) => `MF_V${n + 1}`,
+    (value, wordStart) => {
+      if (wordStart && value.startsWith("-")) {
+        throw new Error(
+          `A value placed in the command starts with '-' (${JSON.stringify(value.slice(0, 40))}) and would be read as an option. Put -- before it in the run: line, or make it part of a longer word.`,
+        );
+      }
+    },
+  );
+}
 
 // ── Pictures ─────────────────────────────────────────────────────────────
 

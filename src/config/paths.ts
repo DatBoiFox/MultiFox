@@ -18,7 +18,7 @@ export interface ScopePaths {
 
 export interface MultiFoxPaths {
   global: ScopePaths & { logs: string };
-  project: ScopePaths & { state: string; sessions: string; worktrees: string; runs: string };
+  project: ScopePaths & { state: string; sessions: string; worktrees: string; runs: string; legacyRuns: string };
   projectRoot: string;
 
   /** Whether project-scope config is trusted (see config/trust.ts). Set by loadConfig. */
@@ -91,7 +91,10 @@ export function resolvePaths(cwd = process.cwd(), opts: { exactRoot?: boolean } 
       state,
       sessions:  join(state, "sessions"),
       worktrees: join(projectDir, "worktrees"),
-      runs:      join(projectDir, "runs"),
+      runs:      join(state, "runs"),
+
+      /** Where runs used to live; moved to `runs` once the project is trusted. */
+      legacyRuns: join(projectDir, "runs"),
     },
     projectRoot,
   };

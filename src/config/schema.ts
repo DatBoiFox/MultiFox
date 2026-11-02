@@ -216,8 +216,24 @@ export const ConfigSchema = z.object({
 
       /** Pass API keys/tokens from the environment to agent shell commands (off by default). */
       passSecrets: z.boolean().default(false),
+      env: z
+        .object({
+          /**
+           * More environment variables (names, or `PREFIX*`) for agent shells, custom tools, workflow
+           * steps and MCP servers, on top of the built-in allowlist (PATH, HOME, TEMP, locale, proxies…).
+           * E.g. `SSH_AUTH_SOCK` to let agents use your SSH agent.
+           */
+          allow: z.array(z.string()).default([]),
+        })
+        .default({ allow: [] }),
     })
-    .default({ timeoutMs: 120000, passSecrets: false }),
+    .default({ timeoutMs: 120000, passSecrets: false, env: { allow: [] } }),
+  web: z
+    .object({
+      /** Hosts (and their subdomains) that web tools (WebFetch, Copilot URL access) may reach without asking. */
+      allowDomains: z.array(z.string()).default([]),
+    })
+    .default({ allowDomains: [] }),
   den: z
     .object({
       /** Providers whose live quota probe is on (reads the provider CLI's login, read-only). */

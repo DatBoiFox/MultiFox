@@ -116,6 +116,12 @@ export interface PortableTool {
   description: string;
   shape: ZodRawShape;
   handler: (args: any) => Promise<string>;
+
+  /**
+   * A user-defined tool (YAML shell or script). Its name says nothing about what it does, so it is
+   * always policy-checked as "other", never auto-allowed as a read or an edit (providers/policy.ts).
+   */
+  custom?: boolean;
 }
 
 /** Snapshot the UI renders for each agent. */
@@ -152,7 +158,7 @@ export interface AgentSnapshot {
   /** Share of input tokens served from the prompt cache, 0..100; undefined when the provider reports none. */
   cacheHitPct?: number;
   parentId?: string;
-  pendingPermission?: { id: string; toolName: string; input: unknown };
+  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string };
   unread: number;
 
   /** Git worktree branch, when the agent works in its own worktree. */

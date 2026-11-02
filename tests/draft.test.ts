@@ -6,6 +6,7 @@ import { AgentManager } from "../src/core/agent-manager";
 import { getAgent } from "../src/registry/agents";
 import { listSkills, saveSkill } from "../src/registry/skills";
 import { listTools } from "../src/registry/tools";
+import { projectTrustedNow } from "../src/config/trust";
 import { agentWizard, skillWizard, toolWizard } from "../src/commands/wizards";
 import { askModel, draftAgent, draftSkill, draftTool, unfence, type Drafter } from "../src/commands/draft";
 
@@ -140,7 +141,12 @@ describe("model-drafted entries", () => {
       "project",
     );
 
-    const tool = listTools(paths).find((t) => t.name === "run_tests")!;
+    // A drafted project tool does not carry the trust over; the user reviews it and runs /trust.
+    expect(projectTrustedNow(paths)).toBe(false);
+    expect(listTools(paths).find((t) => t.name === "run_tests")).toBeUndefined();
+    expect(d.notes.join("\n")).toMatch(/\/trust/);
+
+    const tool = listTools(paths, true).find((t) => t.name === "run_tests")!;
 
     expect(tool.command).toBe("npm test -- {{filter}}");
     expect(tool.args).toMatchObject({ filter: { type: "string", required: true } });

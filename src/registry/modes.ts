@@ -3,7 +3,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { ModeDefSchema, type ModeDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { readText, writeText, existsSync } from "./fs-utils";
+import { readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
 import { preservingTrust, projectTrusted } from "../config/trust";
 import type { Scope } from "./agents";
 
@@ -74,7 +74,7 @@ export function parseMode(text: string, fallbackName: string): { mode?: ModeDef;
   let fm: unknown = {};
 
   try {
-    fm = m ? (YAML.parse(m[1]!) ?? {}) : {};
+    fm = m ? (stripUnsafeKeys(YAML.parse(m[1]!)) ?? {}) : {};
   } catch (e) {
     return { error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
   }

@@ -56,7 +56,11 @@ describe("tool registry", () => {
       },
     };
 
-    expect(renderCommand(def, { a: "x y" }, "/bin/sh")).toBe("run 'x y' '3' ");
+    expect(renderCommand(def, { a: "x y" }, "/bin/sh")).toEqual({
+      command: 'run "${MF_ARG_A}" "${MF_ARG_B}" "${MF_ARG_C}"',
+      env:     { MF_ARG_A: "x y", MF_ARG_B: "3", MF_ARG_C: "" },
+    });
+
     expect(() => renderCommand(def, {}, "/bin/sh")).toThrow("Missing argument 'a'");
   });
 

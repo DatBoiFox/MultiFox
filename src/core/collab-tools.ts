@@ -186,7 +186,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
         "Read the shared project notes: decisions, conventions and findings that all agents of this project keep. Read them when you start a task.",
       shape: {},
       async handler() {
-        return manager.memory.read() || "No project notes yet.";
+        return manager.memory.framed();
       },
     },
     {

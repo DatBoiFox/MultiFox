@@ -73,5 +73,8 @@
     "@github/copilot-sdk": {
       "zod": "$zod"
     }
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "^2.1.2"
   }
 }

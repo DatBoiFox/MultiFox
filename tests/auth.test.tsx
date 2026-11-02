@@ -1,5 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
+import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { render, cleanup } from "ink-testing-library";
@@ -49,6 +51,96 @@ describe("SecretStore", () => {
     expect(readFileSync(join(env.home, "secrets.enc.json"), "utf8")).not.toContain("ghu_secret_token");
     await store.delete("a");
     expect(await store.get("a")).toBeUndefined();
+  });
+
+  it("uses a random key kept in a separate file, not one derived from the machine", async () => {
+    env = tempEnv();
+
+    const store = new SecretStore(env.home, false);
+
+    await store.set("a", "ghu_secret_token");
+
+    const file = JSON.parse(readFileSync(join(env.home, "secrets.enc.json"), "utf8"));
+
+    expect(file.v).toBe(2);
+    expect(Buffer.from(readFileSync(join(env.home, "secrets.key"), "utf8").trim(), "base64")).toHaveLength(32);
+
+    // a second store on the same folder reads it; a different folder (new random key) cannot
+    expect(await new SecretStore(env.home, false).get("a")).toBe("ghu_secret_token");
+
+    const other = tempEnv();
+
+    try {
+      mkdirSync(other.home, { recursive: true });
+      writeFileSync(join(other.home, "secrets.enc.json"), readFileSync(join(env.home, "secrets.enc.json")));
+      expect(await new SecretStore(other.home, false).get("a")).toBeUndefined();
+    } finally {
+      other.cleanup();
+    }
+  });
+
+  it("migrates a file written with the old machine-derived key", async () => {
+    env = tempEnv();
+    mkdirSync(env.home, { recursive: true });
+
+    const iv = randomBytes(12);
+
+    const c = createCipheriv(
+      "aes-256-gcm",
+      scryptSync(`${hostname()}:${userInfo().username}`, "multifox-secrets-v1", 32),
+      iv,
+    );
+
+    const data = Buffer.concat([c.update(JSON.stringify({ old: "tok" }), "utf8"), c.final()]);
+
+    writeFileSync(
+      join(env.home, "secrets.enc.json"),
+      JSON.stringify({
+        iv:   iv.toString("base64"),
+        tag:  c.getAuthTag().toString("base64"),
+        data: data.toString("base64"),
+      }),
+    );
+
+    const store = new SecretStore(env.home, false);
+
+    expect(await store.get("old")).toBe("tok");
+    expect(JSON.parse(readFileSync(join(env.home, "secrets.enc.json"), "utf8")).v).toBe(2);
+    expect(await new SecretStore(env.home, false).get("old")).toBe("tok");
+  });
+
+  it("moves file-stored tokens into the keychain once one is available", async () => {
+    env = tempEnv();
+    await new SecretStore(env.home, false).set("a", "tok");
+
+    const vault = new Map<string, string>();
+    const store = new SecretStore(env.home);
+
+    (store as any).keyring = Promise.resolve({
+      Entry: class {
+        constructor(
+          _s: string,
+          private ref: string,
+        ) {}
+
+        getPassword = () => vault.get(this.ref) ?? null;
+        setPassword = (v: string) => void vault.set(this.ref, v);
+        deletePassword = () => vault.delete(this.ref);
+      },
+    });
+
+    expect(await store.get("a")).toBe("tok");
+    expect(vault.get("a")).toBe("tok");
+    expect(await new SecretStore(env.home, false).get("a")).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")("creates the secret files owner-only", async () => {
+    env = tempEnv();
+    await new SecretStore(env.home, false).set("a", "x");
+
+    for (const n of ["secrets.enc.json", "secrets.key"]) {
+      expect(statSync(join(env.home, n)).mode & 0o777).toBe(0o600);
+    }
   });
 
   it("stores accounts as references only", () => {

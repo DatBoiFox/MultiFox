@@ -29,6 +29,8 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `bash.shell` | string |  |  |
 | `bash.timeoutMs` | number | `120000` |  |
 | `bash.passSecrets` | boolean | `false` |  |
+| `bash.env.allow` | string[] | `[]` |  |
+| `web.allowDomains` | string[] | `[]` |  |
 | `den.liveQuota` | string[] | `[]` |  |
 | `den.autoRefresh` | boolean | `true` |  |
 | `rail.autoArchiveMinutes` | number | `30` |  |

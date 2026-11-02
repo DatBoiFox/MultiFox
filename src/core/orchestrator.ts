@@ -1,4 +1,5 @@
 import { buildHandoff } from "./handoff";
+import { minPermission } from "../providers/policy";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
 
@@ -51,6 +52,10 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
     workspace: args.workspace,
     parentId:  lead.id,
     role:      "helper",
+
+    // The helper works under the lead's mode and can never get more freedom than the lead has now.
+    mode:    lead.mode?.name,
+    ceiling: lead.permissions,
   });
 
   manager.board.claim(task.id, helper.id);
@@ -101,7 +106,6 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
   ].join("\n");
 }
 
-const PERMISSION_RANK       = { ask: 0, "auto-edits": 1, yolo: 2 } as const;
 const SUBAGENT_RESULT_CHARS = 4000;
 const SHARED_CONTEXT_CHARS  = 20_000;
 
@@ -134,15 +138,15 @@ export async function spawnSubagent(manager: AgentManager, parent: AgentRuntime,
     );
   }
 
-  const own         = def.permissions ?? manager.config.permissions;
-  const permissions = PERMISSION_RANK[own] <= PERMISSION_RANK[parent.permissions] ? own : parent.permissions;
+  const permissions = minPermission(def.permissions ?? manager.config.permissions, parent.permissions);
 
   const child = await manager.spawn({
     agent:    def.name,
     parentId: parent.id,
     role:     "helper",
     permissions,
-    mode: parent.mode?.name,
+    mode:    parent.mode?.name,
+    ceiling: parent.permissions,
   });
 
   if (def.context === "shared") {

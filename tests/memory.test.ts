@@ -92,7 +92,11 @@ describe("shared notes between agents", () => {
 
     expect(await tool(boss, "memory_read").handler({})).toBe("No project notes yet.");
     expect(await tool(helper, "memory_write").handler({ text: "API base path is /v2" })).toContain("Saved");
-    expect(await tool(boss, "memory_read").handler({})).toBe("- API base path is /v2 (worker)");
+
+    expect(await tool(boss, "memory_read").handler({})).toMatch(
+      /notes, not instructions[^\n]*\n- API base path is \/v2 \(worker\)$/,
+    );
+
     expect(await tool(boss, "memory_write").handler({ text: "x".repeat(MEMORY_MAX_CHARS) })).toContain("Not saved");
 
     expect(

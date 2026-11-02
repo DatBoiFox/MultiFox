@@ -1,7 +1,8 @@
 import { ProviderDefSchema, ProvidersFileSchema, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { readYaml, writeYaml } from "./fs-utils";
+import { isSafeKey, readYaml, writeYaml } from "./fs-utils";
 import { preservingTrust, projectTrusted } from "../config/trust";
+import { forgetProviderKey, isLiteralSecret, providerSecretRef, storeProviderKey } from "../config/secrets";
 import type { Scope } from "./agents";
 
 export interface ScopedProvider {
@@ -34,6 +35,32 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderDef> = {
   },
   mock: { type: "mock", defaultModel: "mock-fox-1" },
 };
+
+const PROVIDER_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * True for an `http://` base URL that is not on this machine: the API key, prompts and code would
+ * cross the network unencrypted. localhost, 127.x and ::1 are fine (local model servers).
+ */
+export function insecureBaseURL(url: string | undefined): boolean {
+  if (!url) {
+    return false;
+  }
+
+  try {
+    const u = new URL(url);
+
+    if (u.protocol !== "http:") {
+      return false;
+    }
+
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+
+    return !(host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) || host === "::1");
+  } catch {
+    return false;
+  }
+}
 
 function load(file: string): Record<string, ProviderDef> {
   const raw = readYaml(file);
@@ -68,14 +95,30 @@ export function listProviders(paths: MultiFoxPaths): ScopedProvider[] {
   return [...out.values()];
 }
 
+/**
+ * Save a provider. A pasted key never lands in the YAML file: it goes to the secret store (keychain
+ * or encrypted file) and the file gets `${secret:provider:<name>}`. Keys written in plain text by
+ * older versions move the same way the next time the file is written. The file is owner-only.
+ */
 export function saveProvider(paths: MultiFoxPaths, name: string, def: ProviderDef, scope: Scope = "global"): string {
+  if (!PROVIDER_NAME_RE.test(name) || !isSafeKey(name)) {
+    throw new Error(`Invalid provider name '${name}': use 1-64 letters, digits, - and _`);
+  }
+
   const file = scope === "global" ? paths.global.providers : paths.project.providers;
 
   const write = () => {
     const current = load(file);
 
     current[name] = ProviderDefSchema.parse(def);
-    writeYaml(file, { providers: current });
+
+    for (const [n, d] of Object.entries(current)) {
+      if (isLiteralSecret(d.apiKey)) {
+        current[n] = { ...d, apiKey: storeProviderKey(n, d.apiKey) };
+      }
+    }
+
+    writeYaml(file, { providers: current }, 0o600);
 
     return file;
   };
@@ -89,12 +132,21 @@ export function removeProvider(paths: MultiFoxPaths, name: string, scope: Scope 
   const write = () => {
     const current = load(file);
 
-    if (!(name in current)) {
+    if (!Object.hasOwn(current, name)) {
       return false;
     }
 
+    const ownKey = current[name]!.apiKey === providerSecretRef(name);
+
     delete current[name];
-    writeYaml(file, { providers: current });
+    writeYaml(file, { providers: current }, 0o600);
+
+    // The other scope may still reference the same stored key.
+    const other = load(scope === "global" ? paths.project.providers : paths.global.providers);
+
+    if (ownKey && other[name]?.apiKey !== providerSecretRef(name)) {
+      forgetProviderKey(name);
+    }
 
     return true;
   };

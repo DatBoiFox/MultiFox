@@ -5,7 +5,7 @@ import { saveAgent } from "../registry/agents";
 import { listSkills, saveSkill } from "../registry/skills";
 import { listMcp, mcpProblems, saveMcp } from "../registry/mcp";
 import { saveShellTool } from "../registry/tools";
-import { listProviders, saveProvider } from "../registry/providers";
+import { insecureBaseURL, listProviders, saveProvider } from "../registry/providers";
 import { iconNames } from "../tui/icons";
 import { tokenize } from "./parse";
 
@@ -351,8 +351,17 @@ export function connectWizard(paths: MultiFoxPaths, done: (name: string) => void
         validate: (v) => (/^https?:\/\/[^<>\s]+$/.test(v) ? undefined : "Enter a full http(s) URL"),
       },
       {
+        key: "plainHttp",
+        prompt:
+          "⚠ This URL uses plain http to another machine: the API key, prompts and code travel unencrypted. Use it anyway?",
+        options:  ["no", "yes"],
+        default:  "no",
+        when:     (a) => isCompat(a) && insecureBaseURL(a.baseURL),
+        validate: (v) => (v === "yes" ? undefined : "Answer yes, or cancel and start again with an https:// URL"),
+      },
+      {
         key:      "apiKey",
-        prompt:   "API key: paste it, or keep the ${env:…} reference (recommended)",
+        prompt:   "API key: keep the ${env:…} reference (recommended), or paste it (saved in the keychain, not the file)",
         secret:   true,
         optional: true,
         when:     (a) => isCompat(a) && !preset(a).literalKey,

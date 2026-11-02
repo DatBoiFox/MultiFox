@@ -3,7 +3,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { AgentDefSchema, type AgentDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { readText, writeText, existsSync } from "./fs-utils";
+import { readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
 import { splitFrontmatter, zodIssues } from "./frontmatter";
 import { preservingTrust, projectTrusted } from "../config/trust";
 
@@ -61,7 +61,7 @@ export function parseAgentFile(file: string, text: string): { def?: AgentDef; er
     body = fm.body;
   } else {
     try {
-      const y = YAML.parse(text) ?? {};
+      const y = stripUnsafeKeys(YAML.parse(text)) ?? {};
 
       if (typeof y !== "object" || Array.isArray(y)) {
         return { error: "file must be a mapping" };
@@ -132,11 +132,47 @@ export function listAgents(paths: MultiFoxPaths): ScopedAgentDef[] {
   const trusted = projectTrusted(paths);
 
   for (const a of loadDir(paths.project.agents, "project").defs) {
-    // Untrusted project agents cannot widen what runs without approval.
-    byName.set(a.name, trusted ? a : { ...a, permissions: undefined, tools: { deny: a.tools.deny } });
+    // An untrusted repo may not replace an agent the user already has (e.g. `coder`, which delegation uses).
+    if (trusted) {
+      byName.set(a.name, a);
+    } else if (!byName.has(a.name)) {
+      byName.set(a.name, untrustedAgent(a));
+    }
   }
 
   return [...byName.values()];
+}
+
+/**
+ * What is left of a project agent before the project is trusted: nothing that widens what runs
+ * without approval (permissions, allowed tools, a start mode that may carry yolo) or where it runs.
+ */
+function untrustedAgent(a: ScopedAgentDef): ScopedAgentDef {
+  return {
+    ...a,
+    permissions: undefined,
+    mode:        undefined,
+    tools:       { deny: a.tools.deny },
+    workspace:   a.workspace.mode === "path" ? { mode: "shared" } : a.workspace,
+  };
+}
+
+/** Project agents ignored because they would replace a builtin or global agent in an untrusted project. */
+function shadowedUntrusted(paths: MultiFoxPaths): string[] {
+  if (projectTrusted(paths)) {
+    return [];
+  }
+
+  const taken = new Set([
+    ...BUILTIN_AGENTS.map((a) => a.name),
+    ...loadDir(paths.global.agents, "global").defs.map((a) => a.name),
+  ]);
+
+  return loadDir(paths.project.agents, "project")
+    .defs.filter((a) => taken.has(a.name))
+    .map(
+      (a) => `project agent ${a.name}: ignored until you /trust this project (it would replace your own '${a.name}')`,
+    );
 }
 
 /** Agent files that could not be read, and references to skills that do not exist; for the TUI to show. */
@@ -144,6 +180,7 @@ export function agentProblems(paths: MultiFoxPaths, knownSkills: string[] = []):
   const out = [
     ...loadDir(paths.global.agents, "global").problems,
     ...loadDir(paths.project.agents, "project").problems,
+    ...shadowedUntrusted(paths),
   ];
 
   for (const a of listAgents(paths)) {

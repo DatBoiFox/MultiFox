@@ -3,10 +3,11 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentEvent, AgentSnapshot, AgentSpec, AgentState, PermissionMode, TranscriptEntry } from "./types";
 import type { ModeDef } from "../config/schema";
-import type { ToolPolicy } from "../providers/policy";
+import { minPermission, type ToolPolicy } from "../providers/policy";
 import type { ProviderSession } from "../providers/provider";
 import type { Worktree } from "./worktree";
 import { ensureDir, writeJson } from "../registry/fs-utils";
+import { sanitizeTerminal } from "./sanitize";
 
 const MAX_TRANSCRIPT = 2000;
 
@@ -21,6 +22,9 @@ export interface RuntimeInit {
   depth: number;
   worktree?: Worktree;
   group?: string;
+
+  /** Highest permission level this agent may ever run at (e.g. its parent's); see `permissions`. */
+  ceiling?: PermissionMode;
 }
 
 /**
@@ -36,6 +40,13 @@ export class AgentRuntime extends EventEmitter {
   readonly parentId?: string;
   readonly depth: number;
   readonly worktree?: Worktree;
+
+  /**
+   * Highest permission level this agent may run at. Set once at spawn (from the parent, a
+   * workflow step, ...) and never raised: neither a mode switch nor the agent's own definition
+   * can lift the agent above it.
+   */
+  readonly ceiling?: PermissionMode;
   readonly transcript: TranscriptEntry[] = [];
   name: string;
 
@@ -70,7 +81,7 @@ export class AgentRuntime extends EventEmitter {
   idleSince?: number;
   lastResult?: string;
   autoWakes = 0;
-  pendingPermission?: { id: string; toolName: string; input: unknown };
+  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string };
 
   /** Active mode (see registry/modes.ts); its policy is applied at every tool call. */
   mode?: ModeDef;
@@ -79,7 +90,16 @@ export class AgentRuntime extends EventEmitter {
   modeNote?: string;
 
   session?: ProviderSession;
-  private queue: string[] = [];
+  private queue: Array<{ prompt: string; from: string }> = [];
+
+  /**
+   * Set when a message arrives from an agent with lower permissions: the next turn that is not the
+   * user's own runs no higher than that sender ("confused deputy" guard; see agent-manager.ts).
+   */
+  inboxCeiling?: PermissionMode;
+
+  /** The cap in force for the current turn, if any. */
+  private turnCeiling?: PermissionMode;
   private running = false;
   private streaming?: TranscriptEntry;
   private idleWaiters: Array<(result: string | undefined) => void> = [];
@@ -106,6 +126,7 @@ export class AgentRuntime extends EventEmitter {
     this.depth        = init.depth;
     this.worktree     = init.worktree;
     this.group        = init.group;
+    this.ceiling      = init.ceiling;
     this.sessionDir   = init.sessionDir;
 
     if (this.sessionDir) {
@@ -131,9 +152,17 @@ export class AgentRuntime extends EventEmitter {
     this.emit("update");
   }
 
-  /** Permission level in force: the mode's when it sets one, else the agent's own. */
+  /**
+   * Permission level in force: the mode's when it sets one, else the agent's own; never above the
+   * ceiling, nor above the sender of a message that started the current turn.
+   */
   get permissions(): PermissionMode {
-    return this.mode?.permissions ?? this.spec.permissions;
+    return minPermission(this.mode?.permissions ?? this.spec.permissions, this.ceiling, this.turnCeiling);
+  }
+
+  /** Permission level without the cap of the current turn (what a message sender is compared with). */
+  get ownPermissions(): PermissionMode {
+    return minPermission(this.mode?.permissions ?? this.spec.permissions, this.ceiling);
   }
 
   /** The agent's own tool policy with the mode's restrictions on top. */
@@ -202,7 +231,7 @@ export class AgentRuntime extends EventEmitter {
       meta: from !== "user" ? { from } : undefined,
     });
 
-    this.queue.push(prompt);
+    this.queue.push({ prompt, from });
     void this.pump();
   }
 
@@ -230,12 +259,18 @@ export class AgentRuntime extends EventEmitter {
 
     try {
       while (this.queue.length) {
-        let prompt  = this.queue.shift()!;
+        const item  = this.queue.shift()!;
+        let prompt  = item.prompt;
         const inbox = this.beforeTurn?.();
 
         if (inbox) {
           prompt = `${inbox}\n\n${prompt}`;
         }
+
+        // A turn the user started is theirs; any other turn carrying messages from a less trusted
+        // agent runs at that agent's level, so its tool calls ask as they would for the sender.
+        this.turnCeiling  = item.from !== "user" ? this.inboxCeiling : undefined;
+        this.inboxCeiling = undefined;
 
         if (this.modeNote) {
           prompt        = `${this.modeNote}\n\n${prompt}`;
@@ -267,6 +302,7 @@ export class AgentRuntime extends EventEmitter {
         } finally {
           this.activeMs += Date.now() - (this.turnStartedAt ?? Date.now());
           this.turnStartedAt = undefined;
+          this.turnCeiling   = undefined;
           this.endStream();
         }
       }
@@ -292,7 +328,7 @@ export class AgentRuntime extends EventEmitter {
     switch (ev.type) {
       case "text":
         if (ev.delta && this.streaming) {
-          this.streaming.text += ev.text;
+          this.streaming.text += sanitizeTerminal(ev.text);
           this.emit("update");
         } else {
           this.endStream();
@@ -308,7 +344,7 @@ export class AgentRuntime extends EventEmitter {
         const last = this.transcript.at(-1);
 
         if (last?.kind === "thinking") {
-          last.text += ev.text;
+          last.text += sanitizeTerminal(ev.text);
           this.emit("update");
         } else {
           this.record({ ts: Date.now(), kind: "thinking", text: ev.text });
@@ -445,6 +481,9 @@ export class AgentRuntime extends EventEmitter {
   }
 
   private record(entry: TranscriptEntry): TranscriptEntry {
+    // Model output and tool results may carry terminal escapes (clipboard writes, links, cursor
+    // moves that hide lines); only colours survive into what is shown and saved.
+    entry.text = sanitizeTerminal(entry.text);
     this.transcript.push(entry);
 
     if (this.transcript.length > MAX_TRANSCRIPT) {

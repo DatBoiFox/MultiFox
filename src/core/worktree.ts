@@ -1,6 +1,19 @@
 import { join } from "node:path";
-import { existsSync } from "node:fs";
-import { simpleGit } from "simple-git";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { simpleGit, type SimpleGit } from "simple-git";
+
+let noHooksDir: string | undefined;
+
+/**
+ * git with hooks turned off (core.hooksPath points at an empty folder). Agents work inside the
+ * repository and could plant a hook; MultiFox's own commits, merges and checkouts must never run it.
+ */
+export function hooklessGit(dir: string): SimpleGit {
+  noHooksDir ??= mkdtempSync(join(tmpdir(), "multifox-nohooks-"));
+
+  return simpleGit(dir, { config: [`core.hooksPath=${noHooksDir}`], unsafe: { allowUnsafeHooksPath: true } });
+}
 
 export interface Worktree {
   path: string;
@@ -26,7 +39,7 @@ export async function createWorktree(
   agentName: string,
   id: string,
 ): Promise<Worktree> {
-  const git  = simpleGit(repoRoot);
+  const git  = hooklessGit(repoRoot);
   const base = (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
   const head = await git.raw(["rev-parse", "--verify", "-q", "HEAD"]).catch(() => "");
 
@@ -45,7 +58,7 @@ export async function createWorktree(
 }
 
 export async function worktreeDiff(wt: Worktree): Promise<string> {
-  const git         = simpleGit(wt.path);
+  const git         = hooklessGit(wt.path);
   const uncommitted = await git.diff();
   const committed   = await git.diff([`${wt.base}...HEAD`]).catch(() => "");
   const untracked   = (await git.status()).not_added;
@@ -61,7 +74,7 @@ export async function worktreeDiff(wt: Worktree): Promise<string> {
 
 /** Commit everything in the worktree and merge its branch into the base branch of the main repo. */
 export async function mergeWorktree(repoRoot: string, wt: Worktree, message: string): Promise<string> {
-  const wgit = simpleGit(wt.path);
+  const wgit = hooklessGit(wt.path);
 
   await wgit.add(["-A"]);
 
@@ -71,7 +84,7 @@ export async function mergeWorktree(repoRoot: string, wt: Worktree, message: str
     await wgit.commit(message);
   }
 
-  const git     = simpleGit(repoRoot);
+  const git     = hooklessGit(repoRoot);
   const current = (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
 
   if (current !== wt.base) {
@@ -84,7 +97,7 @@ export async function mergeWorktree(repoRoot: string, wt: Worktree, message: str
 }
 
 export async function removeWorktree(repoRoot: string, wt: Worktree, deleteBranch = false): Promise<void> {
-  const git = simpleGit(repoRoot);
+  const git = hooklessGit(repoRoot);
 
   await git.raw(["worktree", "remove", "--force", wt.path]).catch(() => undefined);
 

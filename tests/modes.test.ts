@@ -63,7 +63,9 @@ describe("mode policy", () => {
     expect(decide("PowerShell", "yolo", plan)).toBe("deny");
     expect(decide("Read", "ask", plan)).toBe("allow");
     expect(decide("Grep", "ask", plan)).toBe("allow");
-    expect(decide("WebFetch", "ask", plan)).toBe("allow");
+
+    // web calls can exfiltrate what was read, so a mode's allow list does not skip the prompt
+    expect(decide("WebFetch", "ask", plan)).toBe("ask");
 
     // harness tools stay usable, MCP tools outside the allow list are off
     expect(decide("mcp__multifox__send_message", "ask", plan)).toBe("allow");

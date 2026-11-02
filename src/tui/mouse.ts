@@ -17,6 +17,20 @@ export function mouseLog(message: string): void {
   }
 }
 
+/**
+ * One trace line for a chunk of input. Keystrokes are logged by length only, so prompts and pasted
+ * keys never end up in the log.
+ */
+export function describeInput(parsed: { events: MouseEvent[]; rest: string }): string {
+  const mouse = parsed.events.map(
+    (e) => `${e.kind}${e.kind === "wheel" ? `:${e.dir}` : e.kind === "move" ? "" : `:${e.button}`}@${e.x},${e.y}`,
+  );
+
+  const keys = parsed.rest ? ` + <${Buffer.byteLength(parsed.rest)} bytes of key input>` : "";
+
+  return `input ${parsed.events.length} mouse event(s)${mouse.length ? ` [${mouse.join(" ")}]` : ""}${keys}`;
+}
+
 /** A terminal mouse event in 0-based screen cells. */
 export interface MouseEvent {
   kind: "down" | "up" | "wheel" | "move";
@@ -97,7 +111,7 @@ export function createMouseStdin(real: NodeJS.ReadStream): MouseStdin {
     const parsed = parseMouse(carry + data.toString());
 
     if (parsed.rest || parsed.events.some((e) => e.kind !== "move")) {
-      mouseLog(`input ${JSON.stringify(data.toString())} -> ${parsed.events.length} mouse event(s)`);
+      mouseLog(describeInput(parsed));
     }
 
     carry = parsed.carry;

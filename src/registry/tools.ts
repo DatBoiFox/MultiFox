@@ -5,11 +5,13 @@ import YAML from "yaml";
 import { z, type ZodRawShape } from "zod";
 import type { MultiFoxPaths } from "../config/paths";
 import type { PortableTool } from "../core/types";
-import { projectTrusted, preservingTrust } from "../config/trust";
+import { projectTrusted, projectTrustedNow, preservingTrust } from "../config/trust";
 import { HARNESS_TOOLS } from "../providers/policy";
 import { runShell } from "../providers/builtin-tools";
-import { readText, writeText, existsSync } from "./fs-utils";
+import { readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
 import { zodIssues } from "./frontmatter";
+import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
+import type { BashSettings } from "../core/env";
 import type { Scope } from "./agents";
 
 const TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
@@ -112,7 +114,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
     let raw: unknown;
 
     try {
-      raw = YAML.parse(readText(full) ?? "") ?? {};
+      raw = stripUnsafeKeys(YAML.parse(readText(full) ?? "")) ?? {};
     } catch (e) {
       out.problems.push(`${label}: invalid YAML: ${(e as Error).message.split("\n")[0]}`);
 
@@ -160,14 +162,14 @@ function loadDir(dir: string, scope: Scope): Loaded {
 }
 
 /** global <- project (project wins by name). Project tools run code, so they wait for trust. */
-export function listTools(paths: MultiFoxPaths): ToolDef[] {
+export function listTools(paths: MultiFoxPaths, trusted = projectTrusted(paths)): ToolDef[] {
   const byName = new Map<string, ToolDef>();
 
   for (const t of loadDir(paths.global.tools, "global").defs) {
     byName.set(t.name, t);
   }
 
-  if (projectTrusted(paths)) {
+  if (trusted) {
     for (const t of loadDir(paths.project.tools, "project").defs) {
       byName.set(t.name, t);
     }
@@ -190,15 +192,19 @@ export function toolProblems(paths: MultiFoxPaths): string[] {
   return out;
 }
 
-/** Quote one value for the shell that will run the command. */
+/**
+ * Quote one value for the shell that will run the command (for display and for callers that must
+ * inline a value; tool commands pass values as environment variables, see renderCommand).
+ * PowerShell also ends a '…' string at the typographic single quotes, so those are doubled too.
+ */
 export function quoteArg(value: string, shell?: string): string {
-  const sh = shell ?? (process.platform === "win32" ? "powershell.exe" : "/bin/bash");
+  const kind = shellKind(shell);
 
-  if (/powershell|pwsh/i.test(sh)) {
-    return `'${value.replace(/'/g, "''")}'`;
+  if (kind === "powershell") {
+    return `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
   }
 
-  if (/cmd(\.exe)?$/i.test(sh)) {
+  if (kind === "cmd") {
     return `"${value.replace(/"/g, '""')}"`;
   }
 
@@ -221,32 +227,43 @@ function shapeOf(args: NonNullable<ToolDef["args"]>): ZodRawShape {
   return shape;
 }
 
-/** Fill the {{placeholders}} of a command, each value shell-quoted. */
+/**
+ * Fill the {{placeholders}} of a command. Each argument goes into an environment variable
+ * (`MF_ARG_<NAME>`) and the command refers to it, so no value is ever parsed as shell syntax,
+ * whatever quotes it contains (see core/shell-args.ts).
+ */
 export function renderCommand(
   def: Pick<ToolDef, "command" | "args">,
   input: Record<string, unknown>,
   shell?: string,
-): string {
-  return (def.command ?? "").replace(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g, (_, key: string) => {
-    const spec  = def.args?.[key];
-    const value = input[key] ?? spec?.default;
+): Rendered {
+  return renderWithEnv(
+    def.command ?? "",
+    /\{\{\s*([A-Za-z_]\w*)\s*\}\}/g,
+    shell,
+    (m) => {
+      const key   = m[1]!;
+      const spec  = def.args?.[key];
+      const value = input[key] ?? spec?.default;
 
-    if (value === undefined || value === null) {
-      if (spec?.required) {
-        throw new Error(`Missing argument '${key}'`);
+      if (value === undefined || value === null) {
+        if (spec?.required) {
+          throw new Error(`Missing argument '${key}'`);
+        }
+
+        return undefined;
       }
 
-      return "";
-    }
-
-    return quoteArg(String(value), shell);
-  });
+      return String(value);
+    },
+    (m) => `MF_ARG_${m[1]!.toUpperCase()}`,
+  );
 }
 
 export interface ToolHost {
   cwd: string;
   agentName: string;
-  bash: { shell?: string; timeoutMs: number; passSecrets?: boolean };
+  bash: BashSettings;
 }
 
 function shellTool(def: ToolDef, host: ToolHost): PortableTool {
@@ -254,10 +271,11 @@ function shellTool(def: ToolDef, host: ToolHost): PortableTool {
     name:        def.name,
     description: def.description,
     shape:       shapeOf(def.args ?? {}),
+    custom:      true,
     async handler(input) {
-      const command = renderCommand(def, input ?? {}, host.bash.shell);
+      const { command, env } = renderCommand(def, input ?? {}, host.bash.shell);
 
-      return runShell(command, host.cwd, host.bash.shell, def.timeoutMs ?? host.bash.timeoutMs, host.bash.passSecrets);
+      return runShell(command, host.cwd, host.bash.shell, def.timeoutMs ?? host.bash.timeoutMs, host.bash, env);
     },
   };
 }
@@ -321,6 +339,7 @@ async function scriptTool(def: ToolDef, host: ToolHost): Promise<PortableTool> {
     name:        def.name,
     description: exp.description,
     shape:       scriptShape(exp.inputSchema),
+    custom:      true,
     async handler(input) {
       const out = await run(input ?? {}, { cwd: host.cwd, agent: host.agentName });
 
@@ -338,7 +357,8 @@ export async function buildCustomTools(
   const tools: PortableTool[] = [];
   const problems: string[]    = [];
 
-  for (const def of listTools(paths)) {
+  // Fresh hash: a tool file changed after /trust (by an agent's shell, say) doesn't load.
+  for (const def of listTools(paths, projectTrustedNow(paths))) {
     if (only && !only.includes(def.name)) {
       continue;
     }
@@ -366,6 +386,9 @@ export function saveShellTool(
     >;
   },
   scope: Scope = "project",
+
+  /** `keepTrust: false` (drafted tools) leaves the project untrusted until the user reviews it and runs /trust. */
+  opts: { keepTrust?: boolean } = {},
 ): string {
   if (!TOOL_NAME_RE.test(tool.name) || RESERVED.has(tool.name)) {
     throw new Error(`'${tool.name}' is not usable as a tool name (letters, digits and _, not a built-in)`);
@@ -392,7 +415,19 @@ export function saveShellTool(
     return file;
   };
 
-  return scope === "project" ? preservingTrust(paths, write) : write();
+  if (scope !== "project") {
+    return write();
+  }
+
+  if (opts.keepTrust !== false) {
+    return preservingTrust(paths, write);
+  }
+
+  const out = write();
+
+  projectTrustedNow(paths); // refresh the cached flag, so the UI shows the project needs /trust
+
+  return out;
 }
 
 export function removeTool(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {

@@ -9,11 +9,14 @@ import { ModelCatalog } from "./core/model-catalog";
 import { listAgents, getAgent, saveAgent, removeAgent, agentProblems } from "./registry/agents";
 import { listSkills, saveSkill, removeSkill, skillProblems } from "./registry/skills";
 import { listMcp, saveMcp, removeMcp, mcpProblems } from "./registry/mcp";
-import { listProviders, saveProvider, removeProvider, resolveProviderRef } from "./registry/providers";
-import { readJson, readText } from "./registry/fs-utils";
-import { trustProject, untrustProject, isTrusted } from "./config/trust";
+import { insecureBaseURL, listProviders, saveProvider, removeProvider, resolveProviderRef } from "./registry/providers";
+import { readJson } from "./registry/fs-utils";
+import { untrustProject, isTrusted, trustReview, trustReviewed, formatTrustReview } from "./config/trust";
+import { createInterface } from "node:readline/promises";
 import { getAdapter } from "./providers/provider";
 import { mask } from "./config/secrets";
+import { defaultSecretStore } from "./auth";
+import { sanitizeTerminal } from "./core/sanitize";
 import { tokenize } from "./commands/parse";
 import type { AgentSnapshot, PermissionMode, TranscriptEntry } from "./core/types";
 import type { AgentRuntime } from "./core/agent-runtime";
@@ -87,6 +90,29 @@ const globalOpts = () => program.opts<Record<string, unknown> & { cwd: string }>
 const cwd        = () => resolve(globalOpts().cwd);
 const paths      = () => loadConfig(cwd()).paths;
 
+// ── Start-up hardening (every command) ────────────────────────────────
+/** Shown once: the old secrets file was migrated or removed (see SecretStore.migrateLegacy). */
+let startupNotice: string | undefined;
+
+program.hook("preAction", async (_root, action) => {
+  // Windows: a bare program name never resolves to a file in the current folder (a cloned repo),
+  // for MultiFox and every process it starts.
+  if (process.platform === "win32") {
+    process.env.NoDefaultCurrentDirectoryInExePath = "1";
+  }
+
+  try {
+    startupNotice = await defaultSecretStore().migrateLegacy();
+  } catch {
+    startupNotice = undefined;
+  }
+
+  // The TUI shows it in the session instead (the alternate screen would hide it).
+  if (startupNotice && action !== program) {
+    console.error(`⚠ ${startupNotice}`);
+  }
+});
+
 // ── Interactive TUI (default) ─────────────────────────────────────────
 program.action(async () => {
   const opts = globalOpts();
@@ -103,6 +129,10 @@ program.action(async () => {
 
   let loaded    = loadConfig(dir, overrides(opts));
   const manager = new AgentManager(loaded.config, loaded.paths, dir);
+
+  if (startupNotice) {
+    manager.notify(startupNotice);
+  }
 
   icons.loadIconOverrides(loaded.paths);
 
@@ -214,7 +244,8 @@ program
   .command("trust")
   .description("trust this project's .multifox config (MCP servers, providers, agent permissions, shell)")
   .option("--revoke", "stop trusting it")
-  .action((o: { revoke?: boolean }) => {
+  .option("-y, --yes", "trust without asking (scripts); the review is still printed")
+  .action(async (o: { revoke?: boolean; yes?: boolean }) => {
     const p = paths();
 
     if (o.revoke) {
@@ -223,16 +254,40 @@ program
       return console.log(`No longer trusting ${p.project.root}`);
     }
 
-    for (const f of [p.project.mcp, p.project.providers, p.project.config]) {
-      const text = readText(f);
+    const review = trustReview(p);
 
-      if (text?.trim()) {
-        console.log(`── ${f}\n${text.trim()}\n`);
+    console.log(formatTrustReview(review.entries));
+
+    if (!review.entries.length) {
+      return;
+    }
+
+    if (!o.yes) {
+      if (!process.stdin.isTTY) {
+        console.error("\nNot trusted: confirm interactively, or pass --yes after reviewing the files above.");
+        process.exitCode = 1;
+
+        return;
+      }
+
+      const rl     = createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await rl.question(`\nTrust ${p.project.root}? [y/N] `);
+
+      rl.close();
+
+      if (!/^y(es)?$/i.test(answer.trim())) {
+        return console.log("Not trusted.");
       }
     }
 
-    trustProject(p);
-    console.log(`Trusted ${p.project.root}. Review the config above; any later outside edit requires trusting again.`);
+    if (!trustReviewed(p, review.hash)) {
+      console.error("The files changed while you were reviewing them; run `multifox trust` again.");
+      process.exitCode = 1;
+
+      return;
+    }
+
+    console.log(`Trusted ${p.project.root}. Any later edit made outside MultiFox requires trusting again.`);
   });
 
 // ── run (headless) ────────────────────────────────────────────────────
@@ -301,7 +356,9 @@ program
         if (e.kind === "assistant") {
           process.stdout.write(`${tag}${e.text}\n`);
         } else if (e.kind === "tool_call") {
-          process.stderr.write(`${tag}⚙ ${e.text} ${JSON.stringify(e.meta?.input ?? {}).slice(0, 120)}\n`);
+          process.stderr.write(
+            `${tag}⚙ ${e.text} ${sanitizeTerminal(JSON.stringify(e.meta?.input ?? {}), { keepSgr: false }).slice(0, 120)}\n`,
+          );
         } else if (e.kind === "error") {
           process.stderr.write(`${tag}✖ ${e.text}\n`);
         } else if (e.kind === "system" || e.kind === "message") {
@@ -374,7 +431,9 @@ program
     }
 
     if (!trusted) {
-      console.log("⚠ project .multifox config is not trusted (run `multifox trust` after reviewing it)\n");
+      console.log(
+        "⚠ project config (.multifox/, .claude/settings) is not trusted (run `multifox trust` after reviewing it)\n",
+      );
     }
 
     if (!snap || !snap.agents.length) {
@@ -583,19 +642,31 @@ provider
   .description("add a provider; BYOM = --type openai-compat --base-url <url>")
   .option("-t, --type <type>", "openai-compat | claude | copilot", "openai-compat")
   .option("-u, --base-url <url>")
-  .option("-k, --api-key <key>", "literal key or ${env:VAR} reference")
+  .option("-k, --api-key <key>", "${env:VAR} reference, or a key (saved in the keychain, not the file)")
   .option("--model <m>", "default model")
   .option("--project", "save to the project instead of ~/.multifox")
-  .action((name: string, o: { type: string; baseUrl?: string; apiKey?: string; model?: string; project?: boolean }) => {
-    const file = saveProvider(
-      paths(),
-      name,
-      { type: o.type as "openai-compat", baseURL: o.baseUrl, apiKey: o.apiKey, defaultModel: o.model },
-      o.project ? "project" : "global",
-    );
+  .option("--allow-http", "accept a plain http:// base URL on another machine (the key travels unencrypted)")
+  .action(
+    (
+      name: string,
+      o: { type: string; baseUrl?: string; apiKey?: string; model?: string; project?: boolean; allowHttp?: boolean },
+    ) => {
+      if (insecureBaseURL(o.baseUrl) && !o.allowHttp) {
+        throw new Error(
+          `${o.baseUrl} uses plain http to another machine: the API key, prompts and code would travel unencrypted. Use https, or pass --allow-http.`,
+        );
+      }
 
-    console.log(`Saved ${file}`);
-  });
+      const file = saveProvider(
+        paths(),
+        name,
+        { type: o.type as "openai-compat", baseURL: o.baseUrl, apiKey: o.apiKey, defaultModel: o.model },
+        o.project ? "project" : "global",
+      );
+
+      console.log(`Saved ${file}`);
+    },
+  );
 
 provider
   .command("rm <name>")

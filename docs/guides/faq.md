@@ -10,7 +10,11 @@ Global in `~/.multifox/` (or `MULTIFOX_HOME`), project in `.multifox/`. The proj
 
 ## Why were my project's modes or agents ignored?
 
-Project config from a repository that ships its own `.multifox/` is untrusted until you review it and run `multifox trust` (`/trust` in the TUI). Untrusted definitions lose their `permissions`.
+Project config from a repository that ships its own `.multifox/` is untrusted until you review it and run `multifox trust` (`/trust` in the TUI). Until then, project agents lose their `permissions`, `tools.allow`, `mode` and `workspace: path:`. Project agents that would replace a built-in or global agent are skipped (listed under `/agents` problems), and script tools, workflows, MCP servers and providers do not load. If you edit any of those files later, trust the project again.
+
+## Why can't an agent edit `.multifox/` or `.git/`?
+
+Agents may not change MultiFox, Claude or Copilot configuration (`.multifox/`, `.claude/`, `~/.multifox/`, `~/.claude/`, `~/.config/github-copilot/`) or `.git/`, in any mode, because a planted tool, hook or setting would run code the next time it loads. Make those edits yourself. Agent state in `.multifox/state/` and `.multifox/worktrees/` is not affected.
 
 ## An agent says a file is locked.
 

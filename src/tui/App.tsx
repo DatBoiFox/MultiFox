@@ -902,7 +902,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
           ? manager.get(statusOrder[selected]?.id ?? "")
           : undefined;
 
-    if ((clicked || !line.value) && !wizard && approvalTarget?.pendingPermission && ["y", "n", "a"].includes(input)) {
+    // "a" only when the call has a narrow "always" scope (see core/approval-scope.ts).
+    const keysForApproval = approvalTarget?.pendingPermission?.always ? ["y", "n", "a"] : ["y", "n"];
+
+    if ((clicked || !line.value) && !wizard && approvalTarget?.pendingPermission && keysForApproval.includes(input)) {
       manager.resolvePermission(approvalTarget.id, input === "y" ? "yes" : input === "a" ? "always" : "no");
 
       return;

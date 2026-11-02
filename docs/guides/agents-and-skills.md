@@ -26,7 +26,7 @@ Ways to create one:
 - `/agents import` copies agents from `.claude/agents` into `.multifox/agents`. It never overwrites.
 - `multifox agent add reviewer --provider copilot --role helper --deny edit,bash`.
 
-Fields: see the [config reference](../reference/config.md). `role` is `lead` (plans and delegates), `helper` (does one task) or `solo` (works with you). `tools: [a, b]` is an allowlist; `tools: { deny: [...] }` removes tools. `workspace: worktree` gives the agent its own git branch.
+Fields: see the [config reference](../reference/config.md). `role` is `lead` (plans and delegates), `helper` (does one task) or `solo` (works with you). `tools: [a, b]` is an allowlist (it limits the tools; listed ones still follow the agent's permission level); `tools: { deny: [...] }` removes tools. `workspace: worktree` gives the agent its own git branch.
 
 Run one with `/new security-reviewer`. Problems in a definition (bad frontmatter, unknown skill) show under the manager list and when the file is reloaded.
 

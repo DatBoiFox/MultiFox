@@ -2,7 +2,16 @@ import { watch, type FSWatcher } from "node:fs";
 import { EventEmitter } from "node:events";
 import { ConfigSchema, type Config } from "./schema";
 import { resolvePaths, type MultiFoxPaths } from "./paths";
-import { deepMerge, readYaml, writeYaml, ensureDir, existsSync, readText, writeText } from "../registry/fs-utils";
+import {
+  deepMerge,
+  isSafeKey,
+  readYaml,
+  writeYaml,
+  ensureDir,
+  existsSync,
+  readText,
+  writeText,
+} from "../registry/fs-utils";
 import { join } from "node:path";
 import { isTrusted, preservingTrust, trustProject } from "./trust";
 
@@ -11,6 +20,20 @@ export interface LoadedConfig {
   paths: MultiFoxPaths;
 }
 
+/** Project config keys that apply before the project is trusted (an allowlist, so new keys default to needing trust). */
+export const UNTRUSTED_PROJECT_KEYS = new Set([
+  "defaultProvider",
+  "defaultModel",
+  "icons",
+  "mouse",
+  "theme",
+  "aliases",
+  "modelInfo",
+  "nudges",
+  "limits",
+  "rail",
+]);
+
 /** Merge order: built-in defaults <- global <- project <- CLI overrides. */
 export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {}): LoadedConfig {
   const paths     = resolvePaths(cwd);
@@ -18,13 +41,14 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
 
   paths.trusted = isTrusted(paths);
 
-  const projectRaw = { ...(readYaml<Record<string, unknown>>(paths.project.config) ?? {}) };
+  const fileRaw = readYaml<Record<string, unknown>>(paths.project.config) ?? {};
 
-  if (!paths.trusted) {
-    // Settings that widen what agents may do automatically need trust.
-    delete projectRaw.permissions;
-    delete projectRaw.bash;
-  }
+  // Until the project is trusted only display and housekeeping settings apply. Everything else
+  // (permissions, bash, web, den probes that read credentials, keybinds, the default agent, keys
+  // added later) could widen what agents do or what MultiFox reads, so it waits for trust.
+  const projectRaw = paths.trusted
+    ? { ...fileRaw }
+    : Object.fromEntries(Object.entries(fileRaw).filter(([k]) => UNTRUSTED_PROJECT_KEYS.has(k)));
 
   const merged = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);
   const parsed = ConfigSchema.safeParse(merged);
@@ -45,9 +69,14 @@ export function setConfigValue(
   scope: "global" | "project" = "project",
 ): void {
   const write = () => {
-    const file                        = scope === "global" ? paths.global.config : paths.project.config;
-    const current                     = (readYaml<Record<string, unknown>>(file) ?? {}) as Record<string, unknown>;
-    const parts                       = key.split(".");
+    const file    = scope === "global" ? paths.global.config : paths.project.config;
+    const current = (readYaml<Record<string, unknown>>(file) ?? {}) as Record<string, unknown>;
+    const parts   = key.split(".");
+
+    if (parts.some((p) => !p || !isSafeKey(p))) {
+      throw new Error(`Invalid config key '${key}'`);
+    }
+
     let node: Record<string, unknown> = current;
 
     for (const p of parts.slice(0, -1)) {
@@ -173,24 +202,29 @@ export function initProject(cwd = process.cwd()): { created: string[]; paths: Mu
 
   file(target.project.mcp, JSON.stringify({ mcpServers: {} }, null, 2) + "\n");
   file(join(target.project.agents, "example.yaml.sample"), EXAMPLE_AGENT);
-  file(join(target.project.root, ".gitignore"), "state/\nworktrees/\n");
+  file(join(target.project.root, ".gitignore"), "state/\nworktrees/\nruns/\nproviders.yaml\n");
 
   // Same entries in the repo's own .gitignore, when it is a git repo.
   const repoIgnore = join(target.projectRoot, ".gitignore");
 
   if (existsSync(join(target.projectRoot, ".git"))) {
-    const text = readText(repoIgnore) ?? "";
+    const text    = readText(repoIgnore) ?? "";
+    const want    = [".multifox/state/", ".multifox/worktrees/", ".multifox/runs/", ".multifox/providers.yaml"];
+    const lines   = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+    const missing = lines.has(".multifox/") || lines.has(".multifox") ? [] : want.filter((w) => !lines.has(w));
 
-    if (!text.includes(".multifox/state")) {
-      writeText(
-        repoIgnore,
-        `${text}${text && !text.endsWith("\n") ? "\n" : ""}.multifox/state/\n.multifox/worktrees/\n`,
-      );
+    if (missing.length) {
+      writeText(repoIgnore, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`);
     }
   }
 
-  // init created .multifox/ just now, so its contents are the user's own. An existing (cloned) one stays as it was.
-  if (created.includes(target.project.root)) {
+  // init created .multifox/ just now, so its contents are the user's own. An existing (cloned) one stays as it was,
+  // and so does a project whose .claude/ settings were already there (they came with the repo, not from init).
+  const claudeSettings = ["settings.json", "settings.local.json"].some((f) =>
+    existsSync(join(target.projectRoot, ".claude", f)),
+  );
+
+  if (created.includes(target.project.root) && !claudeSettings) {
     trustProject(target);
   }
 

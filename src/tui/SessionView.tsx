@@ -4,6 +4,7 @@ import type { TranscriptEntry } from "../core/types";
 import { theme, stateColor, formatDuration, formatTokens, shortPath, progressBar } from "./theme";
 import { agentIcon, stateBadge, type IconMode } from "./icons";
 import { Clickable } from "./Clickable";
+import { sanitizeTerminal } from "../core/sanitize";
 
 export interface Line {
   text: string;
@@ -42,13 +43,14 @@ export function wrap(text: string, width: number): string[] {
   return out;
 }
 
+/** One line about a tool call's input. Shown for approval too, so it is cleaned of every escape (no colours either). */
 function summarize(input: unknown, max: number): string {
   if (input === undefined || input === null) {
     return "";
   }
 
   if (typeof input !== "object") {
-    return String(input).slice(0, max);
+    return sanitizeTerminal(String(input), { keepSgr: false }).slice(0, max);
   }
 
   const o = input as Record<string, unknown>;
@@ -59,7 +61,7 @@ function summarize(input: unknown, max: number): string {
 
   const s = key ? String(o[key]) : JSON.stringify(input);
 
-  return s.replace(/\s+/g, " ").slice(0, max);
+  return sanitizeTerminal(s, { keepSgr: false }).replace(/\s+/g, " ").slice(0, max);
 }
 
 /** Turn transcript entries into display lines. */
@@ -215,11 +217,13 @@ export function SessionView({
                 <Text color={theme.ok}>[y]</Text> yes
               </Text>
             </Clickable>
-            <Clickable marginRight={1} onClick={() => onApprove?.("always")}>
-              <Text>
-                <Text color={theme.info}>[a]</Text> always this session
-              </Text>
-            </Clickable>
+            {s.pendingPermission.always ? (
+              <Clickable marginRight={1} onClick={() => onApprove?.("always")}>
+                <Text>
+                  <Text color={theme.info}>[a]</Text> always for {s.pendingPermission.always} this session
+                </Text>
+              </Clickable>
+            ) : null}
             <Clickable onClick={() => onApprove?.("no")}>
               <Text>
                 <Text color={theme.err}>[n]</Text> no

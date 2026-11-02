@@ -1,6 +1,20 @@
 import type { PermissionMode } from "../core/types";
 
-export type ToolCategory = "read" | "edit" | "bash" | "harness" | "other";
+export type ToolCategory = "read" | "edit" | "bash" | "web" | "harness" | "other";
+
+/** Permission levels from strictest to loosest. */
+export const PERMISSION_RANK: Record<PermissionMode, number> = { ask: 0, "auto-edits": 1, yolo: 2 };
+
+/** The stricter of the given levels (undefined entries are ignored). */
+export function minPermission(...levels: Array<PermissionMode | undefined>): PermissionMode {
+  const set = levels.filter((l): l is PermissionMode => l !== undefined);
+
+  if (!set.length) {
+    return "ask";
+  }
+
+  return set.reduce((a, b) => (PERMISSION_RANK[b] < PERMISSION_RANK[a] ? b : a));
+}
 
 /** Map provider-specific tool names onto a small set of categories. */
 export function categorize(toolName: string): ToolCategory {
@@ -10,11 +24,12 @@ export function categorize(toolName: string): ToolCategory {
     return "harness";
   }
 
-  if (
-    /^(read|view|glob|grep|ls|list_dir|list_files|search|find|notebookread|webfetch|websearch|todowrite|read_file)$/.test(
-      n,
-    )
-  ) {
+  // Web calls can carry anything the agent has read to any host, so they are not plain reads.
+  if (WEB_CATEGORY.test(n)) {
+    return "web";
+  }
+
+  if (/^(read|view|glob|grep|ls|list_dir|list_files|search|find|notebookread|todowrite|read_file)$/.test(n)) {
     return "read";
   }
 
@@ -53,13 +68,14 @@ export const HARNESS_TOOLS = new Set([
 /** Friendly names in policy lists (modes use them) and the categories they stand for. */
 const CATEGORY_ALIASES: Record<string, ToolCategory> = { shell: "bash", write: "edit" };
 const WEB_TOOL = /^(webfetch|websearch|web_fetch|web_search|fetch|browse)/;
+const WEB_CATEGORY = /^(webfetch|websearch|web_fetch|web_search)$/;
 
 function matches(list: string[] | undefined, toolName: string, cat: ToolCategory): boolean {
   if (!list?.length) {
     return false;
   }
 
-  const n = toolName.toLowerCase().replace(/^mcp__multifox__/, "");
+  const n = bareName(toolName);
 
   return list.some((p) => {
     const q = p.toLowerCase();
@@ -81,11 +97,107 @@ export interface ToolPolicy {
 
   /** Mode restriction: edits are only allowed on paths matching this regex. */
   editFiles?: string;
+
+  /** Hosts (and their subdomains) web tools may reach without asking (config `web.allowDomains`). */
+  allowDomains?: string[];
+
+  /**
+   * Names of user-defined tools (YAML shell, scripts). They count as "other" whatever they are
+   * called: a custom `search` or `create_report` runs arbitrary code, so it is never auto-allowed.
+   */
+  customTools?: string[];
+
+  /** The agent's working directory, for matching `editFiles` against a relative path. */
+  cwd?: string;
+}
+
+const bareName = (toolName: string) => toolName.toLowerCase().replace(/^mcp__multifox__/, "");
+
+/** The category used for decisions: custom tools are always "other" (by origin, not by name). */
+export function categoryFor(toolName: string, policy: Pick<ToolPolicy, "customTools">): ToolCategory {
+  if (policy.customTools?.length) {
+    const n = bareName(toolName);
+
+    // A collision with a provider's own tool (custom `read` vs Claude's `Read`) only makes that tool stricter.
+    if (policy.customTools.some((c) => c.toLowerCase() === n)) {
+      return "other";
+    }
+  }
+
+  return categorize(toolName);
+}
+
+/**
+ * The path an `editFiles` regex is matched against: relative to the working directory, with `/`.
+ * Undefined (= refused) when the path climbs out with `..` or lies outside the working directory.
+ */
+export function editPathForMatch(path: string, cwd?: string): string | undefined {
+  const slashed = path.replace(/\\/g, "/");
+
+  if (slashed.split("/").includes("..") || slashed.trimStart().startsWith("~")) {
+    return undefined;
+  }
+
+  if (!cwd) {
+    return slashed;
+  }
+
+  const isAbs = /^([A-Za-z]:)?\//.test(slashed);
+
+  if (!isAbs) {
+    return slashed.replace(/^(\.\/)+/, "");
+  }
+
+  const base = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+
+  const same =
+    process.platform === "win32"
+      ? slashed.toLowerCase().startsWith(`${base.toLowerCase()}/`)
+      : slashed.startsWith(`${base}/`);
+
+  return same ? slashed.slice(base.length + 1) : undefined;
+}
+
+/** The host a web call goes to, when the input names a URL. */
+export function urlHost(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") {
+    return undefined;
+  }
+
+  const url = (input as Record<string, unknown>).url;
+
+  if (typeof url !== "string") {
+    return undefined;
+  }
+
+  try {
+    const u = new URL(url);
+
+    return u.protocol === "https:" || u.protocol === "http:" ? u.hostname.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function domainAllowed(input: unknown, domains: string[] | undefined): boolean {
+  const host = urlHost(input);
+
+  if (!host || !domains?.length) {
+    return false;
+  }
+
+  return domains.some((d) => {
+    const want = d.toLowerCase().replace(/^\*?\./, "");
+
+    return host === want || host.endsWith(`.${want}`);
+  });
 }
 
 /**
  * Decide what to do with a tool call: allow, deny, or ask the user.
- * deny list > allow list > permission mode defaults. `input` is the tool's arguments
+ * deny list > allow list > permission mode defaults. An allow list (agent `tools` or mode) only
+ * restricts which tools exist: the ones on it still follow the permission level, so listing
+ * `bash` never skips the approval an `ask` agent (or one capped by its parent) would need. `input` is the tool's arguments
  * (needed for the `editFiles` restriction of a mode).
  */
 export function decide(
@@ -94,7 +206,7 @@ export function decide(
   policy: ToolPolicy,
   input?: unknown,
 ): "allow" | "deny" | "ask" {
-  const cat = categorize(toolName);
+  const cat = categoryFor(toolName, policy);
 
   if (matches(policy.deny, toolName, cat)) {
     return "deny";
@@ -109,10 +221,13 @@ export function decide(
   }
 
   if (cat === "edit" && policy.editFiles) {
-    const p = pathFromInput(input);
+    const raw = pathFromInput(input);
 
-    // A write whose target is unknown cannot be shown to match, so it is refused.
-    if (!p || !safeRegex(policy.editFiles).test(p.replace(/\\/g, "/"))) {
+    // A write whose target is unknown, climbs out with `..` or is outside the working directory
+    // cannot be shown to match, so it is refused.
+    const p = raw === undefined ? undefined : editPathForMatch(raw, policy.cwd);
+
+    if (p === undefined || !safeRegex(policy.editFiles).test(p)) {
       return "deny";
     }
   }
@@ -122,7 +237,7 @@ export function decide(
     return "deny";
   }
 
-  if (matches(policy.allow, toolName, cat)) {
+  if (cat === "web" && domainAllowed(input, policy.allowDomains)) {
     return "allow";
   }
 
@@ -152,7 +267,7 @@ function safeRegex(src: string): RegExp {
 /** Why a call was denied, for the message the model sees. */
 export function denyReason(toolName: string, policy: ToolPolicy, modeName?: string): string {
   if (modeName && (policy.only?.length || policy.editFiles || policy.deny?.length)) {
-    const cat = categorize(toolName);
+    const cat = categoryFor(toolName, policy);
 
     if (cat === "edit" && policy.editFiles && !matches(policy.deny, toolName, cat)) {
       return `Denied: ${modeName} mode only allows edits to files matching ${policy.editFiles}`;
@@ -172,7 +287,7 @@ export function pathFromInput(input: unknown): string | undefined {
 
   const o = input as Record<string, unknown>;
 
-  for (const k of ["file_path", "path", "filePath", "filename", "notebook_path", "target"]) {
+  for (const k of ["file_path", "path", "filePath", "filename", "fileName", "notebook_path", "target"]) {
     if (typeof o[k] === "string") {
       return o[k] as string;
     }

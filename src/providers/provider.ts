@@ -1,6 +1,8 @@
 import type { AgentEvent, PermissionMode, PortableTool } from "../core/types";
 import type { McpServerDef, ProviderDef } from "../config/schema";
 import type { ToolPolicy } from "./policy";
+import type { ProtectedRoots } from "../core/path-guard";
+import type { BashSettings } from "../core/env";
 
 export interface ProviderContext {
   agentId: string;
@@ -9,6 +11,9 @@ export interface ProviderContext {
   def: ProviderDef;
   model?: string;
   cwd: string;
+
+  /** Config and .git folders agents may not write (see core/path-guard.ts). */
+  protectedRoots?: ProtectedRoots;
 
   /** Whether the project's own config is trusted (gates loading project-level provider settings/hooks). */
   projectTrusted: boolean;
@@ -48,7 +53,7 @@ export interface ProviderContext {
 
   /** Cheaper model of the same provider for summaries (the `fast` alias), when there is one. */
   compactModel?: string;
-  bash: { shell?: string; timeoutMs: number; passSecrets?: boolean };
+  bash: BashSettings;
 
   /** Ask the user (via the TUI) to approve a tool call. */
   requestPermission(toolName: string, input: unknown): Promise<boolean>;

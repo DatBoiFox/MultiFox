@@ -22,7 +22,7 @@ import { listTools, removeTool } from "../registry/tools";
 import { listProviders, removeProvider, resolveProviderRef } from "../registry/providers";
 import { initProject, setConfigValue } from "../config/loader";
 import { getAdapter } from "../providers/provider";
-import { trustProject, untrustProject } from "../config/trust";
+import { untrustProject, trustReview, trustReviewed, formatTrustReview } from "../config/trust";
 import { AGENT_NAME_RE } from "../config/schema";
 import { modeCommand } from "./modes";
 import { workflowCommand } from "./workflows";
@@ -1038,12 +1038,46 @@ export const commands: Command[] = [
 
       if (positional[0] === "revoke") {
         untrustProject(p);
-      } else {
-        trustProject(p);
+        ctx.reload();
+
+        return ctx.ui.notify("Project trust revoked", "ok");
       }
 
-      ctx.reload();
-      ctx.ui.notify(positional[0] === "revoke" ? "Project trust revoked" : `Trusted ${p.project.root}`, "ok");
+      // Show every file first; trust only after an explicit yes, and only the files that were shown.
+      const review = trustReview(p);
+
+      ctx.ui.setView({ kind: "text", title: "Trust review", text: formatTrustReview(review.entries) });
+
+      if (!review.entries.length) {
+        return;
+      }
+
+      const changed = review.entries.filter((e) => e.status === "new" || e.status === "changed").length;
+
+      ctx.ui.startWizard({
+        title: "Trust project",
+        steps: [
+          {
+            key:     "ok",
+            prompt:  `Trust ${p.project.root}? ${changed} new or changed file${changed === 1 ? "" : "s"} shown above`,
+            options: ["no", "yes"],
+            default: "no",
+          },
+        ],
+        onDone(a) {
+          if (a.ok !== "yes") {
+            return "Not trusted";
+          }
+
+          if (!trustReviewed(p, review.hash)) {
+            return "The files changed while you were reviewing them; run /trust again";
+          }
+
+          ctx.reload();
+
+          return `Trusted ${p.project.root}`;
+        },
+      });
     },
   },
   {

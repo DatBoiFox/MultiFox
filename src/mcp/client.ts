@@ -3,6 +3,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { McpServerDef } from "../config/schema";
+import { envOptions, scrubbedEnv, type BashSettings } from "../core/env";
 import { truncate } from "../providers/portable";
 
 export interface McpTool {
@@ -45,13 +46,18 @@ export class McpPool {
   readonly tools: McpTool[] = [];
   readonly errors: string[] = [];
 
-  static async connect(servers: Record<string, McpServerDef>, cwd: string): Promise<McpPool> {
+  /** `bash` is the bash config: a stdio server gets the allowlisted environment plus its own `env:`, no other credentials. */
+  static async connect(
+    servers: Record<string, McpServerDef>,
+    cwd: string,
+    bash?: Pick<BashSettings, "passSecrets" | "env">,
+  ): Promise<McpPool> {
     const pool = new McpPool();
 
     await Promise.all(
       Object.entries(servers).map(async ([name, def]) => {
         try {
-          await pool.add(name, def, cwd);
+          await pool.add(name, def, cwd, bash);
         } catch (err) {
           pool.errors.push(`${name}: ${(err as Error).message}`);
         }
@@ -61,7 +67,12 @@ export class McpPool {
     return pool;
   }
 
-  private async add(name: string, def: McpServerDef, cwd: string): Promise<void> {
+  private async add(
+    name: string,
+    def: McpServerDef,
+    cwd: string,
+    bash?: Pick<BashSettings, "passSecrets" | "env">,
+  ): Promise<void> {
     const client = new Client({ name: "multifox", version: "0.1.0" });
 
     if ("command" in def) {
@@ -69,7 +80,7 @@ export class McpPool {
         new StdioClientTransport({
           command: def.command,
           args:    def.args ?? [],
-          env:     { ...(process.env as Record<string, string>), ...(def.env ?? {}) },
+          env:     scrubbedEnv({ ...envOptions(bash), extra: def.env }),
           cwd,
           stderr: "ignore",
         }),

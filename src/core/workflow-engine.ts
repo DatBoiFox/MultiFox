@@ -1,18 +1,22 @@
 import { EventEmitter } from "node:events";
 import { exec } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, renameSync } from "node:fs";
+import { z } from "zod";
 import { join } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
-import { projectTrusted } from "../config/trust";
-import { readJson, writeJson, existsSync } from "../registry/fs-utils";
+import { projectTrustedNow } from "../config/trust";
+import { shellEnv } from "../providers/builtin-tools";
+import type { BashSettings } from "../core/env";
+import { readJson, writeJson, existsSync, ensureDir } from "../registry/fs-utils";
 import {
   ancestors,
   evalCondition,
   getWorkflow,
   render,
   renderGraph,
-  shellSafe,
+  renderShell,
+  stepShell,
   stepKind,
   validateWorkflow,
   type EvalContext,
@@ -20,6 +24,8 @@ import {
   type StepOutput,
   type StepStatus,
   type WorkflowDef,
+  WorkflowSchema,
+  WORKFLOW_NAME_RE,
 } from "../registry/workflows";
 
 export type RunStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
@@ -76,6 +82,57 @@ export interface WorkflowHost {
   hasMode(name: string): boolean;
   notify(message: string): void;
   cwd: string;
+
+  /** The bash config: which environment variables shell steps get. */
+  bash?: Pick<BashSettings, "passSecrets" | "env">;
+}
+
+const StepOutputSchema = z.object({
+  status:    z.enum(["ok", "failed"]),
+  summary:   z.string(),
+  findings:  z.array(z.unknown()),
+  artifacts: z.array(z.string()),
+});
+
+const StepRunSchema = z.object({
+  status:     z.enum(["pending", "running", "done", "failed", "skipped", "waiting"]),
+  output:     StepOutputSchema.optional(),
+  agents:     z.array(z.string()),
+  iterations: z.number().int().min(0),
+  started:    z.number().optional(),
+  finished:   z.number().optional(),
+  error:      z.string().optional(),
+});
+
+/** A saved run, checked before use: run files sit in a folder agents can write. */
+const RunSchema = z
+  .object({
+    id:       z.string().regex(/^[A-Za-z0-9_-]{1,60}$/),
+    workflow: z.string().regex(WORKFLOW_NAME_RE),
+    def:      WorkflowSchema,
+    inputs:   z.record(z.string(), z.string()),
+    status:   z.enum(["running", "waiting", "done", "failed", "cancelled"]),
+    steps:    z.record(z.string(), StepRunSchema),
+    loops:    z.record(z.string(), z.number().int().min(0)),
+    log:      z.array(z.string()),
+    created:  z.number(),
+    updated:  z.number(),
+    error:    z.string().optional(),
+  })
+  .refine(
+    (r) => r.def.name === r.workflow && Object.keys(r.def.steps).every((id) => id in r.steps),
+    "steps do not match the definition",
+  );
+
+/** JSON with sorted keys, so two definitions compare by content. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_k, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : v,
+  );
 }
 
 const SUMMARY_CHARS          = 1500;
@@ -128,11 +185,11 @@ function merge(parts: StepOutput[]): StepOutput {
   };
 }
 
-function runShell(command: string, cwd: string): Promise<StepOutput> {
+function runShell(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<StepOutput> {
   return new Promise((resolve) => {
     exec(
       command,
-      { cwd, timeout: SHELL_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      { cwd, env, shell: stepShell(), timeout: SHELL_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
       (err, stdout, stderr) => {
         const out  = `${stdout}${stderr ? `\n${stderr}` : ""}`.trim();
         const tail = out.length > SUMMARY_CHARS ? `…${out.slice(-SUMMARY_CHARS)}` : out;
@@ -153,7 +210,8 @@ function runShell(command: string, cwd: string): Promise<StepOutput> {
  * Runs workflows: a scheduler over the steps of a definition. A step starts when everything it needs has
  * finished; independent steps run side by side. Each agent step ends with a structured result that the
  * next steps read (`steps.review.findings.count`) and receive as a short summary instead of a transcript.
- * Run state is written to .multifox/runs/<id>.json after every change, so a run can be resumed.
+ * Run state is written to .multifox/state/runs/<id>.json after every change, so a run can be resumed.
+ * A saved run only ever replays the current, trusted definition of its workflow (see resume()).
  */
 export class WorkflowEngine extends EventEmitter {
   private runs = new Map<string, WorkflowRun>();
@@ -170,9 +228,45 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   private dir = () => this.host.paths.project.runs;
+  private migrated = false;
+
+  /** Runs used to live in .multifox/runs/; move them once, and only from a trusted project. */
+  private migrate(): void {
+    if (this.migrated) {
+      return;
+    }
+
+    const legacy = this.host.paths.project.legacyRuns;
+
+    if (!existsSync(legacy)) {
+      return;
+    }
+
+    if (!projectTrustedNow(this.host.paths)) {
+      return;
+    }
+
+    this.migrated = true;
+
+    try {
+      ensureDir(this.dir());
+
+      for (const f of readdirSync(legacy)) {
+        if (f.endsWith(".json") && !existsSync(join(this.dir(), f))) {
+          renameSync(join(legacy, f), join(this.dir(), f));
+        }
+      }
+    } catch {
+      // best effort: runs left behind are only history
+    }
+  }
 
   /** Runs in memory plus the ones saved from earlier sessions, newest first. */
   list(): WorkflowRun[] {
+    if (this.persist) {
+      this.migrate();
+    }
+
     if (this.persist && existsSync(this.dir())) {
       for (const f of readdirSync(this.dir())) {
         const id = f.replace(/\.json$/, "");
@@ -182,9 +276,10 @@ export class WorkflowEngine extends EventEmitter {
         }
 
         try {
-          const run = readJson<WorkflowRun>(join(this.dir(), f));
+          const parsed = RunSchema.safeParse(readJson<unknown>(join(this.dir(), f)));
+          const run    = parsed.success ? (parsed.data as WorkflowRun) : undefined;
 
-          if (run?.id && run.def) {
+          if (run && run.id === id) {
             // Nothing is running it in this session.
             if (run.status === "running" || run.status === "waiting") {
               run.status = "failed";
@@ -264,6 +359,8 @@ export class WorkflowEngine extends EventEmitter {
 
   /** Start a run of a saved workflow. Resolves once it has started, not when it ends. */
   start(name: string, inputs: Record<string, string> = {}): WorkflowRun {
+    projectTrustedNow(this.host.paths); // files may have changed since the session started
+
     const found = getWorkflow(this.host.paths, name);
 
     if (!found) {
@@ -274,7 +371,7 @@ export class WorkflowEngine extends EventEmitter {
       throw new Error(found.problem);
     }
 
-    if (found.scope === "project" && !projectTrusted(this.host.paths)) {
+    if (found.scope === "project" && !projectTrustedNow(this.host.paths)) {
       throw new Error("This project is not trusted yet. Review .multifox/ and run /trust first.");
     }
 
@@ -330,6 +427,8 @@ export class WorkflowEngine extends EventEmitter {
       throw new Error(`${run.id} is ${run.status}; start a new run instead`);
     }
 
+    this.checkReplayable(run);
+
     for (const s of Object.values(run.steps)) {
       if (s.status === "running" || s.status === "failed" || s.status === "waiting") {
         s.status = "pending";
@@ -343,6 +442,31 @@ export class WorkflowEngine extends EventEmitter {
     void this.drive(run);
 
     return run;
+  }
+
+  /**
+   * A run replays its saved definition, including `run:` shell steps, and run files can be
+   * written by anyone who can write the project. So a run only resumes when its definition is
+   * exactly the current one of a workflow the user can run now (trusted, for project workflows).
+   */
+  private checkReplayable(run: WorkflowRun): void {
+    projectTrustedNow(this.host.paths);
+
+    const found = getWorkflow(this.host.paths, run.workflow);
+
+    if (!found) {
+      throw new Error(`Workflow '${run.workflow}' no longer exists; ${run.id} cannot be resumed`);
+    }
+
+    if (found.problem) {
+      throw new Error(found.problem);
+    }
+
+    const { scope: _s, file: _f, problem: _p, ...def } = found;
+
+    if (canonical(def) !== canonical(run.def)) {
+      throw new Error(`Workflow '${run.workflow}' changed since ${run.id} started; start a new run`);
+    }
   }
 
   approve(ref: string, step?: string): void {
@@ -676,9 +800,15 @@ export class WorkflowEngine extends EventEmitter {
     const s   = run.steps[id]!;
 
     if (step.run) {
-      const out = await runShell(render(step.run, ctx, shellSafe), this.host.cwd);
+      let line: { command: string; env: Record<string, string> };
 
-      return out;
+      try {
+        line = renderShell(step.run, ctx);
+      } catch (e) {
+        return { status: "failed", summary: (e as Error).message, findings: [], artifacts: [] };
+      }
+
+      return runShell(line.command, this.host.cwd, shellEnv(this.host.bash, line.env));
     }
 
     const before = step.needs.map((n) => [n, run.steps[n]!.output] as const).filter(([, o]) => o && o.summary);

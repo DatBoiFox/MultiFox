@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { findOnPath, spawnPlan } from "../core/which";
 import type { Account, AuthProvider, AuthStatus, LoginHooks } from "./types";
 import { classify } from "./types";
 import { planName, readClaudeCredentials } from "../usage/probes/claude";
@@ -7,12 +8,38 @@ import { formatDuration } from "../tui/theme";
 /** How the CLI is run; replaced in tests. */
 export type RunCli = (args: string[], hooks: LoginHooks) => Promise<number>;
 
+const NOT_INSTALLED =
+  "The claude CLI is not installed. Install Claude Code (npm i -g @anthropic-ai/claude-code), then try again.";
+
+/**
+ * Runs `claude <args>`. The executable is looked up on PATH by MultiFox (never in the current
+ * folder, which may be a cloned repo with its own `claude.cmd`) and started without `shell: true`.
+ */
 export const runClaudeCli: RunCli = (args, hooks) =>
   new Promise((resolve, reject) => {
-    const child = spawn("claude", args, {
-      stdio:  ["ignore", "pipe", "pipe"],
-      shell:  process.platform === "win32",
-      signal: hooks.signal,
+    const exe = findOnPath("claude");
+
+    if (!exe) {
+      reject(new Error(NOT_INSTALLED));
+
+      return;
+    }
+
+    let plan: ReturnType<typeof spawnPlan>;
+
+    try {
+      plan = spawnPlan(exe, args);
+    } catch (e) {
+      reject(e as Error);
+
+      return;
+    }
+
+    const child = spawn(plan.command, plan.args, {
+      stdio:                    ["ignore", "pipe", "pipe"],
+      signal:                   hooks.signal,
+      windowsVerbatimArguments: plan.verbatim,
+      env:                      process.platform === "win32" ? { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" } : process.env,
     });
 
     const onData = (buf: Buffer) => {
@@ -25,17 +52,7 @@ export const runClaudeCli: RunCli = (args, hooks) =>
 
     child.stdout!.on("data", onData);
     child.stderr!.on("data", onData);
-
-    child.on("error", (e) =>
-      reject(
-        /ENOENT/.test(String(e))
-          ? new Error(
-              "The claude CLI is not installed. Install Claude Code (npm i -g @anthropic-ai/claude-code), then try again.",
-            )
-          : e,
-      ),
-    );
-
+    child.on("error", (e) => reject(/ENOENT/.test(String(e)) ? new Error(NOT_INSTALLED) : e));
     child.on("close", (code) => resolve(code ?? 1));
   });
 

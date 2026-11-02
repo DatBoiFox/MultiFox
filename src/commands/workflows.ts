@@ -125,6 +125,19 @@ export async function draftWorkflow(
   return { def: final, yaml: workflowYaml(final), notes };
 }
 
+/** Every shell command a workflow would run, in full: the graph shortens them. */
+export function shellLines(def: WorkflowDef): string[] {
+  const cmds = Object.entries(def.steps).filter(([, st]) => st.run);
+
+  return cmds.length
+    ? [
+        "",
+        "Runs these shell commands (check them before saving):",
+        ...cmds.map(([id, st]) => `  ${id}: ${st.run!.trim()}`),
+      ]
+    : [];
+}
+
 /** Show the drafted graph and let the user save it, ask for a change, or drop it. */
 export function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: Scope, request: string): WizardSpec {
   const { paths } = ctx.manager;
@@ -134,6 +147,7 @@ export function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: S
     `Workflow ${draft.def.name}${draft.def.description ? ` - ${draft.def.description}` : ""}`,
     "",
     renderGraph(draft.def),
+    ...shellLines(draft.def),
     ...(draft.notes.length ? ["", ...draft.notes.map((n) => `· ${n}`)] : []),
     ...(existing && existing.scope === scope ? ["", `· this replaces the saved ${existing.name}`] : []),
     "",
@@ -337,7 +351,7 @@ function workflowMenu(ctx: CommandContext, name: string): WizardSpec {
     steps: [
       {
         key:     "action",
-        prompt:  `${renderGraph(wf)}\n\n${wf.problem ? `⚠ ${wf.problem}\n\n` : ""}What now?`,
+        prompt:  `${renderGraph(wf)}${shellLines(wf).join("\n")}\n\n${wf.problem ? `⚠ ${wf.problem}\n\n` : ""}What now?`,
         options: wf.problem ? ["show", "edit", "delete", "close"] : ["run", "show", "edit", "delete", "close"],
         default: wf.problem ? "show" : "run",
       },

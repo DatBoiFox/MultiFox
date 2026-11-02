@@ -27,7 +27,7 @@ const DRAFT_TIMEOUT_MS = 180_000;
  * use tools, so a draft can never change anything by itself.
  */
 export async function askModel(manager: AgentManager, prompt: string, timeoutMs = DRAFT_TIMEOUT_MS): Promise<string> {
-  const agent = await manager.spawn({ name: "drafter", role: "solo", permissions: "ask" });
+  const agent = await manager.spawn({ name: "drafter", role: "solo", permissions: "ask", ceiling: "ask" });
 
   try {
     if (agent.state === "error") {
@@ -144,8 +144,22 @@ export async function draftAgent(
 
   clean.mcp = clean.mcp.filter((m) => mcp.has(m));
 
-  if (clean.mode && !listModes(paths).some((m) => m.name === clean.mode)) {
-    clean.mode = undefined;
+  if (clean.mode) {
+    const mode = listModes(paths).find((m) => m.name === clean.mode);
+
+    if (!mode) {
+      clean.mode = undefined;
+    } else if (mode.permissions && mode.permissions !== "ask") {
+      // A start mode with its own permission level would raise the agent above "ask" without the
+      // user choosing it; the draft is held to the same ceiling as the drafter itself.
+      notes.push(
+        `dropped start mode ${mode.name}: it sets permissions to ${mode.permissions}; add \`mode: ${mode.name}\` yourself if you want that`,
+      );
+
+      clean.mode = undefined;
+    } else {
+      notes.push(`starts in mode ${mode.name}${mode.description ? ` (${mode.description})` : ""}`);
+    }
   }
 
   if (clean.workspace.mode === "path") {
@@ -239,15 +253,21 @@ export async function draftTool(
     placeholders.map((p) => [p, { type: "string", required: true, ...(d.args?.[p] ?? {}) }]),
   );
 
-  const file = saveShellTool(paths, { name, description: d.description, command: d.command, args }, scope);
+  // Saved without carrying the project's trust over: a model wrote this command, so project tools
+  // stop loading until the user has read it and run /trust.
+  const file = saveShellTool(paths, { name, description: d.description, command: d.command, args }, scope, {
+    keepTrust: false,
+  });
 
-  return {
-    file,
-    notes: [
-      `runs: ${d.command}`,
-      "Review the command before an agent uses it; agents ask before running it unless permissions allow it.",
-    ],
-  };
+  const notes = [`runs: ${d.command}`];
+
+  if (scope === "project") {
+    notes.push("Project tools stay off until you review this command and run /trust.");
+  } else {
+    notes.push("Review the command before an agent uses it; agents ask before running it unless permissions allow it.");
+  }
+
+  return { file, notes };
 }
 
 /** The line shown after a draft is saved. */

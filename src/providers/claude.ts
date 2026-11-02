@@ -2,6 +2,8 @@ import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provid
 import type { McpServerDef } from "../config/schema";
 import { runPortable } from "./portable";
 import { decide, denyReason, categorize, pathFromInput } from "./policy";
+import { guardAccess } from "./access";
+import { claudeKeeps, envOptions, scrubbedEnv } from "../core/env";
 
 type SDK = typeof import("@anthropic-ai/claude-agent-sdk");
 type SDKUserMessage = import("@anthropic-ai/claude-agent-sdk").SDKUserMessage;
@@ -62,6 +64,98 @@ function toClaudeMcp(servers: Record<string, McpServerDef>): Record<string, unkn
   );
 }
 
+/** Claude Code tool names as `disallowedTools` spells them (the SDK matches case-sensitively). */
+const CLAUDE_TOOLS = [
+  "Agent",
+  "AskUserQuestion",
+  "Bash",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "Edit",
+  "EnterPlanMode",
+  "EnterWorktree",
+  "ExitPlanMode",
+  "ExitWorktree",
+  "Glob",
+  "Grep",
+  "ListMcpResourcesTool",
+  "LSP",
+  "Monitor",
+  "NotebookEdit",
+  "PowerShell",
+  "Read",
+  "ReadMcpResourceTool",
+  "RemoteTrigger",
+  "ScheduleWakeup",
+  "SendMessage",
+  "Skill",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskStop",
+  "TaskUpdate",
+  "TodoWrite",
+  "ToolSearch",
+  "WebFetch",
+  "WebSearch",
+  "Workflow",
+  "Write",
+];
+
+/**
+ * An agent's `tools.deny` as Claude tool names. Known names get the SDK's casing, `web` expands to
+ * the web tools, and the other categories (read, edit, bash, other) are left to the policy in
+ * `canUseTool`. Unknown names (MCP tools and the like) pass through unchanged.
+ */
+export function claudeDisallowed(
+  deny: string[] | undefined,
+  known: readonly string[] = CLAUDE_TOOLS,
+): string[] | undefined {
+  if (!deny?.length) {
+    return undefined;
+  }
+
+  const out = new Set<string>();
+
+  for (const d of deny) {
+    const lower = d.toLowerCase();
+
+    if (["read", "edit", "bash", "other"].includes(lower)) {
+      continue;
+    }
+
+    if (lower === "web") {
+      out.add("WebFetch");
+      out.add("WebSearch");
+
+      continue;
+    }
+
+    out.add(known.find((k) => k.toLowerCase() === lower) ?? d);
+  }
+
+  return out.size ? [...out] : undefined;
+}
+
+/**
+ * Claude Code's own `permissions.allow` rules (from `~/.claude/settings.json` and, when trusted,
+ * the project's) approve a call before `canUseTool` runs, which would skip MultiFox's mode,
+ * workspace and protected-path checks. A PreToolUse hook that answers "ask" sends every call
+ * through `canUseTool`. Deny rules still win.
+ */
+export const routeThroughCanUseTool = {
+  PreToolUse: [
+    {
+      hooks: [
+        async () => ({
+          hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "ask" as const },
+        }),
+      ],
+    },
+  ],
+};
+
 /**
  * Claude adapter on top of the Claude Agent SDK. One long-lived query() per agent in
  * streaming-input mode, so the conversation and Claude Code's own tools stay warm.
@@ -107,14 +201,29 @@ class ClaudeSession implements ProviderSession {
         // Project .claude/ settings can define hooks that run commands; load them only for trusted projects.
         settingSources:  ctx.projectTrusted ? ["user", "project", "local"] : ["user"],
         permissionMode:  "default",
-        disallowedTools: ctx.agentDeny?.filter((d) => !["read", "edit", "bash", "other"].includes(d)),
+        disallowedTools: claudeDisallowed(ctx.agentDeny),
+        hooks:           routeThroughCanUseTool,
         ...(ctx.effort ? { effort: ctx.effort } : {}),
         pathToClaudeCodeExecutable: (ctx.def.options?.executable as string | undefined) ?? undefined,
+
+        // Replaces the inherited environment: Claude's own login stays, other credentials do not
+        // reach its Bash tool or MCP servers unless bash.passSecrets is on.
+        env: scrubbedEnv({
+          ...envOptions(ctx.bash),
+          keep:  claudeKeeps(),
+          extra: { CLAUDE_AGENT_SDK_CLIENT_APP: "multifox" },
+        }),
         canUseTool: async (toolName, input) => {
-          const verdict = decide(toolName, ctx.permissions, ctx.toolPolicy, input);
+          const guarded = guardAccess(toolName, input, decide(toolName, ctx.permissions, ctx.toolPolicy, input), {
+            cwd:            ctx.cwd,
+            permissions:    ctx.permissions,
+            protectedRoots: ctx.protectedRoots,
+          });
+
+          const verdict = guarded.verdict;
 
           if (verdict === "deny") {
-            return { behavior: "deny", message: denyReason(toolName, ctx.toolPolicy, ctx.modeName) };
+            return { behavior: "deny", message: guarded.message ?? denyReason(toolName, ctx.toolPolicy, ctx.modeName) };
           }
 
           if (categorize(toolName) === "edit") {

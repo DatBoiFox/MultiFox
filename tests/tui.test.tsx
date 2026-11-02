@@ -920,11 +920,21 @@ describe("App", () => {
     const { listProviders } = await import("../src/registry/providers");
 
     expect(listProviders(paths).find((p) => p.name === "openrouter")?.def).toMatchObject({
-      type:         "openai-compat",
-      baseURL:      "https://openrouter.ai/api/v1",
-      apiKey:       "sk-or-secret",
+      type:    "openai-compat",
+      baseURL: "https://openrouter.ai/api/v1",
+
+      // The pasted key goes to the secret store; the file only references it.
+      apiKey:       "${secret:provider:openrouter}",
       defaultModel: "openrouter/auto",
     });
+
+    const { memorySecrets } = await import("./setup");
+
+    expect(memorySecrets.get("provider:openrouter")).toBe("sk-or-secret");
+
+    const { readText } = await import("../src/registry/fs-utils");
+
+    expect(readText(paths.global.providers)).not.toContain("sk-or-secret");
   });
 
   it("opens the Den with /den, /providers and Ctrl+D, and Tab completes /den", async () => {

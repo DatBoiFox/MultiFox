@@ -15,7 +15,7 @@ import {
   saveWorkflow,
   shellSafe,
 } from "../src/registry/workflows";
-import { draftWorkflow } from "../src/commands/workflows";
+import { draftWorkflow, shellLines } from "../src/commands/workflows";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 
@@ -204,7 +204,9 @@ describe("workflow engine", () => {
     engine.approve(run.id);
     await finished(run);
     expect(run.status).toBe("done");
-    expect(run.steps.ship!.output!.summary).toContain("shipped add login");
+
+    // The value reaches the shell as data (an env var on sh; quoted inline on cmd.exe, which echoes the quotes).
+    expect(run.steps.ship!.output!.summary).toMatch(/shipped "?add login"?/);
   });
 
   it("stops looping at max and moves on", async () => {
@@ -354,5 +356,33 @@ describe("with real agents", () => {
     } finally {
       await manager.shutdown();
     }
+  });
+});
+
+describe("workflow shell safety", () => {
+  it("does not pass API keys and tokens to run steps", async () => {
+    process.env.FAKE_API_KEY = "sk-should-not-leak";
+
+    try {
+      const cmd        = process.platform === "win32" ? "echo [%FAKE_API_KEY%]" : 'echo "[$FAKE_API_KEY]"';
+      const { engine } = setup(() => "", { "leak.yaml": `name: leak\nsteps:\n  s:\n    run: '${cmd}'\n` });
+      const run        = engine.start("leak", {});
+
+      await finished(run);
+      expect(run.status).toBe("done");
+      expect(run.steps.s!.output!.summary).not.toContain("sk-should-not-leak");
+    } finally {
+      delete process.env.FAKE_API_KEY;
+    }
+  });
+
+  it("lists shell commands in full for the confirm screen", () => {
+    const long  = "echo " + "x".repeat(120);
+    const def   = parseWorkflow(`name: l\nsteps:\n  a: { run: "${long}" }\n  b: { agent: x }\n`, "l").def!;
+    const lines = shellLines(def).join("\n");
+
+    expect(lines).toContain(long);
+    expect(lines).toContain("a:");
+    expect(shellLines(parseWorkflow("name: n\nsteps:\n  b: { agent: x }\n", "n").def!)).toEqual([]);
   });
 });

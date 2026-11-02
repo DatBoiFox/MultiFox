@@ -4,7 +4,10 @@ import type { McpServerDef, ProviderDef } from "../config/schema";
 import { expandSecret } from "../config/secrets";
 import { runPortable } from "./portable";
 import { defaultSecretStore, storedCopilotToken } from "../auth";
-import { decide, denyReason, pathFromInput } from "./policy";
+import { decide, denyReason, pathFromInput, HARNESS_TOOLS } from "./policy";
+import { guardAccess } from "./access";
+import { copilotKeeps, envOptions, scrubbedEnv, type BashSettings } from "../core/env";
+import type { PortableTool } from "../core/types";
 
 type SDK = typeof import("@github/copilot-sdk");
 type CopilotClient = import("@github/copilot-sdk").CopilotClient;
@@ -13,7 +16,14 @@ type CopilotSession = import("@github/copilot-sdk").CopilotSession;
 /** One shared Copilot runtime per MultiFox process; each agent gets its own session. */
 let shared: Promise<{ sdk: SDK; client: CopilotClient }> | undefined;
 
-function getClient(def: ProviderDef): Promise<{ sdk: SDK; client: CopilotClient }> {
+/**
+ * The runtime is shared, so it is started with the environment of whoever needs it first: credentials
+ * are scrubbed unless that caller has bash.passSecrets on. The GitHub token goes in separately.
+ */
+function getClient(
+  def: ProviderDef,
+  bash?: Pick<BashSettings, "passSecrets" | "env">,
+): Promise<{ sdk: SDK; client: CopilotClient }> {
   shared ??= (async () => {
     const sdk = await import("@github/copilot-sdk");
 
@@ -27,6 +37,7 @@ function getClient(def: ProviderDef): Promise<{ sdk: SDK; client: CopilotClient 
 
     const client = new sdk.CopilotClient({
       ...(token ? { gitHubToken: token } : {}),
+      env: scrubbedEnv({ ...envOptions(bash), keep: copilotKeeps }),
       ...(def.options?.cliPath ? { cliPath: String(def.options.cliPath) } : {}),
     } as ConstructorParameters<SDK["CopilotClient"]>[0]);
 
@@ -95,9 +106,47 @@ function permissionToolName(req: Record<string, unknown>): string {
 }
 
 /**
+ * A custom tool's handler with MultiFox's policy in front of it. Harness tools (messaging, tasks)
+ * are always allowed; every other portable tool runs code, so it follows the permission level and
+ * the mode's restrictions like any other tool call.
+ */
+export function gatedHandler(ctx: ProviderContext, t: PortableTool): (args: unknown) => Promise<string> {
+  return async (args: unknown) => {
+    if (!HARNESS_TOOLS.has(t.name)) {
+      const verdict = decide(t.name, ctx.permissions, ctx.toolPolicy, args);
+
+      if (verdict === "deny") {
+        return `${denyReason(t.name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
+      }
+
+      if (verdict === "ask" && !(await ctx.requestPermission(t.name, args))) {
+        return "The user denied this tool call. Try a different approach or ask the user.";
+      }
+    }
+
+    return (await runPortable(t, args)).output;
+  };
+}
+
+/**
  * GitHub Copilot adapter on top of @github/copilot-sdk. Copilot brings its own tools
  * (shell, file edits, MCP); harness tools are added as custom tools.
  */
+/**
+ * What the Copilot CLI may pick up from the repository on its own. Repo hooks (`.github/hooks/`)
+ * run commands and discovered config can add MCP servers. Neither is covered by the trust hash,
+ * so both stay off even in trusted projects. Repo instructions (AGENTS.md, `.github/copilot-instructions.md`) load only
+ * for trusted projects too, as with Claude's project settings.
+ */
+export function copilotRepoOptions(trusted: boolean | undefined) {
+  return {
+    enableFileHooks:                    false,
+    enableConfigDiscovery:              false,
+    skipCustomInstructions:             !trusted,
+    enableOnDemandInstructionDiscovery: !!trusted,
+  };
+}
+
 class CopilotAgentSession implements ProviderSession {
   private session?: CopilotSession;
   private unsubscribe?: () => void;
@@ -116,28 +165,42 @@ class CopilotAgentSession implements ProviderSession {
     }
 
     const { ctx }         = this;
-    const { sdk, client } = await getClient(this.def);
+    const { sdk, client } = await getClient(this.def, ctx.bash);
 
     const session = await client.createSession({
       model:            ctx.model ?? this.def.defaultModel,
       workingDirectory: ctx.cwd,
       systemMessage:    { mode: "append", content: ctx.systemPrompt },
       mcpServers:       toCopilotMcp(ctx.mcpServers) as never,
+      ...copilotRepoOptions(ctx.projectTrusted),
       tools: ctx.tools.map((t) =>
         sdk.defineTool(t.name, {
-          description:    t.description,
-          parameters:     z.object(t.shape),
+          description: t.description,
+          parameters:  z.object(t.shape),
+
+          // The SDK's own permission prompt is skipped for all of them; custom tools (YAML shell,
+          // scripts) go through MultiFox's policy in gatedHandler instead.
           skipPermission: true,
-          handler:        async (args: unknown) => (await runPortable(t, args)).output,
+          handler:        gatedHandler(ctx, t),
         }),
       ),
       onPermissionRequest: async (request) => {
-        const req     = request as unknown as Record<string, unknown>;
-        const name    = permissionToolName(req);
-        const verdict = decide(name, ctx.permissions, ctx.toolPolicy, req);
+        const req  = request as unknown as Record<string, unknown>;
+        const name = permissionToolName(req);
+
+        const guarded = guardAccess(name, req, decide(name, ctx.permissions, ctx.toolPolicy, req), {
+          cwd:            ctx.cwd,
+          permissions:    ctx.permissions,
+          protectedRoots: ctx.protectedRoots,
+        });
+
+        const verdict = guarded.verdict;
 
         if (verdict === "deny") {
-          return { kind: "reject", feedback: denyReason(name, ctx.toolPolicy, ctx.modeName) } as never;
+          return {
+            kind:     "reject",
+            feedback: guarded.message ?? denyReason(name, ctx.toolPolicy, ctx.modeName),
+          } as never;
         }
 
         if (name === "write") {
