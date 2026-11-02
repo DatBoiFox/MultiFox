@@ -3,6 +3,8 @@ dist/
 coverage/
 .multifox/state/
 .multifox/worktrees/
+.multifox/runs/
+.multifox/providers.yaml
 *.log
 .env
 .env.*
