@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
 import { AGENT_NAME_RE, type Config, type McpServerDef, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
@@ -26,6 +26,7 @@ import { UsageService } from "../usage/service";
 import { createAuth, type AuthService } from "../auth";
 import { ModelCatalog, formatContext } from "./model-catalog";
 import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
+import { MemoryStore, withNotes } from "./memory";
 import { WorkflowEngine } from "./workflow-engine";
 import { listWorkflows } from "../registry/workflows";
 
@@ -67,6 +68,9 @@ export class AgentManager extends EventEmitter {
   readonly board: TaskBoard;
   readonly locks: FileLocks;
 
+  /** Notes shared by all agents of the project. */
+  readonly memory: MemoryStore;
+
   /** Provider health and usage limits shown in the Den. */
   readonly usage: UsageService;
 
@@ -99,6 +103,7 @@ export class AgentManager extends EventEmitter {
     this.bus      = new MessageBus(stateDir);
     this.board    = new TaskBoard(stateDir);
     this.locks    = new FileLocks(stateDir, config.limits.lockTtlSeconds * 1000);
+    this.memory   = new MemoryStore(stateDir);
     this.board.on("change", () => this.changed());
     this.locks.on("change", () => this.changed());
     this.usage = new UsageService({ paths: () => this.paths, config: () => this.config });
@@ -444,6 +449,8 @@ export class AgentManager extends EventEmitter {
       maxTurns:          spec.maxTurns ?? this.config.limits.maxTurns,
       contextWindow:     () => this.models.info(runtime.providerName, runtime.model).context,
       compactAt:         this.config.limits.compactAt,
+      pruneAt:           this.config.limits.pruneAt,
+      sessionDir:        runtime.sessionDir,
       compactModel:      this.compactModelFor(ref.name),
       bash:              this.config.bash,
       requestPermission: (toolName, input) => this.requestPermission(runtime, toolName, input),
@@ -524,7 +531,7 @@ export class AgentManager extends EventEmitter {
     agent.providerName = ref.name;
     agent.model        = model;
     agent.attach(session);
-    agent.handoff = handoff.text || undefined;
+    agent.handoff = handoff.text ? withNotes(handoff.text, this.memory) : undefined;
     agent.system(`model → ${label}${handoff.text ? " · earlier conversation carried over" : ""}`);
 
     if (opts.remember !== false) {
@@ -580,6 +587,24 @@ export class AgentManager extends EventEmitter {
     this.changed();
   }
 
+  /** Keep the whole of a long helper answer on disk and return its path relative to the project, or undefined when nothing is persisted. */
+  saveResult(key: string, text: string): string | undefined {
+    if (!this.stateDir) {
+      return undefined;
+    }
+
+    try {
+      const file = join(this.stateDir, "results", `${key.replace(/[^\w.-]/g, "_")}.md`);
+
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${text}\n`);
+
+      return relative(this.paths.projectRoot, file).replace(/\\/g, "/");
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * The agent asked for a fresh context (the context_reset tool): the checkpoint is saved next to
    * its session log, the provider session restarts, and the checkpoint opens the next turn. The
@@ -602,8 +627,11 @@ export class AgentManager extends EventEmitter {
 
     await this.clearSession(agent, { fromTurn: true, keepTranscript: true });
 
-    agent.handoff = `[Your own checkpoint from before a context reset. Everything else from earlier is gone; continue from this.]
-${summary}`;
+    agent.handoff = withNotes(
+      `[Your own checkpoint from before a context reset. Everything else from earlier is gone; continue from this.]
+${summary}`,
+      this.memory,
+    );
 
     agent.system(
       `🦊 ${agent.name} reset its context and kept a checkpoint of about ${Math.ceil(summary.length / 4)} tokens`,
@@ -781,6 +809,7 @@ ${mode.prompt}`
     return [
       "# MultiFox\nYou run inside MultiFox, a multi-agent harness. Other agents may work in parallel, possibly in the same repository.",
       "Collaboration tools: list_agents, send_message, read_inbox, list_tasks, create_task, claim_task, complete_task, report_progress, lock_file, unlock_file.",
+      "Shared project notes: call memory_read when you start a task, and memory_write for a decision, convention or finding that other agents or your later self will need (one short line each). They are also handed back to you after a context reset.",
       "For questions about how MultiFox works or how to configure it, call multifox_docs instead of guessing.",
       "Call report_progress at meaningful milestones. Before editing a file that another agent might touch, take lock_file and release it when done.",
       agent.spec.role === "helper"

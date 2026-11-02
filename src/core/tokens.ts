@@ -9,6 +9,9 @@ export const CONTEXT_HIGH = 0.8;
 /** Compact automatically above this share (providers that run MultiFox's own loop). */
 export const COMPACT_AT = 0.75;
 
+/** Clear old tool output above this share of the window, well before compaction is needed. */
+export const PRUNE_AT = 0.5;
+
 export function contextLevel(used: number, window?: number): ContextLevel | undefined {
   if (!window || window <= 0 || used <= 0) {
     return undefined;

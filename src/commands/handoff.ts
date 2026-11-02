@@ -5,6 +5,7 @@ import { buildHandoff } from "../core/handoff";
 import { SUMMARY_INSTRUCTIONS } from "../core/compact";
 import { looksLikeNewTopic } from "../core/topic";
 import { askModel } from "./draft";
+import { withNotes } from "../core/memory";
 
 /**
  * Summarize the conversation, start a fresh session on the same agent and seed it with the
@@ -28,7 +29,10 @@ export async function handoffAgent(
 
   await manager.clearSession(agent);
 
-  agent.handoff = `[Summary of the previous conversation with this user, written at a handoff to save context. Treat it as what happened so far.]\n${summary}`;
+  agent.handoff = withNotes(
+    `[Summary of the previous conversation with this user, written at a handoff to save context. Treat it as what happened so far.]\n${summary}`,
+    manager.memory,
+  );
 
   const summaryTokens = Math.ceil(summary.length / 4);
 

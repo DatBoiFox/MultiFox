@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PortableTool } from "./types";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
-import { delegate, spawnSubagent } from "./orchestrator";
+import { delegate, spawnSubagent, capResult } from "./orchestrator";
 import { answerDocs } from "../docs/search";
 
 /** The agents a subagent can be: every definition except leads, listed with what they are for. */
@@ -181,6 +181,26 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
       },
     },
     {
+      name: "memory_read",
+      description:
+        "Read the shared project notes: decisions, conventions and findings that all agents of this project keep. Read them when you start a task.",
+      shape: {},
+      async handler() {
+        return manager.memory.read() || "No project notes yet.";
+      },
+    },
+    {
+      name: "memory_write",
+      description:
+        "Add a short note to the shared project notes (one line: a decision and why, a convention, a finding other agents or you later will need). Do not log progress or what you did. With mode 'replace' the whole text is replaced, to condense the notes when they are full.",
+      shape: { text: z.string(), mode: z.enum(["append", "replace"]).optional() },
+      async handler({ text, mode }) {
+        const res = mode === "replace" ? manager.memory.replace(text) : manager.memory.append(text, self.name);
+
+        return res.ok ? `Saved. The notes are now ${res.text.length} characters.` : `Not saved: ${res.error}`;
+      },
+    },
+    {
       name: "lock_file",
       description:
         "Take an advisory lock on a file before editing it, so other agents do not edit it at the same time.",
@@ -208,7 +228,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
       {
         name: "delegate_task",
         description:
-          "Spawn a helper agent (any provider) to do a task. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer.",
+          "Spawn a helper agent (any provider) to do a task. The helper does not see your conversation: put everything it needs in 'prompt' and list the paths it should start with in 'files'. It also gets the shared project notes. Use 'agent' for a defined agent template (e.g. coder, reviewer, scout) and/or 'provider' (claude, copilot, or a BYOM provider like ollama). workspace 'worktree' gives the helper its own git branch. If wait is true (default) returns the helper's final answer (long answers are cut, with the full text saved to a file).",
         shape: {
           title:     z.string(),
           prompt:    z.string(),
@@ -217,6 +237,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
           model:     z.string().optional(),
           workspace: z.enum(["shared", "worktree"]).optional(),
           wait:      z.boolean().optional(),
+          files:     z.array(z.string()).optional(),
         },
         async handler(args) {
           return delegate(manager, self, args);
@@ -239,7 +260,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
 
           self.setState("thinking");
 
-          return `${a.name} finished:\n${result ?? "(no result)"}`;
+          return `${a.name} finished:\n${capResult(manager, `${a.name}-${a.id}`, result)}`;
         },
       },
     );
