@@ -799,8 +799,11 @@ describe("App", () => {
 
   it("scrolls the banner away as a session fills the screen", async () => {
     const lines = process.env.LINES;
+    const cols  = process.env.COLUMNS;
 
-    process.env.LINES = "40"; // tall enough for the full banner (the test stdout has no rows)
+    // Tall enough for the full banner (the test stdout has no rows). terminal-size only reads LINES when COLUMNS is set too.
+    process.env.LINES   = "40";
+    process.env.COLUMNS = "100";
 
     try {
       env = tempEnv();
@@ -838,6 +841,12 @@ describe("App", () => {
         delete process.env.LINES;
       } else {
         process.env.LINES = lines;
+      }
+
+      if (cols === undefined) {
+        delete process.env.COLUMNS;
+      } else {
+        process.env.COLUMNS = cols;
       }
     }
   });
