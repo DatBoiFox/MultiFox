@@ -21,7 +21,9 @@
     "typecheck": "tsc --noEmit",
     "docs": "tsx scripts/gen-docs.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "format": "eslint --fix . && prettier --write . && eslint --fix .",
+    "format:check": "eslint ."
   },
   "license": "MIT",
   "dependencies": {
@@ -41,12 +43,16 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@stylistic/eslint-plugin": "6.0.1",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",
+    "eslint": "10.15.0",
     "ink-testing-library": "^4.0.0",
+    "prettier": "3.10.1",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
+    "typescript-eslint": "8.74.0",
     "vitest": "^5.0.5"
   },
   "author": "DatBoiFox",
