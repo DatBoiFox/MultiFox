@@ -8,13 +8,59 @@
   \_____/     and let them collaborate on the same or different projects.
 ```
 
+## Install
+
+You need **Node.js 22 or newer** (with npm) and **git**. That is all: the Claude and Copilot SDKs ship their own binaries for Windows, macOS and Linux (x64 and arm64), so no other CLI has to be installed first.
+
+```bash
+node --version        # v22.x or newer
+npm install -g github:DatBoiFox/MultiFox
+multifox --version
+```
+
+npm clones the repository, builds it and puts `multifox` (and the short alias `mfox`) on your PATH. The same command updates to the latest version; `npm uninstall -g multifox` removes it.
+
+<details>
+<summary>Getting Node.js 22+</summary>
+
+- **Windows:** `winget install OpenJS.NodeJS.LTS`, or the installer from [nodejs.org](https://nodejs.org).
+- **macOS:** `brew install node`, or the installer from [nodejs.org](https://nodejs.org).
+- **Linux / WSL:** use a version manager such as [nvm](https://github.com/nvm-sh/nvm) (`nvm install --lts`) or [fnm](https://github.com/Schniz/fnm). Distribution packages are often older than 22.
+
+</details>
+
+<details>
+<summary>Troubleshooting</summary>
+
+- **`EACCES` / permission denied on `npm install -g` (macOS, Linux):** your Node is installed system-wide. Use nvm or fnm (recommended) or point npm at a folder you own: `npm config set prefix ~/.npm-global` and add `~/.npm-global/bin` to your PATH. Don't use `sudo`.
+- **`running scripts is disabled on this system` (Windows PowerShell):** run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or call `multifox.cmd`.
+- **`multifox: command not found`:** the npm global folder is not on your PATH. `npm prefix -g` shows it (the binaries are in its `bin` folder on macOS/Linux, in the folder itself on Windows).
+- **Linux without a desktop keyring:** secrets fall back to an encrypted file in `~/.multifox/` (see [Security model](#security-model)). Install and unlock `gnome-keyring` or another Secret Service provider to use the OS keychain.
+
+</details>
+
+### From source
+
+```bash
+git clone https://github.com/DatBoiFox/MultiFox.git
+cd MultiFox
+npm install           # also builds dist/
+npm link              # puts `multifox` (and `mfox`) on your PATH
+```
+
+Run `git pull && npm install` to update. See [Development](#development) for running from source without building.
+
+### Sign in to a provider
+
+Pick at least one, or start with the offline `mock` provider:
+
+- **Claude:** `/login claude` in the TUI, an existing Claude Code login, or `ANTHROPIC_API_KEY`.
+- **GitHub Copilot:** `/login copilot` in the TUI (device code), or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN`.
+- **OpenAI, Ollama, LM Studio, OpenRouter, …:** `/den add` in the TUI or `multifox provider add` (see [Providers](#providers)).
+
 ## Quick start
 
 ```bash
-npm install
-npm run build
-npm link              # puts `multifox` (and `mfox`) on your PATH
-
 cd your-project
 multifox init         # creates .multifox/ here and ~/.multifox/
 multifox trust        # only for repos that already ship a .multifox/ (review it first)

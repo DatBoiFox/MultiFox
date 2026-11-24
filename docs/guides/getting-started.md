@@ -2,8 +2,10 @@
 
 ## Install and start
 
+You need Node.js 22 or newer and git. Then:
+
 ```bash
-npm install && npm run build && npm link
+npm install -g github:DatBoiFox/MultiFox   # or: clone, then npm install && npm link
 cd your-project
 multifox init        # creates .multifox/ here and ~/.multifox/
 multifox             # opens the TUI
