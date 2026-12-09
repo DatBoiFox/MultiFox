@@ -7,7 +7,6 @@ import { existsSync, readText } from "./fs-utils";
 import { splitFrontmatter } from "./frontmatter";
 import { listAgents, saveAgent, type Scope } from "./agents";
 import { parseSkill } from "./skills";
-import { preservingTrust } from "../config/trust";
 
 export interface ImportResult {
   imported: string[];
@@ -89,7 +88,11 @@ export function fromClaudeAgent(
   return { def, notes };
 }
 
-/** Copy `.claude/agents/*.md` into `.multifox/agents`. Existing MultiFox agents of the same name are kept. */
+/**
+ * Copy `.claude/agents/*.md` into `.multifox/agents`. An agent named like one that already exists
+ * (builtin, global or project) is skipped, so an import can never replace `coder`. `.claude/` is
+ * not part of what the user trusted, so a project import leaves the project untrusted until /trust.
+ */
 export function importClaudeAgents(paths: MultiFoxPaths, scope: Scope = "project"): ImportResult {
   const res: ImportResult = { imported: [], skipped: [], notes: [] };
   const dir               = join(claudeRoot(paths, scope), "agents");
@@ -102,7 +105,7 @@ export function importClaudeAgents(paths: MultiFoxPaths, scope: Scope = "project
 
   const have = new Set(
     listAgents(paths)
-      .filter((a) => a.scope === scope)
+      .filter((a) => scope === "project" || a.scope !== "project")
       .map((a) => a.name),
   );
 
@@ -136,8 +139,12 @@ export function importClaudeAgents(paths: MultiFoxPaths, scope: Scope = "project
         continue;
       }
 
-      saveAgent(paths, def, scope);
+      saveAgent(paths, def, scope, { keepTrust: false });
       res.imported.push(def.name);
+
+      if (scope === "project" && res.imported.length === 1) {
+        res.notes.push("The project needs /trust again: review the imported agents first.");
+      }
     } catch (e) {
       res.notes.push(`${file}: ${(e as Error).message}`);
     }
@@ -146,7 +153,11 @@ export function importClaudeAgents(paths: MultiFoxPaths, scope: Scope = "project
   return res;
 }
 
-/** Copy `.claude/skills/<name>/` (SKILL.md plus any bundled files) into `.multifox/skills`. */
+/**
+ * Copy `.claude/skills/<name>/` (SKILL.md plus any bundled files) into `.multifox/skills`. Links are
+ * copied as links, never followed, and a project import leaves the project untrusted until /trust,
+ * since the bundled scripts were never reviewed.
+ */
 export function importClaudeSkills(paths: MultiFoxPaths, scope: Scope = "project"): ImportResult {
   const res: ImportResult = { imported: [], skipped: [], notes: [] };
   const dir               = join(claudeRoot(paths, scope), "skills");
@@ -189,15 +200,15 @@ export function importClaudeSkills(paths: MultiFoxPaths, scope: Scope = "project
         continue;
       }
 
-      cpSync(src, join(dest, entry), { recursive: true });
+      cpSync(src, join(dest, entry), { recursive: true, dereference: false, verbatimSymlinks: true });
       res.imported.push(entry);
     }
   };
 
-  if (scope === "project") {
-    preservingTrust(paths, copy);
-  } else {
-    copy();
+  copy();
+
+  if (scope === "project" && res.imported.length) {
+    res.notes.push("The project needs /trust again: review the imported skills first.");
   }
 
   return res;

@@ -24,15 +24,25 @@ These are design limits, not vulnerabilities. They are listed so you can decide 
 - **Script tools are not sandboxed.** A `.multifox/tools/*.ts` tool runs in the MultiFox process with
   your user's full permissions. The only protection is the project trust gate: a project's tools do not
   load until you run `/trust`, and editing them afterwards requires trusting again. Treat them like any
-  script you run: read them first. YAML shell tools go through the normal shell permission checks.
+  script you run: read them first. A project script tool may only import packages and files inside
+  `.multifox/tools/` (so trust pins everything it runs); imports built at run time are refused. That check
+  reads the source as text, so it is a guard against mistakes, not a sandbox. YAML shell tools go through
+  the normal shell permission checks.
 - **No keychain, weaker storage.** Login tokens go to the OS keychain when `@napi-rs/keyring` loads. If
   it is missing, they go to an AES-256-GCM file (`secrets.enc.json`) whose random key sits next to it in
   an owner-only `secrets.key`. That protects against backups and stray copies of the folder, not against
   malware or another process running as you. On Windows the owner-only protection comes from the profile
   folder's ACL, since file modes are not enforced there. `/accounts` shows which backend is in use.
 - **Shell commands are matched as text.** MultiFox asks before a shell command that names a protected
-  path and refuses edits to those paths, but it does not parse what a command does. An approved
-  command, a script it runs, or a `yolo` agent can still reach any file you can.
+  path or a path outside the working folders (absolute paths, `..`, `~`, `$HOME`, `%APPDATA%`, a bare
+  `cd`), or builds a command at run time (`eval`, base64-decoded commands, globs that match a protected
+  name). It does not run or parse the command: a path built at run time (`cd $(…)`, a variable), or a
+  script or program that opens files on its own, is not seen. Once you approve a command, it can reach
+  any file you can.
+- **Claude Code keeps its own login.** The Claude Code process needs its `ANTHROPIC_*` / `CLAUDE_*`
+  credentials (and AWS or Google ones for Bedrock or Vertex) to sign in, so its Bash tool can see them.
+  Other credentials are scrubbed. Prefer `claude login` (an OAuth session) over an API key in the
+  environment if that matters to you.
 - **Provider runtimes have their own tools.** Claude Code and the Copilot CLI run their built-in tools
   in their own process. MultiFox checks every call they report through their permission callbacks, and
   routes Claude calls there even when a Claude settings rule would allow them. A tool that one of those

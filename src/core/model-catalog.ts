@@ -1,3 +1,4 @@
+import { cleanLabel } from "./sanitize";
 import { join } from "node:path";
 import type { Config } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
@@ -252,8 +253,11 @@ export class ModelCatalog {
             new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), timeoutMs).unref()),
           ]);
 
-          if (models.length) {
-            this.listed.set(p.name, models);
+          // A model id with control or escape characters is not a real id: drop it rather than show it.
+          const clean = models.filter((m) => typeof m === "string" && m && cleanLabel(m) === m);
+
+          if (clean.length) {
+            this.listed.set(p.name, clean);
           }
         } catch {
           // listing is best effort

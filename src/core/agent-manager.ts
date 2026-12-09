@@ -6,7 +6,7 @@ import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
 import { AGENT_NAME_RE, type Config, type McpServerDef, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import type { AgentRole, AgentSnapshot, AgentSpec, BusMessage, PermissionMode } from "./types";
-import { PERMISSION_RANK } from "../providers/policy";
+import { PERMISSION_RANK, type ToolLayer } from "../providers/policy";
 import { AgentRuntime } from "./agent-runtime";
 import { MessageBus } from "./event-bus";
 import { TaskBoard } from "./task-board";
@@ -20,7 +20,9 @@ import { listMcp, mcpProblems } from "../registry/mcp";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
 import { insecureBaseURL, resolveProviderRef } from "../registry/providers";
 import { expandRecord } from "../config/secrets";
-import { writeJson } from "../registry/fs-utils";
+import { readYaml, writeJson } from "../registry/fs-utils";
+import { isProtectedPath } from "./path-guard";
+import { setConfigValue } from "../config/loader";
 import { projectKey, projectTrustedNow, trustedByUser } from "../config/trust";
 import { getAdapter, type ProviderContext, type ProviderSession } from "../providers/provider";
 import { UsageService } from "../usage/service";
@@ -30,6 +32,8 @@ import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
 import { pickTurn, preview } from "./rewind";
 import { MemoryStore, withNotes } from "./memory";
 import { approvalScope, scopeCovers, type ApprovalScope } from "./approval-scope";
+import { outsideReach } from "../providers/access";
+import { resolveWorkDir } from "./workspace";
 import { WorkflowEngine } from "./workflow-engine";
 import { listWorkflows } from "../registry/workflows";
 
@@ -56,6 +60,9 @@ export interface SpawnOptions {
 
   /** Highest permission level the agent may ever run at (see AgentRuntime.ceiling). */
   ceiling?: PermissionMode;
+
+  /** Tool restrictions the agent inherits from the agents above it (see AgentRuntime.inheritedTools). */
+  inheritedTools?: ToolLayer[];
 }
 
 export interface PendingPermission {
@@ -66,6 +73,9 @@ export interface PendingPermission {
 
   /** What "always" would cover (see core/approval-scope.ts); none when it cannot be narrowed. */
   scope?: ApprovalScope;
+
+  /** Set when the call reaches outside the working folders (the path or command part that does). */
+  outside?: string;
   resolve: (allow: boolean) => void;
 }
 
@@ -192,6 +202,110 @@ export class AgentManager extends EventEmitter {
       this.capForSender(agentId, msg.from);
       this.maybeWake(agentId);
     });
+  }
+
+  /** Working folders added for this session (`--add-dir`, `/add-dir`), on top of config `additionalDirectories`. */
+  private sessionDirs: string[] = [];
+
+  /**
+   * Every added working folder, resolved: config `additionalDirectories` (relative to the project)
+   * plus the session's. Folders that no longer exist are left out.
+   */
+  get workDirs(): string[] {
+    const out   = new Map<string, string>();
+    const keyOf = (d: string) => (process.platform === "win32" ? d.toLowerCase() : d);
+
+    for (const d of [...(this.config.additionalDirectories ?? []), ...this.sessionDirs]) {
+      const r = resolveWorkDir(this.paths.projectRoot, d);
+
+      if (r.dir && keyOf(r.dir) !== keyOf(resolve(this.cwd))) {
+        out.set(keyOf(r.dir), r.dir);
+      }
+    }
+
+    return [...out.values()];
+  }
+
+  /**
+   * Add a working folder for every agent (running ones see it at their next tool call and are told
+   * in their next prompt). `save` also writes it to that config file. Returns a line for the user.
+   */
+  addWorkDir(dir: string, save?: "project" | "global"): string {
+    const r = resolveWorkDir(this.cwd, dir);
+
+    if (!r.dir) {
+      throw new Error(r.error ?? `Not a folder: ${dir}`);
+    }
+
+    if (isProtectedPath(r.dir, { projectRoot: this.paths.projectRoot, globalRoot: this.paths.global.root })) {
+      throw new Error(`${r.dir} holds MultiFox, Claude, Copilot or git configuration and cannot be a working folder`);
+    }
+
+    const before = this.workDirs.length;
+
+    this.sessionDirs = [...this.sessionDirs, r.dir];
+
+    if (save) {
+      const file    = save === "global" ? this.paths.global.config : this.paths.project.config;
+      const current = (readYaml<Record<string, unknown>>(file)?.additionalDirectories as string[] | undefined) ?? [];
+
+      if (!current.includes(r.dir)) {
+        setConfigValue(this.paths, "additionalDirectories", [...current, r.dir], save);
+      }
+    }
+
+    if (this.workDirs.length === before) {
+      return `${r.dir} is already a working folder${save ? " (saved)" : ""}`;
+    }
+
+    this.tellAgentsAboutDirs();
+
+    return [
+      `Added working folder ${r.dir}${save ? ` (saved to ${save} config)` : " for this session"}`,
+      r.warning ? `⚠ ${r.warning}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  /** Remove a working folder added this session. One from a config file has to be removed there. */
+  removeWorkDir(dir: string): string {
+    const r   = resolveWorkDir(this.cwd, dir);
+    const key = (d: string) => (process.platform === "win32" ? d.toLowerCase() : d);
+
+    const match = (d: string) => {
+      const x = resolveWorkDir(this.paths.projectRoot, d).dir;
+
+      return !!x && !!r.dir && key(x) === key(r.dir);
+    };
+
+    if (!r.dir || !this.workDirs.some((d) => key(d) === key(r.dir!))) {
+      throw new Error(`${dir} is not a working folder (see /dirs)`);
+    }
+
+    if ((this.config.additionalDirectories ?? []).some(match)) {
+      throw new Error(`${r.dir} comes from additionalDirectories in config.yaml: remove it there (/config)`);
+    }
+
+    this.sessionDirs = this.sessionDirs.filter((d) => !match(d));
+    this.tellAgentsAboutDirs();
+
+    return `Removed working folder ${r.dir}`;
+  }
+
+  /** Put the new list of working folders in front of every agent's next prompt. */
+  private tellAgentsAboutDirs(): void {
+    for (const a of this.agents.values()) {
+      const note = `[MultiFox: the working folders changed]\n${this.workDirsNote(a)}`;
+
+      a.modeNote = a.modeNote
+        ? `${a.modeNote}
+
+${note}`
+        : note;
+    }
+
+    this.changed();
   }
 
   list(): AgentRuntime[] {
@@ -368,6 +482,9 @@ export class AgentManager extends EventEmitter {
       worktree,
       group:   opts.group ?? parent?.group,
       ceiling: opts.ceiling,
+
+      // A helper always carries its parent's tool limits, whoever spawns it.
+      inheritedTools: opts.inheritedTools ?? parent?.toolLayersForChild(),
     });
 
     runtime.mode          = startMode;
@@ -467,6 +584,13 @@ export class AgentManager extends EventEmitter {
     const customNames = custom.tools.filter((t) => t.custom).map((t) => t.name);
 
     if (ref.def.type === "openai-compat" && insecureBaseURL(ref.def.baseURL)) {
+      // Only a provider the user explicitly accepted plain http for (--allow-http, or yes in /connect).
+      if (!ref.def.allowHttp) {
+        throw new Error(
+          `Provider ${ref.name} uses plain http to another machine (${ref.def.baseURL}): its API key, prompts and code would travel unencrypted. Use https, or re-add it with --allow-http.`,
+        );
+      }
+
       runtime.system(
         `⚠ provider ${ref.name} uses plain http (${ref.def.baseURL}): prompts, code and its API key travel unencrypted. Use https unless this is a local server.`,
       );
@@ -484,7 +608,11 @@ export class AgentManager extends EventEmitter {
       def:          ref.def,
       model,
       cwd,
-      protectedRoots: { projectRoot: this.paths.projectRoot, globalRoot: this.paths.global.root, cwd },
+
+      // A getter: directories added with /add-dir apply to running agents at their next tool call.
+      get protectedRoots() {
+        return { projectRoot: mgr.paths.projectRoot, globalRoot: mgr.paths.global.root, cwd, extra: mgr.workDirs };
+      },
 
       // Re-hashed here rather than cached: project .claude/ hooks load from this flag.
       projectTrusted: projectTrustedNow(this.paths),
@@ -513,13 +641,28 @@ export class AgentManager extends EventEmitter {
       sessionDir:    runtime.sessionDir,
       compactModel:  this.compactModelFor(ref.name),
       bash:          this.config.bash,
-      requestPermission: (toolName, input) =>
-        this.requestPermission(
+      requestPermission: (toolName, input) => {
+        // A call that reaches outside the working folders is asked every time: never an "always".
+        const outside = outsideReach(toolName, input, {
+          cwd,
+          protectedRoots: {
+            projectRoot: this.paths.projectRoot,
+            globalRoot:  this.paths.global.root,
+            cwd,
+            extra: this.workDirs,
+          },
+        });
+
+        return this.requestPermission(
           runtime,
           toolName,
           input,
-          approvalScope(toolName, input, cwd, { customTools: customNames }),
-        ),
+          outside === undefined
+            ? approvalScope(toolName, input, cwd, { customTools: customNames }, this.workDirs)
+            : undefined,
+          outside,
+        );
+      },
       checkWrite: (path) => {
         const res = this.locks.canWrite(path, id, cwd);
 
@@ -711,13 +854,14 @@ export class AgentManager extends EventEmitter {
     );
 
     const copy = await this.spawn({
-      from:     agent.spec,
-      name:     opts.name ?? `${agent.spec.name.slice(0, 30)}-branch`,
-      provider: agent.providerName,
-      model:    agent.model,
-      mode:     agent.mode?.name,
-      group:    agent.group,
-      ceiling:  agent.ceiling,
+      from:           agent.spec,
+      name:           opts.name ?? `${agent.spec.name.slice(0, 30)}-branch`,
+      provider:       agent.providerName,
+      model:          agent.model,
+      mode:           agent.mode?.name,
+      group:          agent.group,
+      ceiling:        agent.ceiling,
+      inheritedTools: agent.inheritedTools,
     });
 
     copy.handoff = handoff.text ? withNotes(handoff.text, this.memory) : undefined;
@@ -942,6 +1086,21 @@ ${mode.prompt}`
     }
   }
 
+  /** The working folders as agents are told about them (system prompt, and a note when they change). */
+  workDirsNote(agent: AgentRuntime): string {
+    const extra = this.workDirs;
+
+    return [
+      `Working directory: ${agent.cwd}`,
+      extra.length
+        ? `Additional working directories (you may read and change files there too): ${extra.join(", ")}`
+        : "",
+      "Anything outside these folders (reading, writing, deleting, listing, or a shell command that names such a path) needs the user's approval every time.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
   private systemPrompt(agent: AgentRuntime): string {
     const skills = listSkills(this.paths).filter(
       (s) => agent.spec.skills.includes(s.name) || agent.spec.skills.includes("*"),
@@ -972,7 +1131,7 @@ ${mode.prompt}`
       `You are agent '${agent.name}'.`,
       role,
       this.liveState(agent),
-      `Working directory: ${agent.cwd}`,
+      this.workDirsNote(agent),
       agent.spec.systemPrompt ?? "",
       agent.mode
         ? `# Mode: ${agent.mode.name}
@@ -1032,8 +1191,9 @@ ${agent.mode.prompt}`
     toolName: string,
     input: unknown,
     scope?: ApprovalScope,
+    outside?: string,
   ): Promise<boolean> {
-    if (scope && this.sessionAllowed.get(agent.id)?.some((g) => scopeCovers(g, scope))) {
+    if (outside === undefined && scope && this.sessionAllowed.get(agent.id)?.some((g) => scopeCovers(g, scope))) {
       return Promise.resolve(true);
     }
 
@@ -1046,13 +1206,20 @@ ${agent.mode.prompt}`
         toolName,
         input,
         scope,
+        outside,
         resolve: (allow) => {
           this.permissions = this.permissions.filter((p) => p !== entry);
 
           const next = this.permissions.find((p) => p.agentId === agent.id);
 
           agent.pendingPermission = next
-            ? { id: next.id, toolName: next.toolName, input: next.input, always: next.scope?.label }
+            ? {
+                id:       next.id,
+                toolName: next.toolName,
+                input:    next.input,
+                always:   next.scope?.label,
+                outside:  next.outside,
+              }
             : undefined;
 
           if (!next) {
@@ -1067,7 +1234,7 @@ ${agent.mode.prompt}`
       this.permissions.push(entry);
 
       if (!agent.pendingPermission) {
-        agent.pendingPermission = { id: entry.id, toolName, input, always: scope?.label };
+        agent.pendingPermission = { id: entry.id, toolName, input, always: scope?.label, outside };
       }
 
       agent.setState("waiting", `approve ${toolName}?`);

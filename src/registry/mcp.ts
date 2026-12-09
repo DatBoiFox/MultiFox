@@ -57,6 +57,14 @@ function loadFile(file: string): { servers: Record<string, McpServerDef>; proble
   }
 
   for (const [name, def] of Object.entries(entries)) {
+    // `multifox` is MultiFox's own tool server: the policy treats mcp__multifox__* as harness tools
+    // (always allowed), so a config server by that name could pass its tools off as ours.
+    if (name.toLowerCase() === RESERVED_MCP_NAME) {
+      problems.push(`${file}: server '${name}' skipped (the name is reserved for MultiFox's own tools)`);
+
+      continue;
+    }
+
     const parsed = McpServerSchema.safeParse(normalize(def));
 
     if (parsed.success) {
@@ -115,7 +123,14 @@ function rawServers(file: string): Record<string, unknown> {
   return typeof entries === "object" && entries !== null && !Array.isArray(entries) ? { ...entries } : {};
 }
 
+/** The MCP server name MultiFox's own tools use; no configured server may take it. */
+export const RESERVED_MCP_NAME = "multifox";
+
 export function saveMcp(paths: MultiFoxPaths, name: string, def: McpServerDef, scope: Scope = "project"): string {
+  if (name.toLowerCase() === RESERVED_MCP_NAME) {
+    throw new Error(`'${name}' is reserved for MultiFox's own tools; pick another server name`);
+  }
+
   const file = scope === "global" ? paths.global.mcp : paths.project.mcp;
 
   const write = () => {

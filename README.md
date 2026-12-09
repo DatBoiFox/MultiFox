@@ -250,16 +250,35 @@ multifox mcp add docs https://example.com/mcp
 
 Skills are added to the agent's system prompt. MCP servers are passed straight to Claude and Copilot; MultiFox connects to them itself for BYOM agents.
 
+### Working folders
+
+Each agent works in its own directory (the project, or its worktree). Add more folders when one product spans several repos, such as a backend, a frontend and a few services:
+
+```bash
+multifox --add-dir ../api --add-dir ../web            # this session
+```
+
+```text
+/add-dir ../payments-service          # this session
+/add-dir ../api --save                # also keep it in .multifox/config.yaml (--save-global: ~/.multifox)
+/dirs                                 # list the working folders
+/remove-dir ../payments-service
+```
+
+Or list them in config: `additionalDirectories: [../api, ../web]` (absolute, `~/…`, or relative to the project; a project's own list applies once the project is trusted). Agents treat added folders like their own: reads, edits and commands there follow the permission mode. Their `.git`, `.claude`, `.multifox` and `.mcp.json` stay protected. Claude and Copilot agents are given the folders too. Running agents pick up a change at their next tool call and are told in their next prompt.
+
 ### Permissions
 
 The permission mode decides which tool calls run without asking:
-- `ask`: reads inside the workspace run automatically; edits, shell commands, web access and reads outside the workspace ask first.
-- `auto-edits`: edits inside the workspace also run automatically.
-- `yolo`: everything runs, except the protected paths described under [Security model](#security-model).
+- `ask`: reads inside the working folders run automatically; edits, shell commands and web access ask first.
+- `auto-edits`: edits inside the working folders also run automatically.
+- `yolo`: everything runs, except anything outside the working folders and the protected paths described under [Security model](#security-model).
+
+Whatever the mode, anything that reaches outside the working folders asks every time and is only done if you allow it: reading, writing, deleting, listing or searching files there, a shell command that names such a path (`/tmp/x`, `C:other`, `../other`, `~/x`, `$HOME`, `%APPDATA%`, a bare `cd`), and path arguments of MCP or custom tools. "Always" is not offered for these calls.
 
 `tools.allow` and `tools.deny` on an agent take precedence over the mode. `tools.allow` only limits which tools the agent has: the ones it lists still ask (or not) according to the permission level. The categories `read`, `edit`, `bash` and `web` work there too. Web tools can reach the hosts in `web.allowDomains` (and their subdomains) without asking. In headless `multifox run`, anything that would ask is denied unless you pass `--auto-edits` or `--yolo`.
 
-Answering an approval with "always" covers only that kind of call: a shell command by its leading word (two words for `git`, `npm` and similar), an edit by its folder, and a web call by its host. It never carries over to other agents. Chained commands, protected paths and edits outside the workspace always ask again.
+Answering an approval with "always" covers only that kind of call: a shell command by its leading word (two words for `git`, `npm` and similar), an edit by its folder, and a web call by its host. It never carries over to other agents. Chained commands, protected paths and anything outside the working folders always ask again.
 
 ## Security model
 
@@ -271,16 +290,17 @@ Answering an approval with "always" covers only that kind of call: a shell comma
 
   Claude agents also skip the project's `.claude/` settings and its project instructions. Copilot agents skip repo instructions (`AGENTS.md`, `.github/copilot-instructions.md`). Copilot's repo hooks (`.github/hooks/`) and config discovery are always off.
 
-  `multifox trust` (or `/trust` in the TUI) lists every file it covers (agents, modes, workflows, tools, skills, `.claude/settings*.json`), marks new and changed ones, and asks before trusting. Use `--yes` in scripts. Trust is pinned to a hash of those files and checked again whenever tools load or a workflow starts, so any edit requires trusting again. A repository with `.claude/settings*.json` but no `.multifox/` needs trust too, since those settings can define hooks. `multifox init` trusts the config it creates, but not `.claude/` settings that were already in the repository.
-- **Protected paths.** No agent can edit `.multifox/` (except `state/` and `worktrees/`), `.git/`, `.claude/`, `~/.multifox/`, `~/.claude/` or `~/.config/github-copilot/`, in any mode, including `yolo`. Shell commands that mention those paths ask first, even in `yolo`. Git operations on agent worktrees run with hooks disabled.
-- **Workspace scope.** Every provider gets the same checks. Reads, searches and edits outside the agent's working directory ask first unless the agent runs with `yolo`. Symlinks are resolved first, `~` paths count as the home folder (as Claude Code reads them), and a dangling symlink counts as outside. Windows UNC and device paths are refused. Claude Code's own `permissions.allow` rules cannot skip these checks: MultiFox sends every Claude tool call through its own policy.
-- **Delegation.** A helper, subagent or workflow step never gets more permissions than the agent that started it, whatever its own `mode` says. A turn triggered by a message from a less trusted agent runs at that agent's level.
+  `multifox trust` (or `/trust` in the TUI) lists every file it covers (agents, modes, workflows, tools, skills, `.claude/settings*.json`, `.mcp.json`), marks new and changed ones, lists the secret references and hosts they use, and asks before trusting. Symlinked folders are followed, so linked content counts too. `/agents import` and `/skills import` from `.claude/` leave the project untrusted until you review the result, and never replace an agent you already have. Use `--yes` in scripts. Trust is pinned to a hash of those files and checked again whenever tools load or a workflow starts, so any edit requires trusting again. A repository with `.claude/settings*.json` but no `.multifox/` needs trust too, since those settings can define hooks. `multifox init` trusts the config it creates, but not `.claude/` settings that were already in the repository.
+- **Protected paths.** No agent can edit `.multifox/` (except `state/` and files in `worktrees/`), `.git`, `.claude/` or `.mcp.json` at any depth of the project (so not inside another agent's worktree either), `~/.multifox/`, `~/.claude/` or `~/.config/github-copilot/`, in any mode, including `yolo`. Shell commands that mention those paths, or build a path at run time, ask first, even in `yolo`. Git operations on agent worktrees run with hooks, fsmonitor and external diff tools disabled. Claude agents always read project settings and `.mcp.json` from the project root, and ignore `.mcp.json` until the project is trusted. An untrusted project cannot replace a builtin mode, and may lower but not raise `limits`.
+- **Workspace scope.** Every provider gets the same checks. Anything outside the working folders (the agent's directory plus [added folders](#working-folders)) asks every time, in every mode including `yolo`: reads, searches, listings, edits, deletes, shell commands that name such a path, and path arguments of MCP and custom tools. MultiFox's own file tools refuse to write there unless you approved that call. Shell commands are checked as text (see [SECURITY.md](SECURITY.md)). Symlinks are resolved first, `~` paths count as the home folder (as Claude Code reads them), and a dangling symlink counts as outside. Windows UNC and device paths are refused. Claude Code's own `permissions.allow` rules cannot skip these checks: MultiFox sends every Claude tool call through its own policy.
+- **Delegation.** A helper, subagent or workflow step never gets more permissions than the agent that started it, whatever its own `mode` says, and inherits its tool limits: a read-only agent's helpers are read-only too. A turn that carries a message from a less trusted agent runs at that agent's level, even a turn you started or messages read mid-turn.
 - **Secrets.**
-  - Keep keys in environment variables and reference them as `${env:NAME}`. A key you type into `/connect` or `provider add -k` goes to the keychain, and `providers.yaml` stores only a reference (`${secret:provider:<name>}`). Literal keys are refused at project scope.
+  - Keep keys in environment variables and reference them as `${env:NAME}`. A key you type into `/connect` or `provider add -k` goes to the keychain, and `providers.yaml` stores only a reference (`${secret:provider:<name>}`). Literal keys are refused at project scope, and a project provider can only use the stored key saved under its own name (never one of a global or builtin provider).
+  - A plain `http://` provider on another machine is refused unless you accepted it (`--allow-http`, or yes in `/connect`), which saves `allowHttp: true`.
   - Agent shells, custom tools, workflow steps, stdio MCP servers and the Claude/Copilot runtimes get an allowlisted environment (PATH, HOME, TEMP, locale, proxies and the like) with no API keys or tokens. Add names with `bash.env.allow` (e.g. `SSH_AUTH_SOCK`), or set `bash.passSecrets: true` to opt out.
   - Transcripts, the message bus, task state and workflow runs stay in `.multifox/state/`, which is gitignored.
   - Login tokens (`/login`) go to the OS keychain, or to an encrypted file with a random owner-only key if the keychain is unavailable. See [SECURITY.md](SECURITY.md) for limits.
-- **Terminal output.** Agent and tool output is stripped of escape sequences (except colours) before display, so a model cannot set your clipboard, plant links or move the cursor. This also applies in headless runs.
+- **Terminal output.** Agent and tool output is stripped of escape sequences (except colours, and never the "concealed" style) before display, so a model cannot set your clipboard, plant links, hide text or move the cursor. The same goes for messages, task titles and progress notes agents write, approval prompts, `multifox status`, and names and errors from provider endpoints. This also applies in headless runs.
 - **Approvals.** See [Permissions](#permissions). Headless runs deny anything that would ask.
 
 ## Headless / scripting

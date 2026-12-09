@@ -24,7 +24,7 @@ describe("config", () => {
 
     writeFileSync(
       join(env.project, ".multifox", "config.yaml"),
-      "defaultModel: m-proj\nlimits:\n  maxDelegationDepth: 4\n",
+      "defaultModel: m-proj\nlimits:\n  maxDelegationDepth: 1\n",
     );
 
     const { config } = loadConfig(env.project, { permissions: "yolo" });
@@ -32,7 +32,7 @@ describe("config", () => {
     expect(config.defaultProvider).toBe("copilot");
     expect(config.defaultModel).toBe("m-proj");
     expect(config.limits.maxConcurrentAgents).toBe(3);
-    expect(config.limits.maxDelegationDepth).toBe(4);
+    expect(config.limits.maxDelegationDepth).toBe(1);
     expect(config.permissions).toBe("yolo");
   });
 

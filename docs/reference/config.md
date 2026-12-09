@@ -30,6 +30,7 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `bash.timeoutMs` | number | `120000` |  |
 | `bash.passSecrets` | boolean | `false` |  |
 | `bash.env.allow` | string[] | `[]` |  |
+| `additionalDirectories` | string[] | `[]` |  |
 | `web.allowDomains` | string[] | `[]` |  |
 | `den.liveQuota` | string[] | `[]` |  |
 | `den.autoRefresh` | boolean | `true` |  |
@@ -88,4 +89,5 @@ An entry under `providers:` in `providers.yaml`.
 | `defaultModel` | string |  |  |
 | `models` | string[] |  |  |
 | `headers` | map of string |  |  |
+| `allowHttp` | boolean |  |  |
 | `options` | map of any |  |  |

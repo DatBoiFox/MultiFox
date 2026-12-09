@@ -388,6 +388,7 @@ export function connectWizard(paths: MultiFoxPaths, done: (name: string) => void
           baseURL:      p.type === "openai-compat" ? a.baseURL : undefined,
           apiKey:       a.apiKey || p.literalKey || undefined,
           defaultModel: a.defaultModel || undefined,
+          ...(p.type === "openai-compat" && insecureBaseURL(a.baseURL) ? { allowHttp: true } : {}),
         },
         a.scope as "global",
       );

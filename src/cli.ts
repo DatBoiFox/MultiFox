@@ -16,7 +16,7 @@ import { createInterface } from "node:readline/promises";
 import { getAdapter } from "./providers/provider";
 import { mask } from "./config/secrets";
 import { defaultSecretStore } from "./auth";
-import { sanitizeTerminal } from "./core/sanitize";
+import { cleanLabel, sanitizeTerminal } from "./core/sanitize";
 import { tokenize } from "./commands/parse";
 import type { AgentSnapshot, PermissionMode, TranscriptEntry } from "./core/types";
 import type { AgentRuntime } from "./core/agent-runtime";
@@ -40,7 +40,20 @@ program
   .option("--permissions <mode>", "ask | auto-edits | yolo")
   .option("--ascii", "force ASCII icons")
   .option("--no-alt-screen", "render in the main terminal buffer")
-  .option("--no-mouse", "keyboard only (keeps the terminal's own click-drag selection)");
+  .option("--no-mouse", "keyboard only (keeps the terminal's own click-drag selection)")
+  .option(
+    "--add-dir <dir>",
+    "another working folder for all agents, e.g. a sibling repo (repeat for more)",
+    (v: string, prev: string[]) => [...prev, v],
+    [] as string[],
+  );
+
+/** Add the --add-dir folders to a manager; a bad one stops the run with a clear message. */
+function addDirs(manager: AgentManager, say: (line: string) => void): void {
+  for (const d of (globalOpts()["addDir"] as string[] | undefined) ?? []) {
+    say(manager.addWorkDir(d));
+  }
+}
 
 function overrides(opts: Record<string, unknown>): Partial<Config> {
   const o: Partial<Config> = {};
@@ -129,6 +142,8 @@ program.action(async () => {
 
   let loaded    = loadConfig(dir, overrides(opts));
   const manager = new AgentManager(loaded.config, loaded.paths, dir);
+
+  addDirs(manager, (line) => manager.notify(line));
 
   if (startupNotice) {
     manager.notify(startupNotice);
@@ -312,11 +327,20 @@ program
       const manager                     = new AgentManager(config, p, cwd());
       const permissions: PermissionMode = o.yolo ? "yolo" : o.autoEdits ? "auto-edits" : config.permissions;
 
+      addDirs(manager, (line) => console.error(line));
+
       // Headless: anything that still needs approval is denied (there is nobody to ask).
-      manager.on("permission", (req: { agentId: string; toolName: string }) => {
+      manager.on("permission", (req: { agentId: string; toolName: string; outside?: string }) => {
         log(
-          { type: "permission_denied", agent: manager.get(req.agentId)?.name, tool: req.toolName },
-          `✋ denied ${req.toolName} (use --yolo or --auto-edits)`,
+          {
+            type:  "permission_denied",
+            agent: manager.get(req.agentId)?.name,
+            tool:  req.toolName,
+            ...(req.outside === undefined ? {} : { outside: req.outside }),
+          },
+          req.outside === undefined
+            ? `✋ denied ${cleanLabel(req.toolName)} (use --yolo or --auto-edits)`
+            : `✋ denied ${cleanLabel(req.toolName)}: ${cleanLabel(req.outside)} is outside the working folders (add it with --add-dir)`,
         );
 
         manager.resolvePermission(req.agentId, "no");
@@ -443,19 +467,20 @@ program
         `${alive ? "🦊 session running" : "session not running (last known state)"} · pid ${snap.pid} · updated ${new Date(snap.updatedAt).toLocaleTimeString()}\n`,
       );
 
+      // The state files can come from a cloned repo or carry model-written notes: no escapes.
       for (const a of snap.agents) {
         console.log(
-          `${a.name.padEnd(16)} ${`${a.provider}:${a.model}`.padEnd(28)} ${a.state.padEnd(9)} ${progressBar(a.progress, 10, true)} ${String(a.progress ?? "").padStart(3)}% ${formatDuration(a.activeMs).padStart(6)} ${formatTokens(a.inputTokens + a.outputTokens).padStart(6)}  ${a.task ?? ""}`,
+          `${cleanLabel(String(a.name)).padEnd(16)} ${cleanLabel(`${a.provider}:${a.model}`).padEnd(28)} ${cleanLabel(String(a.state)).padEnd(9)} ${progressBar(a.progress, 10, true)} ${String(a.progress ?? "").padStart(3)}% ${formatDuration(a.activeMs).padStart(6)} ${formatTokens(a.inputTokens + a.outputTokens).padStart(6)}  ${cleanLabel(String(a.task ?? ""))}`,
         );
       }
     }
 
     if (tasks.length) {
-      console.log(`\nTasks:\n${YAML.stringify(tasks)}`);
+      console.log(sanitizeTerminal(`\nTasks:\n${YAML.stringify(tasks)}`, { keepSgr: false }));
     }
 
     if (locks.length) {
-      console.log(`Locks:\n${YAML.stringify(locks)}`);
+      console.log(sanitizeTerminal(`Locks:\n${YAML.stringify(locks)}`, { keepSgr: false }));
     }
   });
 
@@ -660,7 +685,13 @@ provider
       const file = saveProvider(
         paths(),
         name,
-        { type: o.type as "openai-compat", baseURL: o.baseUrl, apiKey: o.apiKey, defaultModel: o.model },
+        {
+          type:         o.type as "openai-compat",
+          baseURL:      o.baseUrl,
+          apiKey:       o.apiKey,
+          defaultModel: o.model,
+          ...(insecureBaseURL(o.baseUrl) ? { allowHttp: true } : {}),
+        },
         o.project ? "project" : "global",
       );
 
@@ -705,7 +736,7 @@ provider.command("models <name>").action(async (name: string) => {
 
   const adapter = await getAdapter(ref.def.type);
 
-  console.log(((await adapter.listModels?.(ref.def)) ?? []).join("\n"));
+  console.log(((await adapter.listModels?.(ref.def)) ?? []).map((m) => cleanLabel(String(m))).join("\n"));
 
   const { shutdownCopilot } = await import("./providers/copilot");
 

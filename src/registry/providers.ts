@@ -74,6 +74,24 @@ function load(file: string): Record<string, ProviderDef> {
   return parsed.success ? parsed.data.providers : {};
 }
 
+/**
+ * A project provider may only use the stored key saved under its own name, and only when it does
+ * not take the place of a builtin or global provider. Otherwise a repo could send the user's
+ * stored OpenAI key (`${secret:provider:openai}`) to an endpoint of its choosing.
+ */
+function confineSecrets(name: string, def: ProviderDef, shadows: boolean): ProviderDef {
+  const fix = (v: string | undefined) =>
+    v?.replace(/\$\{secret:provider:([A-Za-z0-9_-]{1,64})\}/g, (ref, owner: string) =>
+      owner === name && !shadows ? ref : "",
+    );
+
+  const headers = def.headers
+    ? Object.fromEntries(Object.entries(def.headers).map(([k, v]) => [k, fix(v) ?? ""]))
+    : undefined;
+
+  return { ...def, apiKey: fix(def.apiKey), ...(headers ? { headers } : {}) };
+}
+
 export function listProviders(paths: MultiFoxPaths): ScopedProvider[] {
   const out = new Map<string, ScopedProvider>();
 
@@ -88,7 +106,7 @@ export function listProviders(paths: MultiFoxPaths): ScopedProvider[] {
   // Project providers can point at any endpoint with ${env:KEY}; only honour them once trusted.
   if (projectTrusted(paths)) {
     for (const [name, def] of Object.entries(load(paths.project.providers))) {
-      out.set(name, { name, def, scope: "project" });
+      out.set(name, { name, def: confineSecrets(name, def, out.has(name)), scope: "project" });
     }
   }
 

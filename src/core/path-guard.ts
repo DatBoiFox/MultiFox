@@ -154,6 +154,14 @@ export interface ProtectedRoots {
 
   /** The user's home; defaults to os.homedir(). */
   home?: string;
+
+  /** Extra working directories the user added; their own config folders are protected too. */
+  extra?: string[];
+}
+
+/** The folders whose config subfolders are protected: the project, the agent's cwd and added directories. */
+function bases(r: ProtectedRoots): string[] {
+  return [...new Set([r.projectRoot, ...(r.cwd ? [r.cwd] : []), ...(r.extra ?? [])])];
 }
 
 type Rule = { root: string; allow: boolean };
@@ -164,7 +172,7 @@ function rules(r: ProtectedRoots): Rule[] {
   const allow       = (root: string): Rule => ({ root, allow: true });
   const out: Rule[] = [];
 
-  for (const base of new Set([r.projectRoot, ...(r.cwd ? [r.cwd] : [])])) {
+  for (const base of bases(r)) {
     out.push(deny(join(base, ".multifox")), deny(join(base, ".git")), deny(join(base, ".claude")));
   }
 
@@ -190,15 +198,100 @@ function rules(r: ProtectedRoots): Rule[] {
  * own `.git` and `.multifox/` stay protected.
  */
 const PROTECTED_MENTION =
-  /(^|[\s"'=:;|&<>(\\/])\.(multifox|claude|copilot)([\s"'\\/;|&)]|$)|(^|[\s"'=:;|&<>(\\/])\.git([\s"'\\/;|&)]|$)|github-copilot|core\.hookspath|\bgit\s+(-c\s+\S+\s+)*config\b/i;
+  /(^|[\s"'=:;|&<>(\\/])\.(multifox|claude|copilot)([\s"'\\/;|&)]|$)|(^|[\s"'=:;|&<>(\\/])\.git([\s"'\\/;|&)]|$)|\.mcp\.json|github-copilot|core\.hookspath|core\.fsmonitor|\bgit\s+(-c\s+\S+\s+)*config\b/i;
+
+/**
+ * Ways to build a command at run time, which a text check cannot see through: `eval` / `iex` as a
+ * command, Invoke-Expression, base64-decoded commands and PowerShell's `-EncodedCommand`. Treated
+ * like a protected mention, so they need approval too.
+ */
+const OBFUSCATION =
+  /(^|[;&|(`"']\s*)(eval|iex)\s|\binvoke-expression\b|frombase64string|\bbase64\s+(-d|--decode)\b|\b(powershell|pwsh)(\.exe)?\b[^;|&]*\s-(e|ec|enc|encodedcommand)\s+[a-z0-9+/=]{16,}/i;
+
+const PROTECTED_NAMES = ["git", "claude", "multifox", "copilot", "mcp.json"];
+
+/** A glob on a dot-name (`.g?t`, `.cl*`, `.*`) that could expand to one of the protected names. */
+function globHitsProtected(command: string): boolean {
+  for (const m of command.matchAll(/(?:^|[\s"'=:;|&<>(\\/])\.([^\s"'\\/;|&<>()]*[?*[][^\s"'\\/;|&<>()]*)/g)) {
+    const glob = m[1]!;
+    let re     = "";
+
+    for (let i = 0; i < glob.length; i++) {
+      const c = glob[i]!;
+
+      if (c === "*") {
+        re += ".*";
+      } else if (c === "?") {
+        re += ".";
+      } else if (c === "[") {
+        const close = glob.indexOf("]", i + 1);
+
+        re += close > i ? glob.slice(i, close + 1) : "\\[";
+        i = close > i ? close : i;
+      } else {
+        re += c.replace(/[.+^${}()|\\]/g, "\\$&");
+      }
+    }
+
+    try {
+      const rx = new RegExp(`^${re}$`, "i");
+
+      if (PROTECTED_NAMES.some((n) => rx.test(n))) {
+        return true;
+      }
+    } catch {
+      return true; // a pattern we cannot read: ask
+    }
+  }
+
+  return false;
+}
 
 /**
  * Best-effort check whether a shell command touches a protected folder (see isProtectedPath).
  * Such commands always need the user's approval, whatever the permission level: a shell can
- * write anywhere, so this is the only place a planted hook or tool could be stopped.
+ * write anywhere, so this is the only place a planted hook or tool could be stopped. It is a text
+ * check and cannot catch every way of building a path; in yolo nothing else stands in the way.
  */
 export function mentionsProtectedPath(command: string): boolean {
-  return PROTECTED_MENTION.test(command);
+  return PROTECTED_MENTION.test(command) || OBFUSCATION.test(command) || globHitsProtected(command);
+}
+
+/** Folder and file names that hold config or hooks for some tool, wherever they sit in the tree. */
+const CONFIG_NAMES = new Set([".git", ".claude", ".multifox", ".copilot", ".mcp.json"]);
+
+/**
+ * True when `target` (a real path) has a config component inside the project or the agent's cwd.
+ * Agents may write `.multifox/state/` and inside `.multifox/worktrees/<name>/`, but not into a
+ * worktree's own `.git`, `.claude` or `.mcp.json`: another agent working there would load them.
+ */
+function nestedConfig(target: string, roots: ProtectedRoots): boolean {
+  for (const base of bases(roots)) {
+    const real = realPath(resolve(base));
+
+    if (!real || !contains(real, target)) {
+      continue;
+    }
+
+    let parts = relative(real, target)
+      .split(sep)
+      .filter(Boolean)
+      .map((c) => normalizeComponent(c).toLowerCase());
+
+    if (parts[0] === ".multifox" && parts[1] === "state") {
+      continue;
+    }
+
+    if (parts[0] === ".multifox" && parts[1] === "worktrees") {
+      parts = parts.slice(3);
+    }
+
+    if (parts.some((c) => CONFIG_NAMES.has(c))) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function isProtectedPath(p: string, roots: ProtectedRoots): boolean {
@@ -211,6 +304,10 @@ export function isProtectedPath(p: string, roots: ProtectedRoots): boolean {
   const target = realPath(resolve(roots.cwd ?? roots.projectRoot, expanded));
 
   if (!target) {
+    return true;
+  }
+
+  if (nestedConfig(target, roots)) {
     return true;
   }
 

@@ -21,8 +21,18 @@ export async function runPortable(tool: PortableTool, args: unknown): Promise<{ 
     };
   }
 
+  // Symbol keys are markers MultiFox sets after an approval (a model's JSON cannot carry them);
+  // validation drops them, so carry them over.
+  const data = parsed.data as Record<string | symbol, unknown>;
+
+  if (args && typeof args === "object") {
+    for (const k of Object.getOwnPropertySymbols(args)) {
+      data[k] = (args as Record<symbol, unknown>)[k];
+    }
+  }
+
   try {
-    return { output: await tool.handler(parsed.data), isError: false };
+    return { output: await tool.handler(data), isError: false };
   } catch (err) {
     return { output: `Error: ${(err as Error).message}`, isError: true };
   }

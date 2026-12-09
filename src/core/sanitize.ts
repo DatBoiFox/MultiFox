@@ -26,8 +26,41 @@ export interface SanitizeOptions {
   keepSgr?: boolean;
 }
 
+/**
+ * An SGR code without "conceal" (8), which hides the text that follows: kept, it would let model
+ * output hide lines in the transcript. Colour arguments (`38;5;8`, `48;2;8;8;8`) are left alone.
+ */
+function withoutConceal(sgr: string): string {
+  const params        = sgr.slice(2, -1).split(/[;:]/);
+  const out: string[] = [];
+
+  for (let i = 0; i < params.length; i++) {
+    const p = params[i]!;
+
+    if (p === "38" || p === "48" || p === "58") {
+      const n = params[i + 1] === "5" ? 2 : params[i + 1] === "2" ? 4 : 0;
+
+      out.push(...params.slice(i, i + 1 + n));
+      i += n;
+
+      continue;
+    }
+
+    if (p !== "8") {
+      out.push(p);
+    }
+  }
+
+  return out.length ? `\x1b[${out.join(";")}m` : "";
+}
+
 export function sanitizeTerminal(text: string, opts: SanitizeOptions = {}): string {
   const keepSgr = opts.keepSgr ?? true;
 
-  return text.replace(SEQUENCES, (_m, sgr: string | undefined) => (keepSgr && sgr ? sgr : ""));
+  return text.replace(SEQUENCES, (_m, sgr: string | undefined) => (keepSgr && sgr ? withoutConceal(sgr) : ""));
+}
+
+/** Clean a short, single-line label from an untrusted source: no escapes at all, no line breaks. */
+export function cleanLabel(text: string): string {
+  return sanitizeTerminal(text, { keepSgr: false }).replace(/[\n\t]+/g, " ");
 }

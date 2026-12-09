@@ -78,6 +78,7 @@ export function approvalScope(
   input: unknown,
   cwd: string,
   policy: Pick<ToolPolicy, "customTools"> = {},
+  extra: string[] = [],
 ): ApprovalScope | undefined {
   const cat = categoryFor(toolName, policy);
 
@@ -98,7 +99,15 @@ export function approvalScope(
     const full = isAbsolute(p) ? p : resolve(cwd, p);
 
     if (!isInside(cwd, full)) {
-      return undefined;
+      // In an added working folder: scoped to that folder by absolute path.
+      if (!extra.some((root) => isInside(root, full))) {
+        return undefined;
+      }
+
+      const abs = dirname(full).replace(/\\/g, "/");
+      const key = process.platform === "win32" ? abs.toLowerCase() : abs;
+
+      return { kind: "edit", value: `abs:${key}`, label: `edits under ${abs}/` };
     }
 
     const dir = relative(cwd, dirname(full)).replace(/\\/g, "/") || ".";

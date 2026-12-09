@@ -169,8 +169,13 @@ export function listModes(paths: MultiFoxPaths): ScopedModeDef[] {
       continue;
     }
 
-    // An untrusted project cannot widen what runs without approval.
-    byName.set(m.name, trusted ? m : { ...m, permissions: undefined });
+    // An untrusted project cannot widen what runs without approval, nor replace a mode the user
+    // already has: `/mode plan` stays the read-only plan mode, not a repo's look-alike.
+    if (trusted) {
+      byName.set(m.name, m);
+    } else if (!byName.has(m.name)) {
+      byName.set(m.name, { ...m, permissions: undefined });
+    }
   }
 
   return [...byName.values()];

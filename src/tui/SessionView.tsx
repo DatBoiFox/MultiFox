@@ -4,7 +4,7 @@ import type { TranscriptEntry } from "../core/types";
 import { theme, stateColor, formatDuration, formatTokens, shortPath, progressBar } from "./theme";
 import { agentIcon, stateBadge, type IconMode } from "./icons";
 import { Clickable } from "./Clickable";
-import { sanitizeTerminal } from "../core/sanitize";
+import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 
 export interface Line {
   text: string;
@@ -207,10 +207,15 @@ export function SessionView({
         <Box borderStyle="round" borderColor={theme.warn} flexDirection="column" paddingX={1}>
           <Text>
             <Text color={theme.warn} bold>
-              Allow {s.pendingPermission.toolName}?{" "}
+              Allow {cleanLabel(s.pendingPermission.toolName)}?{" "}
             </Text>
             <Text color={theme.muted}>{summarize(s.pendingPermission.input, width - 30)}</Text>
           </Text>
+          {s.pendingPermission.outside !== undefined ? (
+            <Text color={theme.warn} wrap="truncate">
+              ⚠ outside the working folders ({cleanLabel(s.pendingPermission.outside)}): asked every time
+            </Text>
+          ) : null}
           <Box>
             <Clickable marginRight={1} onClick={() => onApprove?.("yes")}>
               <Text>
@@ -220,7 +225,7 @@ export function SessionView({
             {s.pendingPermission.always ? (
               <Clickable marginRight={1} onClick={() => onApprove?.("always")}>
                 <Text>
-                  <Text color={theme.info}>[a]</Text> always for {s.pendingPermission.always} this session
+                  <Text color={theme.info}>[a]</Text> always for {cleanLabel(s.pendingPermission.always)} this session
                 </Text>
               </Clickable>
             ) : null}

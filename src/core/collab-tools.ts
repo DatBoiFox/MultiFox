@@ -4,6 +4,35 @@ import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
 import { delegate, spawnSubagent, capResult } from "./orchestrator";
 import { answerDocs } from "../docs/search";
+import { sanitizeTerminal } from "./sanitize";
+
+/** Strings in a tool's arguments with terminal escapes removed, at any depth. */
+function cleanArgs(v: unknown): unknown {
+  if (typeof v === "string") {
+    return sanitizeTerminal(v, { keepSgr: false });
+  }
+
+  if (Array.isArray(v)) {
+    return v.map(cleanArgs);
+  }
+
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cleanArgs(x)]));
+  }
+
+  return v;
+}
+
+/**
+ * Collaboration tools put model-written text on screen (messages to the user, task titles,
+ * progress notes, the rail). Cleaning the arguments once here keeps escape sequences (OSC 52
+ * clipboard writes, OSC 8 links, cursor moves) out of every one of those places.
+ */
+function withCleanArgs(t: PortableTool): PortableTool {
+  const handler = t.handler;
+
+  return { ...t, handler: (args: never) => handler(cleanArgs(args) as never) } as PortableTool;
+}
 
 /** The agents a subagent can be: every definition except leads, listed with what they are for. */
 function subagentDescription(manager: AgentManager, self: AgentRuntime): string {
@@ -108,6 +137,10 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
       shape:       {},
       async handler() {
         const msgs = manager.bus.drain(self.id);
+
+        if (msgs.length) {
+          self.absorbInboxCeiling();
+        }
 
         return msgs.length ? msgs.map((m) => `[${name(m.from)}] ${m.text}`).join("\n") : "Inbox is empty.";
       },
@@ -266,5 +299,5 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
     );
   }
 
-  return tools;
+  return tools.map(withCleanArgs);
 }

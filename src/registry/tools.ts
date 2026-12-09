@@ -1,6 +1,6 @@
 import { readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import YAML from "yaml";
 import { z, type ZodRawShape } from "zod";
 import type { MultiFoxPaths } from "../config/paths";
@@ -319,7 +319,71 @@ function scriptShape(schema: unknown): ZodRawShape {
   return shape;
 }
 
-async function scriptTool(def: ToolDef, host: ToolHost): Promise<PortableTool> {
+/**
+ * A project script tool may only import packages and files inside `.multifox/tools/`: trust pins
+ * those, while a file elsewhere in the repo can be edited by an agent and would then run inside
+ * MultiFox the next time tools load. Imports built at run time cannot be checked, so they are refused.
+ */
+export function outsideImports(file: string, toolsRoot: string): string[] {
+  const text          = readText(file) ?? "";
+  const bad: string[] = [];
+
+  const spec =
+    /\b(?:import|export)\s[^'"`;]*?from\s*(['"`])([^'"`]+)\1|\bimport\s*(['"`])([^'"`]+)\3|\b(?:import|require)\s*\(\s*(['"`])([^'"`]+)\5\s*\)/g;
+
+  for (const m of text.matchAll(spec)) {
+    const target = m[2] ?? m[4] ?? m[6] ?? "";
+
+    if (target.includes("${")) {
+      bad.push(target);
+
+      continue;
+    }
+
+    if (!/^(file:|\.|[\\/]|[a-z]:[\\/])/i.test(target)) {
+      continue; // a package or node: builtin
+    }
+
+    let abs: string;
+
+    try {
+      abs = target.startsWith("file:")
+        ? fileURLToPath(target)
+        : isAbsolute(target)
+          ? target
+          : resolve(dirname(file), target);
+    } catch {
+      bad.push(target);
+
+      continue;
+    }
+
+    const rel = relative(toolsRoot, abs);
+
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      bad.push(target);
+    }
+  }
+
+  // import(x) / require(x) with anything but a plain string literal.
+  for (const m of text.matchAll(/\b(?:import|require)\s*\(\s*(?!(['"])[^'"]*\1\s*\))[^)\s]/g)) {
+    bad.push(m[0]);
+  }
+
+  return bad;
+}
+
+async function scriptTool(def: ToolDef, host: ToolHost, toolsRoot?: string): Promise<PortableTool> {
+  if (toolsRoot) {
+    const bad = outsideImports(def.file, toolsRoot);
+
+    if (bad.length) {
+      throw new Error(
+        `imports from outside .multifox/tools/ are not allowed (${bad.join(", ")}): copy the module into the tools folder`,
+      );
+    }
+  }
+
   // The mtime in the URL makes an edited file load fresh instead of the cached module.
   const url = `${pathToFileURL(def.file).href}?v=${statSync(def.file).mtimeMs}`;
   const mod = (await import(url)) as Record<string, unknown>;
@@ -364,7 +428,11 @@ export async function buildCustomTools(
     }
 
     try {
-      tools.push(def.kind === "shell" ? shellTool(def, host) : await scriptTool(def, host));
+      tools.push(
+        def.kind === "shell"
+          ? shellTool(def, host)
+          : await scriptTool(def, host, def.scope === "project" ? paths.project.tools : undefined),
+      );
     } catch (e) {
       problems.push(`tool ${def.name} (${def.file}): ${(e as Error).message}`);
     }

@@ -275,6 +275,24 @@ Show merged config, or set a value (e.g. /config defaultProvider copilot)
 
 Trust this project's .multifox config (MCP servers, providers, agent permissions). Re-needed after outside edits
 
+### /add-dir
+
+`/add-dir <folder> [--save | --save-global]`
+
+Add a working folder for all agents (e.g. a sibling repo); --save keeps it in the project config Aliases: `/adddir`.
+
+### /remove-dir
+
+`/remove-dir <folder>`
+
+Stop using a working folder added this session Aliases: `/rmdir`.
+
+### /dirs
+
+`/dirs`
+
+Show the working folders agents may use without asking where things are
+
 ### /init
 
 `/init`

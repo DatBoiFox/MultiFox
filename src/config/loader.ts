@@ -34,6 +34,31 @@ export const UNTRUSTED_PROJECT_KEYS = new Set([
   "rail",
 ]);
 
+/** Limits an untrusted project may lower but never raise (more agents, deeper delegation, longer runs). */
+const CAPPED_LIMITS = ["maxConcurrentAgents", "maxDelegationDepth", "maxTurns"] as const;
+
+function capUntrustedLimits(projectRaw: Record<string, unknown>, globalRaw: unknown): void {
+  const limits = projectRaw.limits;
+
+  if (!limits || typeof limits !== "object") {
+    return;
+  }
+
+  const base = ConfigSchema.safeParse(deepMerge({}, globalRaw as Record<string, unknown>));
+  const own  = { ...(limits as Record<string, unknown>) };
+
+  for (const k of CAPPED_LIMITS) {
+    const v   = own[k];
+    const max = base.success ? base.data.limits[k] : undefined;
+
+    if (typeof v === "number" && (max === undefined || v > max)) {
+      delete own[k];
+    }
+  }
+
+  projectRaw.limits = own;
+}
+
 /** Merge order: built-in defaults <- global <- project <- CLI overrides. */
 export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {}): LoadedConfig {
   const paths     = resolvePaths(cwd);
@@ -49,6 +74,10 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
   const projectRaw = paths.trusted
     ? { ...fileRaw }
     : Object.fromEntries(Object.entries(fileRaw).filter(([k]) => UNTRUSTED_PROJECT_KEYS.has(k)));
+
+  if (!paths.trusted) {
+    capUntrustedLimits(projectRaw, globalRaw);
+  }
 
   const merged = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);
   const parsed = ConfigSchema.safeParse(merged);

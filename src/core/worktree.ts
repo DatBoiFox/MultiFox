@@ -12,7 +12,19 @@ let noHooksDir: string | undefined;
 export function hooklessGit(dir: string): SimpleGit {
   noHooksDir ??= mkdtempSync(join(tmpdir(), "multifox-nohooks-"));
 
-  return simpleGit(dir, { config: [`core.hooksPath=${noHooksDir}`], unsafe: { allowUnsafeHooksPath: true } });
+  // Config an agent could plant in a worktree's git dir that runs a program: fsmonitor, external
+  // diff tools and the pager. Overridden on the command line, which wins over any config file.
+  return simpleGit(dir, {
+    config: [`core.hooksPath=${noHooksDir}`, "core.fsmonitor=false", "diff.external=", "core.pager=cat"],
+
+    // simple-git refuses these keys by default because they can name a program; here they turn one off.
+    unsafe: {
+      allowUnsafeHooksPath:    true,
+      allowUnsafeFsMonitor:    true,
+      allowUnsafeDiffExternal: true,
+      allowUnsafePager:        true,
+    },
+  });
 }
 
 export interface Worktree {

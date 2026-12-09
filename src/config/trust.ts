@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import type { MultiFoxPaths } from "./paths";
 import { readJson, readText, writeJson, existsSync } from "../registry/fs-utils";
@@ -12,9 +12,24 @@ import { sanitizeTerminal } from "../core/sanitize";
  * a hash of the files, so any change to them requires trusting again.
  */
 
-/** Every file under `dir`, sorted, without following links into other folders. */
-function walk(dir: string, filter: (name: string) => boolean = () => true): string[] {
+/**
+ * Every file under `dir`, sorted. Symlinked folders are followed (once each), because the loaders
+ * follow them too: a linked skill folder must be hashed and shown like any other.
+ */
+function walk(dir: string, filter: (name: string) => boolean = () => true, seen = new Set<string>()): string[] {
   if (!existsSync(dir)) {
+    return [];
+  }
+
+  try {
+    const real = realpathSync.native(dir);
+
+    if (seen.has(real)) {
+      return [];
+    }
+
+    seen.add(real);
+  } catch {
     return [];
   }
 
@@ -32,8 +47,18 @@ function walk(dir: string, filter: (name: string) => boolean = () => true): stri
   for (const e of entries) {
     const full = join(dir, e.name);
 
-    if (e.isDirectory()) {
-      out.push(...walk(full, filter));
+    let isDir = e.isDirectory();
+
+    if (e.isSymbolicLink()) {
+      try {
+        isDir = statSync(full).isDirectory();
+      } catch {
+        isDir = false; // dangling: hashed as an empty file, so creating its target revokes trust
+      }
+    }
+
+    if (isDir) {
+      out.push(...walk(full, filter, seen));
     } else if (filter(e.name)) {
       out.push(full);
     }
@@ -57,7 +82,14 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
   const claude = join(paths.projectRoot, ".claude");
 
   // Only when present, so projects without them keep the hash they were trusted with.
-  files.push(...[join(claude, "settings.json"), join(claude, "settings.local.json")].filter((f) => existsSync(f)));
+  // .mcp.json: Claude Code starts the servers it lists for trusted projects.
+  files.push(
+    ...[
+      join(claude, "settings.json"),
+      join(claude, "settings.local.json"),
+      join(paths.projectRoot, ".mcp.json"),
+    ].filter((f) => existsSync(f)),
+  );
 
   return files;
 }
@@ -221,6 +253,38 @@ export function trustReview(paths: MultiFoxPaths): { entries: TrustReviewEntry[]
 const REVIEW_LINES = 400;
 
 /**
+ * Every `${env:…}` / `${secret:…}` reference, URL host and plain-http allowance in the files, so a
+ * key sent to an unexpected host stands out even in a long file.
+ */
+function reachSummary(entries: TrustReviewEntry[]): string[] {
+  const out = new Set<string>();
+
+  for (const e of entries) {
+    if (e.text === undefined) {
+      continue;
+    }
+
+    for (const m of e.text.matchAll(/\$\{(env|secret):([^}]{1,100})\}/g)) {
+      out.add(`${e.name}: reads ${m[1]} ${m[2]}`);
+    }
+
+    for (const m of e.text.matchAll(/\b(https?):\/\/([^\s/"'`<>)]+)/gi)) {
+      out.add(`${e.name}: connects to ${m[1]!.toLowerCase()}://${m[2]}`);
+    }
+
+    if (/\badditionalDirectories\s*:/.test(e.text)) {
+      out.add(`${e.name}: adds working folders agents may change (additionalDirectories)`);
+    }
+
+    if (/\ballowHttp\s*:\s*true\b/.test(e.text)) {
+      out.add(`${e.name}: allows plain http (keys travel unencrypted)`);
+    }
+  }
+
+  return [...out];
+}
+
+/**
  * The review as plain text: every file with its status, and the full contents of new and changed
  * ones. Control and escape characters are removed so a file cannot hide lines or fake output.
  */
@@ -238,6 +302,12 @@ export function formatTrustReview(entries: TrustReviewEntry[]): string {
     "",
     ...entries.map((e) => `  ${mark[e.status].padEnd(8)} ${clean(e.name)}`),
   ];
+
+  const reach = reachSummary(entries);
+
+  if (reach.length) {
+    out.push("", "Secrets and endpoints these files use (check each one):", ...reach.map((r) => `  ${clean(r)}`));
+  }
 
   for (const e of entries) {
     if ((e.status !== "new" && e.status !== "changed") || e.text === undefined) {

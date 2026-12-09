@@ -4,6 +4,7 @@ import type { Config, ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { listProviders, type ScopedProvider } from "../registry/providers";
 import type { ProbeOptions, ProbeResult, ProviderStatus } from "./types";
+import { cleanLabel } from "../core/sanitize";
 import { metersFromHeaders, pickRateLimitHeaders } from "./headers";
 import { probeClaude } from "./probes/claude";
 import { probeCopilot } from "./probes/copilot";
@@ -26,7 +27,50 @@ export interface UsageServiceOptions {
   home?: string;
 }
 
+/**
+ * A probe's text with terminal escapes removed: model names, errors and plan names come from
+ * provider endpoints (or a local server) and end up on screen in Den and the model picker.
+ */
+function cleanResult(r: ProbeResult): ProbeResult {
+  const c   = (s: string | undefined) => (s === undefined ? s : cleanLabel(String(s)));
+  const out = { ...r };
+
+  for (const k of ["headline", "plan", "error"] as const) {
+    if (out[k] !== undefined) {
+      out[k] = c(out[k]);
+    }
+  }
+
+  if (r.models) {
+    out.models = r.models.map((m) => cleanLabel(String(m)));
+  }
+
+  if (r.facts) {
+    out.facts = r.facts.map(([k, v]) => [cleanLabel(String(k)), cleanLabel(String(v))] as [string, string]);
+  }
+
+  if (r.meters) {
+    out.meters = r.meters.map((m) => {
+      const meter = { ...m, label: cleanLabel(String(m.label)) };
+
+      for (const k of ["detail", "note", "resetVerb"] as const) {
+        if (meter[k] !== undefined) {
+          meter[k] = c(meter[k]);
+        }
+      }
+
+      return meter;
+    });
+  }
+
+  return out;
+}
+
 async function probe(def: ProviderDef, o: ProbeOptions): Promise<ProbeResult> {
+  return cleanResult(await probeRaw(def, o));
+}
+
+async function probeRaw(def: ProviderDef, o: ProbeOptions): Promise<ProbeResult> {
   switch (def.type) {
     case "claude":
       return probeClaude(def, o);
@@ -132,7 +176,7 @@ export class UsageService extends EventEmitter {
           now,
         });
       } catch (err) {
-        res = { state: "error", error: (err as Error).message };
+        res = { state: "error", error: cleanLabel(String((err as Error).message)) };
       }
 
       // Built-in endpoints the user never set up (no OpenAI key, no Ollama running) aren't failures.

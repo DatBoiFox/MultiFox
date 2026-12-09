@@ -199,7 +199,15 @@ class ClaudeSession implements ProviderSession {
         maxTurns:               ctx.maxTurns,
 
         // Project .claude/ settings can define hooks that run commands; load them only for trusted projects.
-        settingSources:  ctx.projectTrusted ? ["user", "project", "local"] : ["user"],
+        settingSources: ctx.projectTrusted ? ["user", "project", "local"] : ["user"],
+
+        // Project settings and .mcp.json come from the trusted project root, never from a worktree
+        // or path:<dir> an agent can write to. Untrusted projects get only MultiFox's MCP servers.
+        ...(ctx.protectedRoots ? { projectConfigRoot: ctx.protectedRoots.projectRoot } : {}),
+        strictMcpConfig: !ctx.projectTrusted,
+
+        // Folders the user added (/add-dir); MultiFox's own checks still decide every call.
+        ...(ctx.protectedRoots?.extra?.length ? { additionalDirectories: [...ctx.protectedRoots.extra] } : {}),
         permissionMode:  "default",
         disallowedTools: claudeDisallowed(ctx.agentDeny),
         hooks:           routeThroughCanUseTool,

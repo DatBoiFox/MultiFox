@@ -9,6 +9,13 @@ import { truncate } from "./portable";
 import { trimOutput } from "../core/tokens";
 import { isInside, isProtectedPath, isUncOrDevicePath } from "../core/path-guard";
 import { PROTECTED_MESSAGE } from "./access";
+import { insideRoots, patternReachesOutside, type WorkRoots } from "../core/workspace";
+
+/**
+ * Set (as a symbol key, which JSON from a model can never carry) on the arguments of a call the
+ * user approved although it reaches outside the working folders. Only then may a write go there.
+ */
+export const OUTSIDE_APPROVED = Symbol("multifox.outsideApproved");
 import { envOptions, scrubbedEnv, type BashSettings } from "../core/env";
 import { regexMatcher } from "../core/regex-worker";
 
@@ -22,15 +29,15 @@ const MAX_GREP_FILE_BYTES = 1_000_000;
  * Whether `path` is inside `root` after resolving symlinks. UNC paths and paths through a
  * dangling symlink count as outside (see core/path-guard.ts).
  */
-export function insideWorkspace(root: string, path: string): boolean {
-  return isInside(root, path);
+export function insideWorkspace(root: string, path: string, extra?: string[]): boolean {
+  return extra?.length ? insideRoots({ cwd: root, extra }, path) : isInside(root, path);
 }
 
 /**
  * True when a built-in tool call would touch files outside the workspace.
  * Used to require approval for reads that are otherwise automatic.
  */
-export function touchesOutside(cwd: string, toolName: string, args: unknown): boolean {
+export function touchesOutside(cwd: string, toolName: string, args: unknown, extra?: string[]): boolean {
   const a = (args ?? {}) as Record<string, unknown>;
 
   if (toolName === "glob") {
@@ -41,7 +48,7 @@ export function touchesOutside(cwd: string, toolName: string, args: unknown): bo
   }
 
   if (["read_file", "list_dir", "grep", "write_file", "edit_file"].includes(toolName)) {
-    return !insideWorkspace(cwd, typeof a.path === "string" ? a.path : ".");
+    return !insideWorkspace(cwd, typeof a.path === "string" ? a.path : ".", extra);
   }
 
   return false;
@@ -84,11 +91,15 @@ export function builtinTools(
     return full;
   };
 
-  const guardWrite = (p: string) => {
+  const work   = (): WorkRoots => ({ cwd: ctx.cwd, extra: ctx.protectedRoots?.extra });
+  const inside = (p: string) => insideRoots(work(), p);
+
+  const guardWrite = (p: string, args: object) => {
     const full = abs(p);
 
-    if (!insideWorkspace(ctx.cwd, full)) {
-      throw new Error(`Refusing to write outside the workspace: ${full}`);
+    // Outside the working folders only after the user approved this very call (see OUTSIDE_APPROVED).
+    if (!inside(full) && !(args as Record<symbol, unknown>)[OUTSIDE_APPROVED]) {
+      throw new Error(`Refusing to write outside the working folders without the user's approval: ${full}`);
     }
 
     if (ctx.protectedRoots && isProtectedPath(full, ctx.protectedRoots)) {
@@ -125,8 +136,9 @@ export function builtinTools(
       name:        "write_file",
       description: "Create or overwrite a file with the given content.",
       shape:       { path: z.string(), content: z.string() },
-      async handler({ path, content }) {
-        const full = guardWrite(path);
+      async handler(args) {
+        const { path, content } = args;
+        const full              = guardWrite(path, args);
 
         await mkdir(dirname(full), { recursive: true });
         await writeFile(full, content, "utf8");
@@ -138,9 +150,10 @@ export function builtinTools(
       name:        "edit_file",
       description: "Replace an exact string in a file. old_string must be unique unless replace_all is true.",
       shape:       { path: z.string(), old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() },
-      async handler({ path, old_string, new_string, replace_all }) {
-        const full  = guardWrite(path);
-        const text  = await readFile(full, "utf8");
+      async handler(args) {
+        const { path, old_string, new_string, replace_all } = args;
+        const full = guardWrite(path, args);
+        const text = await readFile(full, "utf8");
         const count = text.split(old_string).length - 1;
 
         if (count === 0) {
@@ -185,13 +198,13 @@ export function builtinTools(
 
         // A pattern that stays in the workspace only returns workspace files: a match reached
         // through a link to somewhere else is dropped (an approved outside pattern is not filtered).
-        const confined = !touchesOutside(ctx.cwd, "glob", { pattern });
+        const confined = !patternReachesOutside(pattern, undefined, work());
 
         for await (const f of glob(pattern, {
           cwd:     ctx.cwd,
           exclude: (p: string) => IGNORED_DIRS.has(p.split(/[\\/]/).pop()!),
         })) {
-          if (confined && !insideWorkspace(ctx.cwd, resolve(ctx.cwd, String(f)))) {
+          if (confined && !inside(resolve(ctx.cwd, String(f)))) {
             continue;
           }
 
@@ -222,7 +235,7 @@ export function builtinTools(
 
         // A search that starts in the workspace stays there: links are not followed, and every file
         // is checked again (a junction or a link swapped in during the walk still counts as outside).
-        const confined = insideWorkspace(ctx.cwd, start);
+        const confined = inside(start);
 
         const walk = async (dir: string): Promise<void> => {
           for (const e of await readdir(dir, { withFileTypes: true })) {
@@ -244,7 +257,7 @@ export function builtinTools(
               continue;
             }
 
-            if (!e.isFile() || (confined && !insideWorkspace(ctx.cwd, full))) {
+            if (!e.isFile() || (confined && !inside(full))) {
               continue;
             }
 

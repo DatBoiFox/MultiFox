@@ -4,7 +4,7 @@ import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provid
 import type { ProviderDef } from "../config/schema";
 import type { PortableTool } from "../core/types";
 import { expandRecord, expandSecret } from "../config/secrets";
-import { builtinTools, touchesOutside } from "./builtin-tools";
+import { builtinTools, OUTSIDE_APPROVED } from "./builtin-tools";
 import { guardAccess } from "./access";
 import { runPortable, toJsonSchema } from "./portable";
 import { decide, denyReason } from "./policy";
@@ -279,12 +279,7 @@ ${mcpCatalog(mcpTools)}`,
       protectedRoots: ctx.protectedRoots,
     });
 
-    let verdict = guarded.verdict;
-
-    // Reads are automatic only inside the workspace.
-    if (verdict === "allow" && ctx.permissions !== "yolo" && touchesOutside(ctx.cwd, name, args)) {
-      verdict = "ask";
-    }
+    const verdict = guarded.verdict;
 
     if (verdict === "deny" || (verdict === "ask" && !(await ctx.requestPermission(name, args)))) {
       ctx.emit({ type: "tool_result", id, name, output: "Denied by user/policy", isError: true });
@@ -294,6 +289,11 @@ ${mcpCatalog(mcpTools)}`,
       }
 
       return "The user denied this tool call. Try a different approach or ask the user.";
+    }
+
+    // The user approved a call that reaches outside the working folders: let the file tools do it.
+    if (guarded.outside !== undefined && args && typeof args === "object") {
+      (args as Record<symbol, unknown>)[OUTSIDE_APPROVED] = true;
     }
 
     if (name === "mcp_load_tools") {

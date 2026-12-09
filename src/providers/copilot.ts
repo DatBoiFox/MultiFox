@@ -170,8 +170,9 @@ class CopilotAgentSession implements ProviderSession {
     const session = await client.createSession({
       model:            ctx.model ?? this.def.defaultModel,
       workingDirectory: ctx.cwd,
-      systemMessage:    { mode: "append", content: ctx.systemPrompt },
-      mcpServers:       toCopilotMcp(ctx.mcpServers) as never,
+      ...(ctx.protectedRoots?.extra?.length ? { additionalDirectories: [...ctx.protectedRoots.extra] } : {}),
+      systemMessage: { mode: "append", content: ctx.systemPrompt },
+      mcpServers:    toCopilotMcp(ctx.mcpServers) as never,
       ...copilotRepoOptions(ctx.projectTrusted),
       tools: ctx.tools.map((t) =>
         sdk.defineTool(t.name, {

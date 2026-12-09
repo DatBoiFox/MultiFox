@@ -203,7 +203,13 @@ export function getAgent(paths: MultiFoxPaths, name: string): ScopedAgentDef | u
 }
 
 /** Writes `<name>.md`: frontmatter for the settings and the instructions as the body. */
-export function saveAgent(paths: MultiFoxPaths, def: AgentDef, scope: Scope = "project"): string {
+/** `keepTrust: false` (imports from .claude/) leaves the project untrusted until the user reviews it and runs /trust. */
+export function saveAgent(
+  paths: MultiFoxPaths,
+  def: AgentDef,
+  scope: Scope = "project",
+  opts: { keepTrust?: boolean } = {},
+): string {
   const valid = AgentDefSchema.parse(def);
   const dir = dirFor(paths, scope);
   const file = join(dir, `${valid.name}.md`);
@@ -235,7 +241,7 @@ export function saveAgent(paths: MultiFoxPaths, def: AgentDef, scope: Scope = "p
     return file;
   };
 
-  return scope === "project" ? preservingTrust(paths, write) : write();
+  return scope === "project" && opts.keepTrust !== false ? preservingTrust(paths, write) : write();
 }
 
 export function removeAgent(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {

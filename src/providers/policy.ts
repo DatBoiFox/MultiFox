@@ -109,6 +109,19 @@ export interface ToolPolicy {
 
   /** The agent's working directory, for matching `editFiles` against a relative path. */
   cwd?: string;
+
+  /**
+   * Restrictions of the agents that spawned this one (parent first). A helper can never use a tool
+   * its parent could not: each layer's deny list applies, and so does its allow / only list.
+   */
+  inherited?: ToolLayer[];
+}
+
+/** The tool lists of one ancestor agent (see ToolPolicy.inherited). */
+export interface ToolLayer {
+  allow?: string[];
+  deny?: string[];
+  only?: string[];
 }
 
 const bareName = (toolName: string) => toolName.toLowerCase().replace(/^mcp__multifox__/, "");
@@ -210,6 +223,22 @@ export function decide(
 
   if (matches(policy.deny, toolName, cat)) {
     return "deny";
+  }
+
+  for (const layer of policy.inherited ?? []) {
+    if (matches(layer.deny, toolName, cat)) {
+      return "deny";
+    }
+
+    if (cat === "harness") {
+      continue;
+    }
+
+    for (const list of [layer.allow, layer.only]) {
+      if (list?.length && !matches(list, toolName, cat)) {
+        return "deny";
+      }
+    }
   }
 
   if (cat === "harness") {

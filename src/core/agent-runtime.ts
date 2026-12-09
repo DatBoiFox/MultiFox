@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentEvent, AgentSnapshot, AgentSpec, AgentState, PermissionMode, TranscriptEntry } from "./types";
 import type { ModeDef } from "../config/schema";
-import { minPermission, type ToolPolicy } from "../providers/policy";
+import { minPermission, type ToolLayer, type ToolPolicy } from "../providers/policy";
 import type { ProviderSession } from "../providers/provider";
 import type { Worktree } from "./worktree";
 import { ensureDir, writeJson } from "../registry/fs-utils";
@@ -25,6 +25,9 @@ export interface RuntimeInit {
 
   /** Highest permission level this agent may ever run at (e.g. its parent's); see `permissions`. */
   ceiling?: PermissionMode;
+
+  /** Tool restrictions of the agents above this one; see ToolPolicy.inherited. */
+  inheritedTools?: ToolLayer[];
 }
 
 /**
@@ -47,6 +50,9 @@ export class AgentRuntime extends EventEmitter {
    * can lift the agent above it.
    */
   readonly ceiling?: PermissionMode;
+
+  /** Tool restrictions inherited from the agents that spawned this one; never loosened. */
+  readonly inheritedTools: ToolLayer[];
   readonly transcript: TranscriptEntry[] = [];
   name: string;
 
@@ -81,7 +87,7 @@ export class AgentRuntime extends EventEmitter {
   idleSince?: number;
   lastResult?: string;
   autoWakes = 0;
-  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string };
+  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string; outside?: string };
 
   /** Active mode (see registry/modes.ts); its policy is applied at every tool call. */
   mode?: ModeDef;
@@ -116,18 +122,19 @@ export class AgentRuntime extends EventEmitter {
 
   constructor(init: RuntimeInit) {
     super();
-    this.id           = init.id;
-    this.spec         = init.spec;
-    this.name         = init.spec.name;
-    this.providerName = init.providerName;
-    this.model        = init.model;
-    this.cwd          = init.cwd;
-    this.parentId     = init.parentId;
-    this.depth        = init.depth;
-    this.worktree     = init.worktree;
-    this.group        = init.group;
-    this.ceiling      = init.ceiling;
-    this.sessionDir   = init.sessionDir;
+    this.id             = init.id;
+    this.spec           = init.spec;
+    this.name           = init.spec.name;
+    this.providerName   = init.providerName;
+    this.model          = init.model;
+    this.cwd            = init.cwd;
+    this.parentId       = init.parentId;
+    this.depth          = init.depth;
+    this.worktree       = init.worktree;
+    this.group          = init.group;
+    this.ceiling        = init.ceiling;
+    this.inheritedTools = init.inheritedTools ?? [];
+    this.sessionDir     = init.sessionDir;
 
     if (this.sessionDir) {
       ensureDir(this.sessionDir);
@@ -160,6 +167,17 @@ export class AgentRuntime extends EventEmitter {
     return minPermission(this.mode?.permissions ?? this.spec.permissions, this.ceiling, this.turnCeiling);
   }
 
+  /**
+   * Messages read mid-turn (read_inbox) bring the sender's cap into the current turn, since the
+   * text is now in the agent's context just as if it had started the turn.
+   */
+  absorbInboxCeiling(): void {
+    if (this.inboxCeiling) {
+      this.turnCeiling  = minPermission(this.turnCeiling, this.inboxCeiling);
+      this.inboxCeiling = undefined;
+    }
+  }
+
   /** Permission level without the cap of the current turn (what a message sender is compared with). */
   get ownPermissions(): PermissionMode {
     return minPermission(this.mode?.permissions ?? this.spec.permissions, this.ceiling);
@@ -174,7 +192,15 @@ export class AgentRuntime extends EventEmitter {
       deny:      deny.length ? deny : undefined,
       only:      this.mode?.tools.allow,
       editFiles: this.mode?.editFiles,
+      ...(this.inheritedTools.length ? { inherited: this.inheritedTools } : {}),
     };
+  }
+
+  /** What a helper spawned by this agent inherits: everything above it, plus this agent's own lists. */
+  toolLayersForChild(): ToolLayer[] {
+    const p = this.toolPolicy;
+
+    return [...this.inheritedTools, { allow: p.allow, deny: p.deny, only: p.only }];
   }
 
   get busy(): boolean {
@@ -267,9 +293,15 @@ export class AgentRuntime extends EventEmitter {
           prompt = `${inbox}\n\n${prompt}`;
         }
 
-        // A turn the user started is theirs; any other turn carrying messages from a less trusted
-        // agent runs at that agent's level, so its tool calls ask as they would for the sender.
-        this.turnCeiling  = item.from !== "user" ? this.inboxCeiling : undefined;
+        // A turn that carries messages from a less trusted agent runs at that agent's level, so its
+        // tool calls ask as they would for the sender. That holds for a turn the user started too:
+        // the messages ride along in the same prompt. Only a user turn with no messages is uncapped.
+        this.turnCeiling = inbox || item.from !== "user" ? this.inboxCeiling : undefined;
+
+        if (this.turnCeiling && item.from === "user") {
+          this.system(`📨 this turn includes messages from a less trusted agent: held to ${this.turnCeiling}`);
+        }
+
         this.inboxCeiling = undefined;
 
         if (this.modeNote) {

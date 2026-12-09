@@ -116,6 +116,9 @@ export const ProviderDefSchema = z.object({
   models:       z.array(z.string()).optional(),
   headers:      z.record(z.string(), z.string()).optional(),
 
+  /** Accept a plain http:// baseURL on another machine (the key travels unencrypted). Set by --allow-http. */
+  allowHttp: z.boolean().optional(),
+
   /** Extra adapter options (e.g. Copilot cliPath, Azure apiVersion). */
   options: z.record(z.string(), z.unknown()).optional(),
 });
@@ -228,6 +231,13 @@ export const ConfigSchema = z.object({
         .default({ allow: [] }),
     })
     .default({ timeoutMs: 120000, passSecrets: false, env: { allow: [] } }),
+
+  /**
+   * More working folders for every agent, besides its own working directory (e.g. the backend and
+   * frontend of one product kept in separate repos). Absolute, `~/…`, or relative to the project.
+   * Agents may read and change files there like in their own folder; anything outside still asks.
+   */
+  additionalDirectories: z.array(z.string()).default([]),
   web: z
     .object({
       /** Hosts (and their subdomains) that web tools (WebFetch, Copilot URL access) may reach without asking. */

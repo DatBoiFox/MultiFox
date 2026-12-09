@@ -158,7 +158,7 @@ export interface AgentSnapshot {
   /** Share of input tokens served from the prompt cache, 0..100; undefined when the provider reports none. */
   cacheHitPct?: number;
   parentId?: string;
-  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string };
+  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string; outside?: string };
   unread: number;
 
   /** Git worktree branch, when the agent works in its own worktree. */
