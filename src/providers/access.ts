@@ -4,7 +4,9 @@ import {
   argsReachOutside,
   SAFE_DEVICES,
   commandReachesOutside,
+  commandTouchesReadOnly,
   insideRoots,
+  readOnlyRoot,
   patternReachesOutside,
   type WorkRoots,
 } from "../core/workspace";
@@ -18,6 +20,54 @@ export interface AccessContext {
 
   /** Folders agents may not write (MultiFox/Claude/Copilot config, .git); `extra` = added working directories. */
   protectedRoots?: ProtectedRoots;
+}
+
+/** The message a model gets when it tries to write in a read-only workspace. */
+export function readOnlyMessage(root: string): string {
+  return `Denied: ${root} is a read-only workspace. You may read files there but not change them. Ask the user if a change there is needed.`;
+}
+
+/** The working folders of a call, as the workspace checks take them. */
+function rootsOf(ctx: Pick<AccessContext, "cwd" | "protectedRoots">): WorkRoots & { projectRoot?: string } {
+  return {
+    cwd:         ctx.cwd,
+    extra:       ctx.protectedRoots?.extra,
+    readOnly:    ctx.protectedRoots?.readOnly,
+    projectRoot: ctx.protectedRoots?.projectRoot,
+  };
+}
+
+/**
+ * Where a call would write into a read-only workspace: the read-only folder for a file tool, the
+ * word naming it for a shell command (best effort, see commandTouchesReadOnly). Undefined otherwise.
+ */
+export function readOnlyReach(
+  toolName: string,
+  input: unknown,
+  ctx: Pick<AccessContext, "cwd" | "protectedRoots">,
+  cat: ToolCategory = categorize(toolName),
+): { root?: string; word?: string } | undefined {
+  if (!ctx.protectedRoots?.readOnly?.length) {
+    return undefined;
+  }
+
+  const w = rootsOf(ctx);
+
+  if (cat === "edit") {
+    const p    = pathFromInput(input);
+    const root = p === undefined ? undefined : readOnlyRoot(w, p);
+
+    return root ? { root } : undefined;
+  }
+
+  if (cat === "bash") {
+    const cmd  = commandOf(input);
+    const word = cmd === undefined ? undefined : commandTouchesReadOnly(cmd, w);
+
+    return word ? { word } : undefined;
+  }
+
+  return undefined;
 }
 
 /** Tell the user, and the model, why a call outside the working folders needs approval each time. */
@@ -55,8 +105,8 @@ export function outsideReach(
   ctx: Pick<AccessContext, "cwd" | "protectedRoots">,
   cat: ToolCategory = categorize(toolName),
 ): string | undefined {
-  const w: WorkRoots = { cwd: ctx.cwd, extra: ctx.protectedRoots?.extra };
-  const o            = (input ?? {}) as Record<string, unknown>;
+  const w = rootsOf(ctx);
+  const o = (input ?? {}) as Record<string, unknown>;
 
   if (cat === "harness" || cat === "web") {
     return undefined;
@@ -101,7 +151,8 @@ export function outsideReach(
  * - writes to protected paths are refused, whatever the permission level;
  * - anything that reaches outside the working folders (read, write, delete, list, search, a shell
  *   command naming such a path) needs approval every time, even in yolo;
- * - shell commands that mention a protected folder need approval, even in yolo.
+ * - writes into a read-only workspace are refused;
+ * - shell commands that mention a protected folder or a read-only workspace need approval, even in yolo.
  * The verdict is never loosened. `outside` tells the caller not to offer "always".
  */
 export function guardAccess(
@@ -122,6 +173,12 @@ export function guardAccess(
     if (p && ctx.protectedRoots && isProtectedPath(p, ctx.protectedRoots)) {
       return { verdict: "deny", message: PROTECTED_MESSAGE };
     }
+
+    const ro = readOnlyReach(toolName, input, ctx, cat);
+
+    if (ro?.root) {
+      return { verdict: "deny", message: readOnlyMessage(ro.root) };
+    }
   }
 
   const outside = outsideReach(toolName, input, ctx, cat);
@@ -134,6 +191,11 @@ export function guardAccess(
     const cmd = commandOf(input);
 
     if (verdict === "allow" && cmd && mentionsProtectedPath(cmd)) {
+      return { verdict: "ask" };
+    }
+
+    // A shell can write anywhere: a command naming a read-only workspace is asked, even in yolo.
+    if (verdict === "allow" && readOnlyReach(toolName, input, ctx, cat)) {
       return { verdict: "ask" };
     }
   }

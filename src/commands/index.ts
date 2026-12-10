@@ -28,11 +28,23 @@ import { AGENT_NAME_RE, type ProviderDef } from "../config/schema";
 import { modeCommand } from "./modes";
 import { workflowCommand } from "./workflows";
 import { branchCommand, rewindCommand } from "./rewind";
+import { addDirCommand, dirsCommand, removeDirCommand, workspaceCommand } from "./workspace";
 import YAML from "yaml";
 import type { ProviderStatus } from "../usage/types";
 import { formatReset } from "../usage/resets";
 
-const VALUE_FLAGS = ["name", "model", "provider", "workspace", "scope", "permissions", "group", "mode"];
+const VALUE_FLAGS = [
+  "name",
+  "model",
+  "provider",
+  "workspace",
+  "scope",
+  "permissions",
+  "group",
+  "mode",
+  "path",
+  "access",
+];
 
 function active(ctx: CommandContext, ref?: string) {
   const id    = ref ? ctx.manager.find(ref)?.id : ctx.ui.activeAgentId();
@@ -1112,69 +1124,10 @@ export const commands: Command[] = [
       });
     },
   },
-  {
-    name:        "add-dir",
-    aliases:     ["adddir"],
-    group:       "Manage",
-    usage:       "/add-dir <folder> [--save | --save-global]",
-    description: "Add a working folder for all agents (e.g. a sibling repo); --save keeps it in the project config",
-    run({ positional, flags }, ctx) {
-      if (!positional.length) {
-        throw new Error("Usage: /add-dir <folder> [--save | --save-global]");
-      }
-
-      const save = flags["save-global"] ? "global" : flags.save ? "project" : undefined;
-      const msgs = positional.map((d) => ctx.manager.addWorkDir(d, save));
-
-      if (save) {
-        ctx.reload();
-      }
-
-      ctx.ui.notify(msgs.join("\n"), msgs.some((m) => m.includes("⚠")) ? "warn" : "ok");
-    },
-  },
-  {
-    name:        "remove-dir",
-    aliases:     ["rmdir"],
-    group:       "Manage",
-    usage:       "/remove-dir <folder>",
-    description: "Stop using a working folder added this session",
-    complete: (ctx, argIndex, partial) =>
-      argIndex === 0
-        ? ctx.manager.workDirs
-            .filter((d) => d.toLowerCase().includes(partial.toLowerCase()))
-            .map((d) => ({ value: d, label: d }))
-        : [],
-    run({ positional }, ctx) {
-      if (!positional[0]) {
-        throw new Error("Usage: /remove-dir <folder>");
-      }
-
-      ctx.ui.notify(ctx.manager.removeWorkDir(positional[0]), "ok");
-    },
-  },
-  {
-    name:        "dirs",
-    group:       "Manage",
-    usage:       "/dirs",
-    description: "Show the working folders agents may use without asking where things are",
-    run(_a, ctx) {
-      const extra = ctx.manager.workDirs;
-
-      ctx.ui.setView({
-        kind:  "text",
-        title: "Working folders",
-        text: [
-          `Main:  ${ctx.manager.cwd}`,
-          ...(extra.length ? extra.map((d) => `Added: ${d}`) : ["Added: none (use /add-dir <folder>)"]),
-          "",
-          "Agents read and change files in these folders as their permission level allows.",
-          "Anything outside them (read, write, delete, list, search, or a shell command naming such a path)",
-          'is asked every time, even in yolo, and an "always" answer never covers it.',
-        ].join("\n"),
-      });
-    },
-  },
+  workspaceCommand,
+  addDirCommand,
+  removeDirCommand,
+  dirsCommand,
   {
     name:        "init",
     group:       "Manage",

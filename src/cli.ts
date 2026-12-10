@@ -43,7 +43,7 @@ program
   .option("--no-mouse", "keyboard only (keeps the terminal's own click-drag selection)")
   .option(
     "--add-dir <dir>",
-    "another working folder for all agents, e.g. a sibling repo (repeat for more)",
+    "another working folder for all agents for this run, e.g. a sibling repo (repeat for more)",
     (v: string, prev: string[]) => [...prev, v],
     [] as string[],
   );
@@ -340,7 +340,7 @@ program
           },
           req.outside === undefined
             ? `✋ denied ${cleanLabel(req.toolName)} (use --yolo or --auto-edits)`
-            : `✋ denied ${cleanLabel(req.toolName)}: ${cleanLabel(req.outside)} is outside the working folders (add it with --add-dir)`,
+            : `✋ denied ${cleanLabel(req.toolName)}: ${cleanLabel(req.outside)} is outside the working folders (add it with --add-dir or multifox workspace add)`,
         );
 
         manager.resolvePermission(req.agentId, "no");
@@ -495,6 +495,98 @@ function isAlive(pid: number): boolean {
 }
 
 const scopeOpt = (o: { global?: boolean }) => (o.global ? "global" : "project");
+
+// ── workspace ─────────────────────────────────────────────────────────
+const workspace = program
+  .command("workspace")
+  .alias("ws")
+  .description("the folders agents may use (.multifox/workspaces.json): read-write or read-only");
+
+/** Run a change through a manager (no session state), print its line, and close it. */
+async function withWorkspaces(fn: (m: AgentManager) => string | void): Promise<void> {
+  const loaded = loadConfig(cwd(), {});
+  const m      = new AgentManager(loaded.config, loaded.paths, cwd(), { persist: false });
+
+  try {
+    const out = fn(m);
+
+    if (out) {
+      console.log(out);
+    }
+  } catch (err) {
+    console.error((err as Error).message);
+    process.exitCode = 1;
+  } finally {
+    await m.shutdown();
+  }
+}
+
+const accessOpt = (o: { ro?: boolean; access?: string }) => {
+  const a = o.ro ? "read-only" : o.access;
+
+  if (a !== undefined && a !== "read-only" && a !== "read-write") {
+    throw new Error("--access must be read-write or read-only");
+  }
+
+  return a as "read-only" | "read-write" | undefined;
+};
+
+workspace
+  .command("list", { isDefault: true })
+  .alias("ls")
+  .action(() =>
+    withWorkspaces((m) => {
+      for (const w of m.workspaces) {
+        console.log(
+          `${w.primary ? "*" : " "} ${cleanLabel(w.name).padEnd(20)} ${(w.access === "read-only" ? "ro" : "rw").padEnd(3)} ${w.source.padEnd(8)} ${cleanLabel(w.dir)}`,
+        );
+      }
+
+      for (const p of m.workspaceProblems) {
+        console.error(`! ${cleanLabel(p)}`);
+      }
+    }),
+  );
+
+workspace
+  .command("add <path>")
+  .option("--name <name>", "short label (default: the folder name)")
+  .option("--ro", "read-only: agents may read, writes are refused")
+  .option("--access <access>", "read-write (default) or read-only")
+  .option("--primary", "agents start in this folder")
+  .action((path: string, o: { name?: string; ro?: boolean; access?: string; primary?: boolean }) =>
+    withWorkspaces((m) => m.addWorkspace({ path, name: o.name, access: accessOpt(o), primary: o.primary })),
+  );
+
+workspace
+  .command("rm <ws>")
+  .alias("remove")
+  .description("remove a workspace by name or folder (the folder itself is kept)")
+  .action((ref: string) => withWorkspaces((m) => m.removeWorkspace(ref)));
+
+workspace
+  .command("edit <ws>")
+  .option("--path <path>", "another folder")
+  .option("--name <name>")
+  .option("--ro", "make it read-only")
+  .option("--access <access>", "read-write or read-only")
+  .option("--primary", "agents start in this folder")
+  .option("--no-primary", "no longer primary")
+  .action((ref: string, o: { path?: string; name?: string; ro?: boolean; access?: string; primary?: boolean }) =>
+    withWorkspaces((m) =>
+      m.editWorkspace(ref, {
+        ...(o.path !== undefined ? { path: o.path } : {}),
+        ...(o.name !== undefined ? { name: o.name } : {}),
+        ...(accessOpt(o) ? { access: accessOpt(o) } : {}),
+        ...(o.primary !== undefined ? { primary: o.primary } : {}),
+      }),
+    ),
+  );
+
+workspace
+  .command("migrate")
+  .description("move additionalDirectories from .multifox/config.yaml into workspaces.json")
+  .action(() => withWorkspaces((m) => m.migrateConfigDirs()));
 
 // ── agent ─────────────────────────────────────────────────────────────
 const agent = program.command("agent").description("manage agent definitions");

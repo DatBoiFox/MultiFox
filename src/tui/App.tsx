@@ -22,6 +22,8 @@ import { Picker } from "./Picker";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
+import { WorkspacesView } from "./Workspaces";
+import { confirmRemove, workspaceEditor } from "../commands/workspace";
 import { DenView, denRows } from "./DenView";
 import { PromptLine, editLine, emptyLine, type LineState, type PromptSuggestion } from "./PromptLine";
 import { theme, contextChip } from "./theme";
@@ -439,6 +441,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     view.kind === "tasks" ||
     view.kind === "den" ||
     view.kind === "help" ||
+    view.kind === "workspaces" ||
     view.kind === "text";
 
   // The rail is where agents are picked: it opens by itself once there are agents; Ctrl+B gives it the keys or hides it.
@@ -521,6 +524,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const statusOrder = orderAgents(manager.snapshots());
   const mRows       = view.kind === "manage" ? managerRows(view.what, manager.paths, iconMode) : [];
   const dRows       = view.kind === "den" ? denRows(manager) : [];
+  const wsRows      = view.kind === "workspaces" ? manager.workspaces : [];
   const runCmd      = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
 
   // Agents in tree order, without archived ones.
@@ -983,7 +987,14 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         return startCommand(input);
       }
 
-      const count = view.kind === "status" ? statusOrder.length : view.kind === "den" ? dRows.length : mRows.length;
+      const count =
+        view.kind === "status"
+          ? statusOrder.length
+          : view.kind === "den"
+            ? dRows.length
+            : view.kind === "workspaces"
+              ? wsRows.length
+              : mRows.length;
 
       if (key.upArrow) {
         return view.kind === "text" ? setScroll((s) => Math.max(0, s - 1)) : setSelected((s) => Math.max(0, s - 1));
@@ -1054,6 +1065,60 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         if (view.what === "providers" && input === "t") {
           return run(`/den test ${r.name}`);
         }
+      }
+
+      if (view.kind === "workspaces") {
+        const w = wsRows[selected];
+
+        const act = (fn: () => string) => {
+          try {
+            const msg = fn();
+
+            notify(msg, msg.includes("⚠") ? "warn" : "ok");
+          } catch (e) {
+            notify((e as Error).message, "error");
+          }
+        };
+
+        if (input === "a") {
+          return ui.startWizard(workspaceEditor(ctx));
+        }
+
+        if (input === "m") {
+          return act(() => {
+            const msg = manager.migrateConfigDirs();
+
+            reload();
+
+            return msg;
+          });
+        }
+
+        if (!w) {
+          return;
+        }
+
+        if (key.return || input === "e") {
+          return ui.startWizard(workspaceEditor(ctx, { existing: w }));
+        }
+
+        if (input === "d") {
+          return w.source === "file" || w.source === "session"
+            ? ui.startWizard(confirmRemove(ctx, w))
+            : act(() => manager.removeWorkspace(w.name));
+        }
+
+        if (input === " ") {
+          return act(() =>
+            manager.editWorkspace(w.name, { access: w.access === "read-only" ? "read-write" : "read-only" }),
+          );
+        }
+
+        if (input === "p") {
+          return act(() => manager.editWorkspace(w.name, { primary: !w.primary }));
+        }
+
+        return;
       }
 
       if (view.kind === "den") {
@@ -1176,8 +1241,15 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       setScroll((s) => Math.max(0, s + step));
     } else if (view.kind === "text") {
       setScroll((s) => Math.max(0, s - step));
-    } else if (view.kind === "status" || view.kind === "manage" || view.kind === "den") {
-      const count = view.kind === "status" ? statusOrder.length : view.kind === "den" ? dRows.length : mRows.length;
+    } else if (view.kind === "status" || view.kind === "manage" || view.kind === "den" || view.kind === "workspaces") {
+      const count =
+        view.kind === "status"
+          ? statusOrder.length
+          : view.kind === "den"
+            ? dRows.length
+            : view.kind === "workspaces"
+              ? wsRows.length
+              : mRows.length;
 
       setSelected((s) => Math.max(0, Math.min(count - 1, s + (dir === "up" ? -1 : 1))));
     }
@@ -1298,6 +1370,20 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
           selected={selected}
           paths={manager.paths}
           onSelect={selectRow(mRows.length)}
+          press={press}
+        />
+      );
+
+      break;
+    case "workspaces":
+      body = (
+        <WorkspacesView
+          rows={wsRows}
+          selected={Math.min(selected, Math.max(0, wsRows.length - 1))}
+          problems={manager.workspaceProblems}
+          canMigrate={manager.hasConfigDirs}
+          file={manager.paths.project.workspaces}
+          onSelect={selectRow(wsRows.length)}
           press={press}
         />
       );

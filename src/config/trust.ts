@@ -88,6 +88,9 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
       join(claude, "settings.json"),
       join(claude, "settings.local.json"),
       join(paths.projectRoot, ".mcp.json"),
+
+      // The folders agents may use (or a cloned repo could add ~/.ssh).
+      paths.project.workspaces,
     ].filter((f) => existsSync(f)),
   );
 
@@ -276,6 +279,12 @@ function reachSummary(entries: TrustReviewEntry[]): string[] {
       out.add(`${e.name}: adds working folders agents may change (additionalDirectories)`);
     }
 
+    if (/(^|[\\/])workspaces\.json$/.test(e.name)) {
+      for (const m of e.text.matchAll(/"path"\s*:\s*"([^"]{1,300})"/g)) {
+        out.add(`${e.name}: gives agents the folder ${m[1]}`);
+      }
+    }
+
     if (/\ballowHttp\s*:\s*true\b/.test(e.text)) {
       out.add(`${e.name}: allows plain http (keys travel unencrypted)`);
     }
@@ -298,7 +307,7 @@ export function formatTrustReview(entries: TrustReviewEntry[]): string {
 
   const out = [
     "Trusting lets this project's files run code and change what agents may do: MCP commands, providers, custom tools,",
-    "workflows, agent permissions and modes, skills and Claude settings. Review every NEW or CHANGED file below.",
+    "workflows, agent permissions and modes, skills, working folders and Claude settings. Review every NEW or CHANGED file below.",
     "",
     ...entries.map((e) => `  ${mark[e.status].padEnd(8)} ${clean(e.name)}`),
   ];

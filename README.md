@@ -251,22 +251,42 @@ multifox mcp add docs https://example.com/mcp
 
 Skills are added to the agent's system prompt. MCP servers are passed straight to Claude and Copilot; MultiFox connects to them itself for BYOM agents.
 
-### Working folders
+### Working folders (workspaces)
 
-Each agent works in its own directory (the project, or its worktree). Add more folders when one product spans several repos, such as a backend, a frontend and a few services:
+Each agent works in its own directory (the project, or its worktree). Add more folders when one product spans several repos, such as a backend, a frontend and a few services. Each one is **read-write** or **read-only**. They are kept in `.multifox/workspaces.json`:
 
-```bash
-multifox --add-dir ../api --add-dir ../web            # this session
+```json
+{
+  "workspaces": [
+    { "name": "harness", "path": ".",                    "primary": true, "access": "read-write" },
+    { "name": "tasks",   "path": "../TaskService",                         "access": "read-write" },
+    {                    "path": "~/Projects/SharedLibraries",              "access": "read-only"  }
+  ]
+}
 ```
+
+- `path`: absolute, `~/…` or relative to the project. `name` is optional and defaults to the folder name. Names are unique and use letters, digits, `-`, `_` and `.`.
+- `access`: `read-write` (default) or `read-only`. Agents can read a read-only folder, but writes there are refused, even in yolo. That covers the built-in tools, Claude `Edit`/`Write` and Copilot write requests. A shell command that names a read-only folder is asked every time. That check reads the command text, so it is best effort, and only a sandbox enforces read-only for shell commands fully.
+- `primary`: agents in the shared workspace start there. With no primary, they start where MultiFox was started.
+- The project root is always a working folder. Folders that hold MultiFox, Claude, Copilot or git configuration are refused, and so are folders that contain `~/.multifox`, `~/.claude` or `~/.copilot`.
+- The file is project config, so it applies only once the project is trusted. A cloned repo can't grant itself `~/.ssh`. Changes you make through MultiFox keep the project trusted. Hand edits need `/trust` again.
 
 ```text
-/add-dir ../payments-service          # this session
-/add-dir ../api --save                # also keep it in .multifox/config.yaml (--save-global: ~/.multifox)
-/dirs                                 # list the working folders
-/remove-dir ../payments-service
+/workspace                                    # the Workspaces panel: a add, e edit, d remove, space rw/ro, p primary
+/workspace add ../api                         # opens the editor (folder, name, access, primary)
+/workspace add ../libs --ro --name libs       # adds it straight away (--primary, --session for this session only)
+/workspace edit libs --access read-write      # quick edit: --path, --name, --access, --primary / --no-primary
+/workspace remove libs                        # asks first; the folder itself is kept
+/workspace migrate                            # move config.yaml's additionalDirectories into workspaces.json
+/add-dir ../payments-service                  # this session only (--save: workspaces.json, --ro: read-only)
 ```
 
-Or list them in config: `additionalDirectories: [../api, ../web]` (absolute, `~/…`, or relative to the project; a project's own list applies once the project is trusted). Agents treat added folders like their own: reads, edits and commands there follow the permission mode. Their `.git`, `.claude`, `.multifox` and `.mcp.json` stay protected. Claude and Copilot agents are given the folders too. Running agents pick up a change at their next tool call and are told in their next prompt.
+```bash
+multifox --add-dir ../api --add-dir ../web    # this run only
+multifox workspace ls | add <path> [--name N] [--ro] [--primary] | rm <ws> | edit <ws> [...] | migrate
+```
+
+`/dirs` and `/remove-dir` still work and are the same as `/workspace` and `/workspace remove`. The older `additionalDirectories` key in config.yaml still works. Its folders are read-write, and the panel offers to move them into workspaces.json. Agents treat working folders like their own: reads, edits and commands there follow the permission mode. Their `.git`, `.claude`, `.multifox` and `.mcp.json` stay protected. Claude and Copilot agents are given every folder. Running agents pick up a change at their next tool call and are told in their next prompt.
 
 ### Permissions
 

@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
@@ -20,10 +20,22 @@ import { listMcp, mcpProblems } from "../registry/mcp";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
 import { insecureBaseURL, resolveProviderRef } from "../registry/providers";
 import { expandRecord } from "../config/secrets";
-import { readYaml, writeJson } from "../registry/fs-utils";
-import { isProtectedPath } from "./path-guard";
+import { readText, readYaml, writeJson, writeYaml } from "../registry/fs-utils";
+import { realPath } from "./path-guard";
 import { setConfigValue } from "../config/loader";
-import { projectKey, projectTrustedNow, trustedByUser } from "../config/trust";
+import { preservingTrust, projectKey, projectTrusted, projectTrustedNow, trustedByUser } from "../config/trust";
+import {
+  WORKSPACE_NAME_RE,
+  checkWorkspaceDir,
+  entryName,
+  parseWorkspaces,
+  pathForFile,
+  writeWorkspacesFile,
+  type Access,
+  type Workspace,
+  type WorkspaceEntry,
+  type WorkspacesFile,
+} from "../config/workspaces";
 import { getAdapter, type ProviderContext, type ProviderSession } from "../providers/provider";
 import { UsageService } from "../usage/service";
 import { createAuth, type AuthService } from "../auth";
@@ -32,7 +44,7 @@ import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
 import { pickTurn, preview } from "./rewind";
 import { MemoryStore, withNotes } from "./memory";
 import { approvalScope, scopeCovers, type ApprovalScope } from "./approval-scope";
-import { outsideReach } from "../providers/access";
+import { outsideReach, readOnlyReach } from "../providers/access";
 import { resolveWorkDir } from "./workspace";
 import { WorkflowEngine } from "./workflow-engine";
 import { listWorkflows } from "../registry/workflows";
@@ -80,6 +92,10 @@ export interface PendingPermission {
 }
 
 const MAX_AUTO_WAKES = 10;
+
+/** Folder keys compare without case on Windows. */
+const keyOf = (d: string) => (process.platform === "win32" ? d.toLowerCase() : d);
+const lower = (s: string) => s.toLowerCase();
 
 /**
  * The single store behind the TUI and CLI: spawns agents, wires them to providers,
@@ -204,93 +220,476 @@ export class AgentManager extends EventEmitter {
     });
   }
 
-  /** Working folders added for this session (`--add-dir`, `/add-dir`), on top of config `additionalDirectories`. */
-  private sessionDirs: string[] = [];
+  /** Workspaces added for this session only (`--add-dir`, `/add-dir`, `/workspace add --session`). */
+  private sessionEntries: WorkspaceEntry[] = [];
 
-  /**
-   * Every added working folder, resolved: config `additionalDirectories` (relative to the project)
-   * plus the session's. Folders that no longer exist are left out.
-   */
-  get workDirs(): string[] {
-    const out   = new Map<string, string>();
-    const keyOf = (d: string) => (process.platform === "win32" ? d.toLowerCase() : d);
+  /** workspaces.json as last parsed, keyed by its text (it is checked at every tool call). */
+  private fileCache?: { text: string | undefined; file: WorkspacesFile };
 
-    for (const d of [...(this.config.additionalDirectories ?? []), ...this.sessionDirs]) {
-      const r = resolveWorkDir(this.paths.projectRoot, d);
+  private workspacesFile(): WorkspacesFile {
+    const text = readText(this.paths.project.workspaces);
 
-      if (r.dir && keyOf(r.dir) !== keyOf(resolve(this.cwd))) {
-        out.set(keyOf(r.dir), r.dir);
-      }
+    if (!this.fileCache || this.fileCache.text !== text) {
+      this.fileCache = { text, file: parseWorkspaces(text) };
     }
 
-    return [...out.values()];
+    return this.fileCache.file;
   }
 
   /**
-   * Add a working folder for every agent (running ones see it at their next tool call and are told
-   * in their next prompt). `save` also writes it to that config file. Returns a line for the user.
+   * Every workspace, resolved: the project root (always; read-write unless workspaces.json says
+   * otherwise), then workspaces.json (trusted projects only), the `additionalDirectories` of
+   * config.yaml and the folders added for this session. Unusable entries are left out and reported
+   * by workspaceProblems.
    */
-  addWorkDir(dir: string, save?: "project" | "global"): string {
-    const r = resolveWorkDir(this.cwd, dir);
+  get workspaces(): Workspace[] {
+    return this.resolveWorkspaces().list;
+  }
 
-    if (!r.dir) {
-      throw new Error(r.error ?? `Not a folder: ${dir}`);
-    }
+  /** Why entries of workspaces.json or the config were left out. */
+  get workspaceProblems(): string[] {
+    return this.resolveWorkspaces().problems;
+  }
 
-    if (isProtectedPath(r.dir, { projectRoot: this.paths.projectRoot, globalRoot: this.paths.global.root })) {
-      throw new Error(`${r.dir} holds MultiFox, Claude, Copilot or git configuration and cannot be a working folder`);
-    }
+  /** The primary workspace's folder: agents in the shared workspace start there. */
+  get primaryDir(): string | undefined {
+    return this.workspaces.find((w) => w.primary)?.dir;
+  }
 
-    const before = this.workDirs.length;
+  /** Whether the project's config.yaml still lists `additionalDirectories` (see migrateConfigDirs). */
+  get hasConfigDirs(): boolean {
+    const raw = readYaml<Record<string, unknown>>(this.paths.project.config)?.additionalDirectories;
 
-    this.sessionDirs = [...this.sessionDirs, r.dir];
+    return Array.isArray(raw) && raw.length > 0;
+  }
 
-    if (save) {
-      const file    = save === "global" ? this.paths.global.config : this.paths.project.config;
-      const current = (readYaml<Record<string, unknown>>(file)?.additionalDirectories as string[] | undefined) ?? [];
+  private resolveWorkspaces(): { list: Workspace[]; problems: string[] } {
+    const root = realPath(resolve(this.paths.projectRoot)) ?? resolve(this.paths.projectRoot);
 
-      if (!current.includes(r.dir)) {
-        setConfigValue(this.paths, "additionalDirectories", [...current, r.dir], save);
+    const list: Workspace[] = [
+      { name: basename(root) || root, dir: root, path: ".", access: "read-write", primary: false, source: "root" },
+    ];
+
+    const problems: string[] = [];
+    const file               = this.workspacesFile();
+    const trusted            = projectTrusted(this.paths);
+
+    const add = (e: WorkspaceEntry, source: Workspace["source"]) => {
+      const r = checkWorkspaceDir(this.paths, this.paths.projectRoot, e.path);
+
+      if (!r.dir) {
+        problems.push(`${entryName(e)}: ${r.error ?? "not a folder"}; left out`);
+
+        return;
+      }
+
+      const at = list.findIndex((w) => keyOf(w.dir) === keyOf(r.dir!));
+
+      // The implicit project root gives way to an explicit entry; otherwise the first one wins.
+      if (at >= 0 && !(list[at]!.source === "root" && source === "file")) {
+        return;
+      }
+
+      // An unnamed entry for the project root (`.`) keeps the root's folder name.
+      const base = e.name ?? (at >= 0 ? list[at]!.name : entryName(e));
+      let name   = base;
+
+      for (let i = 2; list.some((w, j) => j !== at && lower(w.name) === lower(name)); i++) {
+        name = `${base}-${i}`;
+      }
+
+      const ws: Workspace = {
+        name,
+        dir:     r.dir,
+        path:    e.path,
+        access:  e.access ?? "read-write",
+        primary: !!e.primary,
+        source:  at >= 0 ? "root" : source,
+        warning: r.warning,
+      };
+
+      if (at >= 0) {
+        list[at] = { ...ws, path: e.path };
+      } else {
+        list.push(ws);
+      }
+    };
+
+    if (file.entries.length && !trusted) {
+      problems.push("workspaces.json is not trusted yet, so it is ignored: review it with /trust (or multifox trust)");
+    } else {
+      problems.push(...file.problems);
+
+      for (const e of file.entries) {
+        add(e, "file");
       }
     }
 
-    if (this.workDirs.length === before) {
-      return `${r.dir} is already a working folder${save ? " (saved)" : ""}`;
+    for (const d of this.config.additionalDirectories ?? []) {
+      add({ path: d }, "config");
+    }
+
+    for (const e of this.sessionEntries) {
+      add(e, "session");
+    }
+
+    // One primary: a session choice wins over the file's.
+    const session = list.find((w) => w.primary && w.source === "session");
+
+    if (session) {
+      for (const w of list) {
+        w.primary = w === session;
+      }
+    }
+
+    return { list, problems };
+  }
+
+  /**
+   * The folders of an agent working in `cwd`: every other workspace as `extra`, and the read-only
+   * ones. An agent in a git worktree works on its own copy of the project, so the project root
+   * itself is not one of its folders.
+   */
+  rootsFor(cwd: string, worktree = false): { extra: string[]; readOnly: string[] } {
+    const root = keyOf(realPath(resolve(this.paths.projectRoot)) ?? resolve(this.paths.projectRoot));
+    const own  = keyOf(realPath(resolve(cwd)) ?? resolve(cwd));
+    const list = this.workspaces.filter((w) => !(worktree && keyOf(w.dir) === root));
+
+    return {
+      extra:    list.filter((w) => keyOf(w.dir) !== own).map((w) => w.dir),
+      readOnly: list.filter((w) => w.access === "read-only").map((w) => w.dir),
+    };
+  }
+
+  /** The working folders besides the main one (`this.cwd`): what `--add-dir` and the config added. */
+  get workDirs(): string[] {
+    return this.rootsFor(this.cwd).extra;
+  }
+
+  /** A workspace by name (any case) or folder. */
+  findWorkspace(ref: string): Workspace | undefined {
+    const all    = this.workspaces;
+    const byName = all.find((w) => lower(w.name) === lower(ref));
+
+    if (byName) {
+      return byName;
+    }
+
+    const r = resolveWorkDir(this.cwd, ref);
+
+    return r.dir ? all.find((w) => keyOf(w.dir) === keyOf(r.dir!)) : undefined;
+  }
+
+  /** workspaces.json only applies in a trusted project, so writing it in an untrusted one would do nothing. */
+  private requireTrustedFile(): void {
+    if (!projectTrustedNow(this.paths)) {
+      throw new Error(
+        "This project is not trusted, so workspaces.json would be ignored: run /trust first, or use --session for this session only",
+      );
+    }
+  }
+
+  /** The workspaces.json entry for a resolved workspace (index into the file's entries), or -1. */
+  private fileIndex(w: Workspace): number {
+    return this.workspacesFile().entries.findIndex((e) => {
+      const d = resolveWorkDir(this.paths.projectRoot, e.path).dir;
+
+      return !!d && keyOf(d) === keyOf(w.dir);
+    });
+  }
+
+  private sessionIndex(w: Workspace): number {
+    return this.sessionEntries.findIndex((e) => keyOf(e.path) === keyOf(w.dir));
+  }
+
+  private checkName(name: string, except?: Workspace): void {
+    if (!WORKSPACE_NAME_RE.test(name)) {
+      throw new Error(`Invalid workspace name '${name}': use 1-40 letters, digits, -, _ and .`);
+    }
+
+    if (this.workspaces.some((w) => w !== except && lower(w.name) === lower(name) && w.dir !== except?.dir)) {
+      throw new Error(`The name '${name}' is already used by another workspace`);
+    }
+  }
+
+  /**
+   * Add a workspace for every agent. It is saved to workspaces.json, or kept for this session only
+   * with `session`. Running agents see it at their next tool call and are told in their next prompt.
+   * Returns a line for the user.
+   */
+  addWorkspace(
+    input: { path: string; name?: string; access?: Access; primary?: boolean },
+    opts: { session?: boolean } = {},
+  ): string {
+    const r = checkWorkspaceDir(this.paths, this.cwd, input.path);
+
+    if (!r.dir) {
+      throw new Error(r.error ?? `Not a folder: ${input.path}`);
+    }
+
+    const existing = this.workspaces.find((w) => keyOf(w.dir) === keyOf(r.dir!));
+
+    if (existing) {
+      return `${r.dir} is already a working folder ("${existing.name}"): change it with /workspace edit ${existing.name}`;
+    }
+
+    let name = input.name;
+
+    if (name !== undefined) {
+      this.checkName(name);
+    } else if (this.workspaces.some((w) => lower(w.name) === lower(basename(r.dir!)))) {
+      name = basename(r.dir);
+
+      for (let i = 2; this.workspaces.some((w) => lower(w.name) === lower(name!)); i++) {
+        name = `${basename(r.dir)}-${i}`;
+      }
+    }
+
+    const access = input.access ?? "read-write";
+
+    const entry: WorkspaceEntry = {
+      ...(name ? { name } : {}),
+      path: opts.session ? r.dir : pathForFile(this.paths.projectRoot, r.dir),
+      access,
+      ...(input.primary ? { primary: true } : {}),
+    };
+
+    if (opts.session) {
+      this.sessionEntries = [
+        ...this.sessionEntries.map((e) => (input.primary ? { ...e, primary: undefined } : e)),
+        entry,
+      ];
+    } else {
+      this.requireTrustedFile();
+
+      const entries = this.workspacesFile().entries.map((e) => (input.primary ? { ...e, primary: undefined } : e));
+
+      writeWorkspacesFile(this.paths, [...entries, entry]);
+
+      if (input.primary) {
+        this.sessionEntries = this.sessionEntries.map((e) => ({ ...e, primary: undefined }));
+      }
     }
 
     this.tellAgentsAboutDirs();
 
     return [
-      `Added working folder ${r.dir}${save ? ` (saved to ${save} config)` : " for this session"}`,
+      `Added working folder ${r.dir} as "${name ?? basename(r.dir)}" (${access}${input.primary ? ", primary" : ""}, ${opts.session ? "this session only" : "saved to workspaces.json"})`,
       r.warning ? `⚠ ${r.warning}` : "",
     ]
       .filter(Boolean)
       .join("\n");
   }
 
-  /** Remove a working folder added this session. One from a config file has to be removed there. */
-  removeWorkDir(dir: string): string {
-    const r   = resolveWorkDir(this.cwd, dir);
-    const key = (d: string) => (process.platform === "win32" ? d.toLowerCase() : d);
+  /** Remove a workspace (from workspaces.json or this session). The project root always stays. */
+  removeWorkspace(ref: string): string {
+    const w = this.findWorkspace(ref);
 
-    const match = (d: string) => {
-      const x = resolveWorkDir(this.paths.projectRoot, d).dir;
-
-      return !!x && !!r.dir && key(x) === key(r.dir);
-    };
-
-    if (!r.dir || !this.workDirs.some((d) => key(d) === key(r.dir!))) {
-      throw new Error(`${dir} is not a working folder (see /dirs)`);
+    if (!w) {
+      throw new Error(`${ref} is not a working folder (see /workspace)`);
     }
 
-    if ((this.config.additionalDirectories ?? []).some(match)) {
-      throw new Error(`${r.dir} comes from additionalDirectories in config.yaml: remove it there (/config)`);
+    if (w.source === "root") {
+      throw new Error(`${w.dir} is the project root, which is always a working folder`);
     }
 
-    this.sessionDirs = this.sessionDirs.filter((d) => !match(d));
+    if (w.source === "config") {
+      throw new Error(
+        `${w.dir} comes from additionalDirectories in config.yaml: remove it there (/config), or move the list to workspaces.json with /workspace migrate`,
+      );
+    }
+
+    if (w.source === "session") {
+      this.sessionEntries = this.sessionEntries.filter((_, i) => i !== this.sessionIndex(w));
+    } else {
+      this.requireTrustedFile();
+
+      const at = this.fileIndex(w);
+
+      writeWorkspacesFile(
+        this.paths,
+        this.workspacesFile().entries.filter((_, i) => i !== at),
+      );
+    }
+
     this.tellAgentsAboutDirs();
 
-    return `Removed working folder ${r.dir}`;
+    return `Removed working folder ${w.dir} ("${w.name}")`;
+  }
+
+  /**
+   * Change a workspace: its folder, name, access or whether it is primary. The project root becomes
+   * an entry of workspaces.json when it is changed. Returns a line for the user.
+   */
+  editWorkspace(ref: string, patch: { path?: string; name?: string; access?: Access; primary?: boolean }): string {
+    const w = this.findWorkspace(ref);
+
+    if (!w) {
+      throw new Error(`${ref} is not a working folder (see /workspace)`);
+    }
+
+    if (w.source === "config") {
+      throw new Error(
+        `${w.dir} comes from additionalDirectories in config.yaml: move the list to workspaces.json with /workspace migrate first`,
+      );
+    }
+
+    let dir = w.dir;
+
+    if (patch.path !== undefined) {
+      if (w.source === "root") {
+        throw new Error("The project root's folder cannot change");
+      }
+
+      const r = checkWorkspaceDir(this.paths, this.cwd, patch.path);
+
+      if (!r.dir) {
+        throw new Error(r.error ?? `Not a folder: ${patch.path}`);
+      }
+
+      if (this.workspaces.some((o) => o.dir !== w.dir && keyOf(o.dir) === keyOf(r.dir!))) {
+        throw new Error(`${r.dir} is already a working folder`);
+      }
+
+      dir = r.dir;
+    }
+
+    if (patch.name !== undefined) {
+      this.checkName(patch.name, w);
+    }
+
+    const session = w.source === "session";
+    const old     = session ? this.sessionEntries[this.sessionIndex(w)] : this.workspacesFile().entries[this.fileIndex(w)];
+
+    const entry: WorkspaceEntry = {
+      ...((patch.name ?? old?.name) ? { name: patch.name ?? old?.name } : {}),
+      path:
+        patch.path === undefined
+          ? (old?.path ?? (w.source === "root" ? "." : w.path))
+          : session
+            ? dir
+            : pathForFile(this.paths.projectRoot, dir),
+      access: patch.access ?? w.access,
+      ...((patch.primary ?? w.primary) ? { primary: true } : {}),
+    };
+
+    const unsetPrimary = (e: WorkspaceEntry) => (patch.primary ? { ...e, primary: undefined } : e);
+
+    if (session) {
+      const at = this.sessionIndex(w);
+
+      this.sessionEntries = this.sessionEntries.map((e, i) => (i === at ? entry : unsetPrimary(e)));
+    } else {
+      this.requireTrustedFile();
+
+      const at      = this.fileIndex(w);
+      const entries = this.workspacesFile().entries.map((e, i) => (i === at ? entry : unsetPrimary(e)));
+
+      writeWorkspacesFile(this.paths, at >= 0 ? entries : [entry, ...entries]);
+
+      if (patch.primary) {
+        this.sessionEntries = this.sessionEntries.map((e) => ({ ...e, primary: undefined }));
+      }
+    }
+
+    this.tellAgentsAboutDirs();
+
+    const changes = [
+      patch.path !== undefined ? `folder ${dir}` : "",
+      patch.name !== undefined ? `name "${patch.name}"` : "",
+      patch.access ? patch.access : "",
+      patch.primary === true ? "primary" : patch.primary === false ? "not primary" : "",
+    ].filter(Boolean);
+
+    return `Updated "${patch.name ?? w.name}": ${changes.join(", ") || "no change"}${session ? " (this session only)" : ""}`;
+  }
+
+  /** Move the `additionalDirectories` of the project's config.yaml into workspaces.json (read-write). */
+  migrateConfigDirs(): string {
+    const file = this.paths.project.config;
+    const raw  = readYaml<Record<string, unknown>>(file) ?? {};
+    const dirs = Array.isArray(raw.additionalDirectories) ? (raw.additionalDirectories as unknown[]) : [];
+
+    if (!dirs.length) {
+      return "Nothing to move: .multifox/config.yaml has no additionalDirectories";
+    }
+
+    this.requireTrustedFile();
+
+    const entries           = [...this.workspacesFile().entries];
+    const moved: string[]   = [];
+    const skipped: string[] = [];
+
+    for (const d of dirs) {
+      const r =
+        typeof d === "string" ? checkWorkspaceDir(this.paths, this.paths.projectRoot, d) : { error: "not a path" };
+
+      if (!r.dir) {
+        skipped.push(`${String(d)} (${r.error})`);
+
+        continue;
+      }
+
+      if (!entries.some((e) => keyOf(resolveWorkDir(this.paths.projectRoot, e.path).dir ?? "") === keyOf(r.dir!))) {
+        entries.push({ path: pathForFile(this.paths.projectRoot, r.dir), access: "read-write" });
+      }
+
+      moved.push(r.dir);
+    }
+
+    writeWorkspacesFile(this.paths, entries);
+
+    preservingTrust(this.paths, () => {
+      const current = readYaml<Record<string, unknown>>(file) ?? {};
+
+      delete current.additionalDirectories;
+      writeYaml(file, current);
+    });
+
+    this.tellAgentsAboutDirs();
+
+    return [
+      `Moved ${moved.length} folder${moved.length === 1 ? "" : "s"} from config.yaml to workspaces.json`,
+      skipped.length ? `⚠ left out: ${skipped.join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  /**
+   * Add a working folder for every agent (`--add-dir`, `/add-dir`): for this session, saved to
+   * workspaces.json (`project`), or to the global config's additionalDirectories (`global`).
+   */
+  addWorkDir(dir: string, save?: "project" | "global"): string {
+    if (save !== "global") {
+      return this.addWorkspace({ path: dir }, { session: save !== "project" });
+    }
+
+    const r = checkWorkspaceDir(this.paths, this.cwd, dir);
+
+    if (!r.dir) {
+      throw new Error(r.error ?? `Not a folder: ${dir}`);
+    }
+
+    const current =
+      (readYaml<Record<string, unknown>>(this.paths.global.config)?.additionalDirectories as string[] | undefined) ??
+      [];
+
+    if (!current.includes(r.dir)) {
+      setConfigValue(this.paths, "additionalDirectories", [...current, r.dir], "global");
+    }
+
+    this.config = { ...this.config, additionalDirectories: [...(this.config.additionalDirectories ?? []), r.dir] };
+    this.tellAgentsAboutDirs();
+
+    return [`Added working folder ${r.dir} (saved to global config)`, r.warning ? `⚠ ${r.warning}` : ""]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  /** Remove a working folder (see removeWorkspace). */
+  removeWorkDir(dir: string): string {
+    return this.removeWorkspace(dir);
   }
 
   /** Put the new list of working folders in front of every agent's next prompt. */
@@ -450,8 +849,8 @@ ${note}`
     const parent = opts.parentId ? this.agents.get(opts.parentId) : undefined;
     const name   = this.uniqueName(opts.name ?? spec.name);
 
-    // Workspace
-    let cwd = this.cwd;
+    // Workspace: the primary one when workspaces.json names one, else where MultiFox was started.
+    let cwd = this.primaryDir ?? this.cwd;
     let worktree: Worktree | undefined;
     const warnings: string[] = [];
 
@@ -609,9 +1008,9 @@ ${note}`
       model,
       cwd,
 
-      // A getter: directories added with /add-dir apply to running agents at their next tool call.
+      // A getter: workspace changes (/workspace, /add-dir) apply to running agents at their next tool call.
       get protectedRoots() {
-        return { projectRoot: mgr.paths.projectRoot, globalRoot: mgr.paths.global.root, cwd, extra: mgr.workDirs };
+        return mgr.protectedRootsFor(runtime);
       },
 
       // Re-hashed here rather than cached: project .claude/ hooks load from this flag.
@@ -643,22 +1042,18 @@ ${note}`
       bash:          this.config.bash,
       requestPermission: (toolName, input) => {
         // A call that reaches outside the working folders is asked every time: never an "always".
-        const outside = outsideReach(toolName, input, {
-          cwd,
-          protectedRoots: {
-            projectRoot: this.paths.projectRoot,
-            globalRoot:  this.paths.global.root,
-            cwd,
-            extra: this.workDirs,
-          },
-        });
+        const roots   = this.protectedRootsFor(runtime);
+        const outside = outsideReach(toolName, input, { cwd, protectedRoots: roots });
+
+        // Nor one that names a read-only workspace: each such shell command is looked at.
+        const readOnly = readOnlyReach(toolName, input, { cwd, protectedRoots: roots });
 
         return this.requestPermission(
           runtime,
           toolName,
           input,
-          outside === undefined
-            ? approvalScope(toolName, input, cwd, { customTools: customNames }, this.workDirs)
+          outside === undefined && !readOnly
+            ? approvalScope(toolName, input, cwd, { customTools: customNames }, roots.extra)
             : undefined,
           outside,
         );
@@ -1086,14 +1481,29 @@ ${mode.prompt}`
     }
   }
 
+  /** What an agent's tools are checked against: its folders, the read-only ones and the protected ones. */
+  protectedRootsFor(agent: AgentRuntime) {
+    return {
+      projectRoot: this.paths.projectRoot,
+      globalRoot:  this.paths.global.root,
+      cwd:         agent.cwd,
+      ...this.rootsFor(agent.cwd, !!agent.worktree),
+    };
+  }
+
   /** The working folders as agents are told about them (system prompt, and a note when they change). */
   workDirsNote(agent: AgentRuntime): string {
-    const extra = this.workDirs;
+    const { extra, readOnly } = this.rootsFor(agent.cwd, !!agent.worktree);
+    const ro                  = new Set(readOnly.map(keyOf));
+    const cwdRo               = ro.has(keyOf(realPath(resolve(agent.cwd)) ?? agent.cwd));
+    const rw                  = extra.filter((d) => !ro.has(keyOf(d)));
+    const read                = extra.filter((d) => ro.has(keyOf(d)));
 
     return [
-      `Working directory: ${agent.cwd}`,
-      extra.length
-        ? `Additional working directories (you may read and change files there too): ${extra.join(", ")}`
+      `Working directory: ${agent.cwd}${cwdRo ? " (read-only: you may read files here but not change them)" : ""}`,
+      rw.length ? `Additional working directories (you may read and change files there too): ${rw.join(", ")}` : "",
+      read.length
+        ? `Read-only working directories (you may read files there, but cannot change them): ${read.join(", ")}`
         : "",
       "Anything outside these folders (reading, writing, deleting, listing, or a shell command that names such a path) needs the user's approval every time.",
     ]

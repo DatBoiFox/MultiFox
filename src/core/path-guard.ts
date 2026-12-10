@@ -157,6 +157,9 @@ export interface ProtectedRoots {
 
   /** Extra working directories the user added; their own config folders are protected too. */
   extra?: string[];
+
+  /** Read-only workspaces (see config/workspaces.ts): agents may read there but not write. */
+  readOnly?: string[];
 }
 
 /** The folders whose config subfolders are protected: the project, the agent's cwd and added directories. */

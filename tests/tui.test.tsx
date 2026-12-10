@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { render, cleanup } from "ink-testing-library";
 import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
+import { trustProject } from "../src/config/trust";
 import { AgentManager } from "../src/core/agent-manager";
 import { EventEmitter } from "node:events";
 import { App } from "../src/tui/App";
@@ -1525,5 +1526,66 @@ describe("Mouse", () => {
         process.env.CLAUDE_CONFIG_DIR = prev;
       }
     }
+  });
+
+  it("manages workspaces from the panel: select, rw/ro, primary, edit, add and remove", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const api                         = join(env!.project, "..", "api");
+
+    mkdirSync(api, { recursive: true });
+    manager!.addWorkspace({ path: api }, { session: true });
+    stdin.write("/workspace");
+    await wait(30);
+    stdin.write("\r");
+    await wait(100);
+    expect(strip(lastFrame()!)).toContain("Workspaces");
+
+    await click("api", "session");
+    await click("rw/ro");
+    expect(manager!.findWorkspace("api")!.access).toBe("read-only");
+    expect(strip(lastFrame()!)).toMatch(/api\s+ro/);
+    await click("primary", "rw/ro");
+    expect(manager!.findWorkspace("api")!.primary).toBe(true);
+
+    await click("edit", "rw/ro");
+    expect(lastFrame()).toContain('Edit workspace "api"');
+    stdin.write("\x1b");
+    await wait(60);
+
+    await click("add", "rw/ro");
+    expect(lastFrame()).toContain("Add a workspace");
+    stdin.write("\x1b");
+    await wait(60);
+
+    await click("api", "session");
+    await click("remove", "rw/ro");
+    expect(lastFrame()).toContain("Remove workspace");
+    await click("yes", "no");
+    await wait(60);
+    expect(manager!.findWorkspace("api")).toBeUndefined();
+  });
+
+  it("moves config.yaml folders into workspaces.json from the panel hint", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const api                         = join(env!.project, "..", "api");
+
+    mkdirSync(api, { recursive: true });
+    writeFileSync(join(env!.project, ".multifox", "config.yaml"), "additionalDirectories: [../api]\n");
+
+    // Written by hand, so trusted again (as the user would with /trust) before MultiFox may change it.
+    trustProject(loadConfig(env!.project).paths);
+
+    const loaded = loadConfig(env!.project);
+
+    manager!.config = loaded.config;
+    manager!.paths  = loaded.paths;
+    stdin.write("/workspace");
+    await wait(30);
+    stdin.write("\r");
+    await wait(100);
+    expect(strip(lastFrame()!)).toContain("config.yaml");
+    await click("move config");
+    expect(manager!.hasConfigDirs).toBe(false);
+    expect(readFileSync(join(env!.project, ".multifox", "workspaces.json"), "utf8")).toContain("../api");
   });
 });

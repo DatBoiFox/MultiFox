@@ -8,8 +8,8 @@ import type { ProviderContext } from "./provider";
 import { truncate } from "./portable";
 import { trimOutput } from "../core/tokens";
 import { isInside, isProtectedPath, isUncOrDevicePath } from "../core/path-guard";
-import { PROTECTED_MESSAGE } from "./access";
-import { insideRoots, patternReachesOutside, type WorkRoots } from "../core/workspace";
+import { PROTECTED_MESSAGE, readOnlyMessage } from "./access";
+import { insideRoots, patternReachesOutside, readOnlyRoot, type WorkRoots } from "../core/workspace";
 
 /**
  * Set (as a symbol key, which JSON from a model can never carry) on the arguments of a call the
@@ -104,6 +104,16 @@ export function builtinTools(
 
     if (ctx.protectedRoots && isProtectedPath(full, ctx.protectedRoots)) {
       throw new Error(PROTECTED_MESSAGE);
+    }
+
+    // Read-only workspaces: no approval opens them for writing.
+    const ro = readOnlyRoot(
+      { ...work(), readOnly: ctx.protectedRoots?.readOnly, projectRoot: ctx.protectedRoots?.projectRoot },
+      full,
+    );
+
+    if (ro) {
+      throw new Error(readOnlyMessage(ro));
     }
 
     const lock = ctx.checkWrite(full);

@@ -275,23 +275,29 @@ Show merged config, or set a value (e.g. /config defaultProvider copilot)
 
 Trust this project's .multifox config (MCP servers, providers, agent permissions). Re-needed after outside edits
 
+### /workspace
+
+`/workspace [list | add <path> | remove <ws> | edit <ws> | migrate]`
+
+The folders agents may use (.multifox/workspaces.json): add, remove, edit, read-only or read-write Aliases: `/workspaces`, `/ws`.
+
 ### /add-dir
 
-`/add-dir <folder> [--save | --save-global]`
+`/add-dir <folder> [--ro] [--save | --save-global]`
 
-Add a working folder for all agents (e.g. a sibling repo); --save keeps it in the project config Aliases: `/adddir`.
+Add a working folder for all agents for this session (--save: keep it in workspaces.json) Aliases: `/adddir`.
 
 ### /remove-dir
 
 `/remove-dir <folder>`
 
-Stop using a working folder added this session Aliases: `/rmdir`.
+Stop using a working folder (same as /workspace remove) Aliases: `/rmdir`.
 
 ### /dirs
 
 `/dirs`
 
-Show the working folders agents may use without asking where things are
+Show the working folders (same as /workspace)
 
 ### /init
 

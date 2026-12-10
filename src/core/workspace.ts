@@ -14,6 +14,9 @@ export interface WorkRoots {
 
   /** Added working directories (absolute). */
   extra?: string[];
+
+  /** Read-only workspaces (absolute, also listed in `extra` or the cwd): reads only, writes refused. */
+  readOnly?: string[];
 }
 
 export function allRoots(w: WorkRoots): string[] {
@@ -221,4 +224,93 @@ export function resolveWorkDir(base: string, dir: string): { dir?: string; error
       ? `${real} is ${real === HOME ? "your whole home folder" : "a whole drive"}: agents may change anything in it`
       : undefined,
   };
+}
+
+const keyOf = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+
+/**
+ * The read-only workspace `p` lies in, or undefined when it may be written (as far as access levels
+ * go; protected folders and the outside check are separate). The most specific folder wins, so a
+ * read-write workspace nested in a read-only one stays writable, and the other way round.
+ */
+export function readOnlyRoot(w: WorkRoots & { projectRoot?: string }, p: string): string | undefined {
+  if (!w.readOnly?.length) {
+    return undefined;
+  }
+
+  const expanded = expandHome(p);
+
+  if (expanded === undefined || isUncOrDevicePath(expanded)) {
+    return undefined;
+  }
+
+  const target = realPath(resolve(w.cwd, fromMsys(expanded)));
+
+  if (!target) {
+    return undefined;
+  }
+
+  const ro = new Set(w.readOnly.map((d) => keyOf(realPath(resolve(d)) ?? d)));
+  let best: { len: number; root: string; readOnly: boolean } | undefined;
+
+  for (const root of [...(w.projectRoot ? [w.projectRoot] : []), w.cwd, ...(w.extra ?? []), ...w.readOnly]) {
+    const real = realPath(resolve(root));
+
+    if (!real || resolveInside(real, target) === undefined) {
+      continue;
+    }
+
+    const readOnly = ro.has(keyOf(real));
+
+    if (!best || real.length > best.len || (real.length === best.len && readOnly)) {
+      best = { len: real.length, root: real, readOnly };
+    }
+  }
+
+  return best?.readOnly ? best.root : undefined;
+}
+
+/**
+ * Best effort: the first word of a shell command that names something inside a read-only
+ * workspace (an absolute path, `../x`, or a word relative to the cwd such as `vendor/x`), or the
+ * cwd itself when the agent works in a read-only folder. A text check, like commandReachesOutside:
+ * a path built at run time is not seen. Only the sandbox enforces read-only for shell commands.
+ */
+export function commandTouchesReadOnly(command: string, w: WorkRoots & { projectRoot?: string }): string | undefined {
+  if (!w.readOnly?.length) {
+    return undefined;
+  }
+
+  const inCwd = readOnlyRoot(w, w.cwd);
+
+  if (inCwd) {
+    return inCwd;
+  }
+
+  const words = new Set<string>();
+
+  for (const m of command.matchAll(PATH_START)) {
+    words.add(m[1]!);
+  }
+
+  for (const word of command.split(new RegExp(`[${STOP}]+`))) {
+    // Flags (`-rf`, `--force`) and words without a letter or a dot are not paths.
+    if (word && !word.startsWith("-") && /[\w.]/.test(word)) {
+      words.add(word);
+    }
+  }
+
+  for (const raw of words) {
+    const p = raw.replace(/[,:;]+$/, "") || raw;
+
+    if (SAFE_DEVICES.has(p.toLowerCase()) || /^[a-z][a-z0-9+.-]*:\/\//i.test(p)) {
+      continue;
+    }
+
+    if (readOnlyRoot(w, p)) {
+      return raw;
+    }
+  }
+
+  return undefined;
 }
