@@ -133,6 +133,17 @@ export interface SandboxBackend {
    */
   stopDetached(name: string): void;
 
+  /**
+   * The command line that runs `argv` inside the sandbox with stdio piped (no TTY), for a caller
+   * that spawns it itself. Unlike `spawn()`, the guest process is not ended with it (the Copilot
+   * runtime uses a pid file for that).
+   */
+  execCommand(
+    name: string,
+    argv: string[],
+    opts?: Pick<ExecOptions, "cwd" | "env">,
+  ): { command: string; args: string[] };
+
   /** The command line for an interactive shell inside the sandbox. */
   shellCommand(name: string, cwd?: string): { command: string; args: string[] };
 }

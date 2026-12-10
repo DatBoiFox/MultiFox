@@ -144,6 +144,10 @@ class FakeBackend implements SandboxBackend {
     this.detached.push(name);
   }
 
+  execCommand(name: string, argv: string[], opts: { cwd?: string; env?: string[] } = {}) {
+    return { command: "sbx", args: execArgs(name, argv, { ...opts, interactive: true }) };
+  }
+
   shellCommand(name: string) {
     return { command: "sbx", args: ["exec", "-it", name, "bash"] };
   }

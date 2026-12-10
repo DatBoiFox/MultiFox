@@ -19,7 +19,7 @@ import type { SandboxAgentHost } from "./claude";
  *
  * MultiFox's own tools (BYOM file and shell tools, custom tools, workflow `run:` steps, stdio MCP
  * servers of BYOM agents) run inside it through `toolHost()`. Claude Code
- * runs inside it through `agentHost()`; Copilot follows later.
+ * and the Copilot runtime run inside it through `agentHost()`.
  */
 
 export type SandboxState = "off" | "unavailable" | "starting" | "running" | "stopped" | "error";
@@ -305,6 +305,12 @@ export class SandboxManager extends EventEmitter {
       toGuest:  (p) => (tools.has(p) ? toGuest(p, this.platform) : undefined),
       hostPath: (p) => tools.hostPath(p),
       spawn:    (argv, opts) => this.spawn(argv, opts),
+      command: (argv, opts = {}) =>
+        this.opts.backend.execCommand(this.name, argv, {
+          ...opts,
+          env: [...new Set([...this.envArgs(), ...(opts.env ?? [])])],
+        }),
+      exec: (argv, opts) => this.opts.backend.exec(this.name, argv, opts),
     };
   }
 

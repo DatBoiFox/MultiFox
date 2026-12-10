@@ -64,7 +64,7 @@ export interface ProviderContext {
   toolHost?: ToolHost;
 
   /**
-   * Set when the agent's own runtime runs inside the project's sandbox (Claude Code). Absent means
+   * Set when the agent's own runtime runs inside the project's sandbox (Claude Code, the Copilot runtime). Absent means
    * the runtime runs on this machine.
    */
   sandbox?: SandboxAgentHost;

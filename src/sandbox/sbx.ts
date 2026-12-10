@@ -297,6 +297,14 @@ export class SbxBackend implements SandboxBackend {
     }
   }
 
+  execCommand(
+    name: string,
+    argv: string[],
+    opts: Pick<ExecOptions, "cwd" | "env"> = {},
+  ): { command: string; args: string[] } {
+    return { command: this.require(), args: execArgs(name, argv, { ...opts, interactive: true }) };
+  }
+
   shellCommand(name: string, cwd?: string): { command: string; args: string[] } {
     return {
       command: this.require(),

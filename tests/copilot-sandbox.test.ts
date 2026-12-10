@@ -1,0 +1,316 @@
+import { describe, it, expect, afterEach, vi } from "vitest";
+import {
+  COPILOT_TOKEN_VAR,
+  copilotHostView,
+  copilotRuntimeCommand,
+  guestCopilotMcp,
+  guestRuntimeArgv,
+  killRuntimeArgv,
+} from "../src/sandbox/copilot";
+import type { SandboxAgentHost } from "../src/sandbox/claude";
+import type { GuestLayout } from "../src/sandbox/manager";
+import { execArgs } from "../src/sandbox/sbx";
+import { toGuest, toHost } from "../src/sandbox/paths";
+import type { ExecOptions, SandboxProcess } from "../src/sandbox/backend";
+import type { ProviderContext } from "../src/providers/provider";
+
+const clientOptions: any[] = [];
+const sessions: Array<{ how: "create" | "resume"; id?: string; cfg: any }> = [];
+
+vi.mock("@github/copilot-sdk", () => ({
+  defineTool:        (name: string, cfg: object) => ({ name, ...cfg }),
+  approveAll:        () => ({ kind: "approve-once" }),
+  RuntimeConnection: { forStdio: (o: object) => ({ kind: "stdio", ...o }) },
+  CopilotClient: class {
+    constructor(opts: unknown) {
+      clientOptions.push(opts);
+    }
+
+    async start() {}
+    async stop() {
+      return [];
+    }
+
+    async createSession(cfg: object) {
+      sessions.push({ how: "create", cfg });
+
+      return { sessionId: `s${sessions.length}`, on: () => () => {}, send: async () => {}, disconnect: async () => {} };
+    }
+
+    async resumeSession(id: string, cfg: object) {
+      sessions.push({ how: "resume", id, cfg });
+
+      return { sessionId: id, on: () => () => {}, send: async () => {}, disconnect: async () => {} };
+    }
+  },
+}));
+
+// Never the real user's stored /login token.
+vi.mock("../src/auth", async (orig) => ({
+  ...(await orig<typeof import("../src/auth")>()),
+  storedCopilotToken: async () => undefined,
+}));
+
+afterEach(async () => {
+  const { shutdownCopilot } = await import("../src/providers/copilot");
+
+  await shutdownCopilot();
+  clientOptions.length = 0;
+  sessions.length      = 0;
+  vi.unstubAllEnvs();
+});
+
+const win  = process.platform === "win32";
+const ROOT = win ? "D:\\Projects\\App" : "/home/me/app";
+const G    = win ? "/d/Projects/App" : "/home/me/app";
+
+const RUNTIME =
+  "/home/agent/.local/mfox/copilot/node_modules/@github/copilot-sdk-linux-x64/prebuilds/linux-x64/copilot-runtime";
+
+/** A fake sandbox whose only folder is `root`. */
+function fakeHost(root: string, execs: string[][] = []) {
+  const inside = (p: string) => p.toLowerCase().startsWith(root.toLowerCase());
+
+  let guest: GuestLayout = {
+    home:           "/home/agent",
+    node:           "/home/agent/.local/mfox/node/bin/node",
+    copilotRuntime: RUNTIME,
+  };
+
+  const host: SandboxAgentHost & { restart(): void } = {
+    name:    "mfox-test",
+    guest:   () => guest,
+    toGuest: (p) => (inside(p) ? toGuest(p) : undefined),
+    hostPath: (g) => {
+      const h = toHost(g);
+
+      return h && inside(h) ? h : g;
+    },
+    spawn: (_argv: string[], _opts?: ExecOptions): SandboxProcess => {
+      throw new Error("unused");
+    },
+    command: (argv, opts) => ({
+      command: "C:/sbx.exe",
+      args:    execArgs("mfox-test", argv, { ...opts, interactive: true }),
+    }),
+    exec: async (argv) => {
+      execs.push(argv);
+
+      return { code: 0, stdout: "", stderr: "" };
+    },
+    restart: () => {
+      guest = { ...guest };
+    },
+  };
+
+  return host;
+}
+
+function ctx(over: Partial<ProviderContext>): ProviderContext {
+  return {
+    agentId:      "a1",
+    agentName:    "coder",
+    providerName: "copilot",
+    def:          { type: "copilot", apiKey: "ghp_secret_token" } as ProviderContext["def"],
+    cwd:          ROOT,
+    protectedRoots: {
+      projectRoot: ROOT,
+      globalRoot:  win ? "C:\\Users\\me\\.multifox" : "/home/me/.multifox",
+      cwd:         ROOT,
+      home:        win ? "C:\\Users\\me" : "/home/me",
+    },
+    projectTrusted:    true,
+    systemPrompt:      "",
+    mcpServers:        {},
+    tools:             [],
+    permissions:       "ask",
+    toolPolicy:        {},
+    maxTurns:          5,
+    bash:              { timeoutMs: 5000 },
+    requestPermission: async () => true,
+    checkWrite:        () => ({ ok: true }),
+    emit:              () => {},
+    ...over,
+  };
+}
+
+/** Open a session and wait until the runtime has it. */
+async function open(c: ProviderContext) {
+  const { copilotAdapter } = await import("../src/providers/copilot");
+  const session            = await copilotAdapter.createSession(c);
+
+  void session.send("hi").catch(() => undefined);
+  await vi.waitFor(() => expect(sessions.length).toBeGreaterThan(0));
+
+  return session;
+}
+
+describe("Copilot in the sandbox: runtime command", () => {
+  it("runs the guest runtime through sbx exec -i, passing the token by name", () => {
+    const cmd = copilotRuntimeCommand(fakeHost(ROOT), ["MY_VAR"]);
+
+    expect(cmd.path).toBe("C:/sbx.exe");
+    expect(cmd.args.slice(0, 2)).toEqual(["exec", "-i"]);
+    expect(cmd.args).toContain("--no-progress");
+    expect(cmd.args.join(" ")).toContain(`-e MY_VAR -e ${COPILOT_TOKEN_VAR} mfox-test sh -c`);
+
+    // the SDK appends its flags after the runtime path; "$@" passes them on
+    expect(cmd.args.at(-1)).toBe(RUNTIME);
+    expect(cmd.args).toContain(cmd.pidFile);
+    expect(cmd.pidFile).toMatch(/^\/home\/agent\/\.local\/mfox\/run\/copilot-[0-9a-f]{12}\.pid$/);
+    expect(cmd.args.join(" ")).not.toContain("ghp_");
+  });
+
+  it("puts the provisioned Node first on PATH and records the pid", () => {
+    const argv = guestRuntimeArgv("/p/x.pid", "/n/bin", "/r/runtime");
+
+    expect(argv.slice(0, 2)).toEqual(["sh", "-c"]);
+    expect(argv[2]).toContain('echo $$ > "$1"');
+    expect(argv[2]).toContain('PATH="$2:$PATH"');
+    expect(argv[2]).toMatch(/exec "\$@"$/);
+    expect(argv.slice(3)).toEqual(["sh", "/p/x.pid", "/n/bin", "/r/runtime"]);
+    expect(killRuntimeArgv("/p/x.pid")).toEqual(["sh", "-c", expect.stringContaining("kill -TERM"), "sh", "/p/x.pid"]);
+  });
+
+  it("refuses when the runtime was not provisioned", () => {
+    const host = fakeHost(ROOT);
+
+    host.guest = () => ({ home: "/home/agent", node: "/n/bin/node", copilotRuntime: "" });
+    expect(() => copilotRuntimeCommand(host)).toThrow(/not installed in the sandbox/);
+  });
+});
+
+describe("Copilot in the sandbox: paths", () => {
+  it("maps local MCP servers to guest paths and leaves remote ones alone", () => {
+    const tool = win ? "D:\\Projects\\App\\tools\\mcp.js" : "/home/me/app/tools/mcp.js";
+
+    const out = guestCopilotMcp(
+      {
+        local:  { type: "local", command: "node", args: [tool, "--flag"], tools: ["*"] },
+        remote: { type: "http", url: "https://x.test/mcp" },
+      },
+      (p) => fakeHost(ROOT).toGuest(p),
+    );
+
+    expect((out.local as any).args).toEqual([`${G}/tools/mcp.js`, "--flag"]);
+    expect((out.local as any).command).toBe("node");
+    expect(out.remote).toEqual({ type: "http", url: "https://x.test/mcp" });
+  });
+
+  it("shows permission requests to the host checks with host paths", () => {
+    const host = fakeHost(ROOT);
+
+    const view = copilotHostView(
+      {
+        kind:          "write",
+        fileName:      `${G}/a.txt`,
+        resolvedPath:  `${G}/a.txt`,
+        possiblePaths: [`${G}/b`, "/etc/hosts"],
+        fileEdits:     [{ before: { path: `${G}/a.txt`, content: "" }, after: { path: `${G}/a.txt`, content: "x" } }],
+      },
+      (p) => host.hostPath(p),
+    );
+
+    const sep = win ? "\\" : "/";
+
+    expect(view.fileName).toBe(`${ROOT}${sep}a.txt`);
+    expect(view.resolvedPath).toBe(`${ROOT}${sep}a.txt`);
+    expect(view.possiblePaths).toEqual([`${ROOT}${sep}b`, "/etc/hosts"]);
+    expect((view.fileEdits as any)[0].after.path).toBe(`${ROOT}${sep}a.txt`);
+  });
+});
+
+describe("Copilot in the sandbox: provider", () => {
+  it("starts the runtime in the sandbox with the token and opens the session on guest paths", async () => {
+    const notices: string[] = [];
+    const other             = win ? "E:\\elsewhere" : "/srv/elsewhere";
+
+    await open(
+      ctx({
+        sandbox:        fakeHost(ROOT),
+        notice:         (m) => notices.push(m),
+        protectedRoots: { projectRoot: ROOT, cwd: ROOT, extra: [`${ROOT}${win ? "\\" : "/"}lib`, other] } as never,
+      }),
+    );
+
+    expect(clientOptions).toHaveLength(1);
+    expect(clientOptions[0].gitHubToken).toBe("ghp_secret_token");
+    expect(clientOptions[0].connection).toMatchObject({ kind: "stdio", path: "C:/sbx.exe" });
+    expect(clientOptions[0].connection.args.at(-1)).toBe(RUNTIME);
+    expect(sessions[0]!.cfg.workingDirectory).toBe(G);
+    expect(sessions[0]!.cfg.additionalDirectories).toEqual([`${G}/lib`]);
+    expect(notices.join("\n")).toContain(other);
+  });
+
+  it("refuses without a GitHub token instead of using the host's Copilot CLI login", async () => {
+    vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
+    vi.stubEnv("GH_TOKEN", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
+
+    const { copilotAdapter } = await import("../src/providers/copilot");
+
+    const session = await copilotAdapter.createSession(
+      ctx({ sandbox: fakeHost(ROOT), def: { type: "copilot" } as ProviderContext["def"] }),
+    );
+
+    await expect(session.send("hi")).rejects.toThrow(/needs a GitHub token/);
+  });
+
+  it("asks with host paths and denies protected paths named by guest path", async () => {
+    const asked: unknown[] = [];
+
+    await open(
+      ctx({
+        sandbox:           fakeHost(ROOT),
+        requestPermission: async (_n, input) => (asked.push(input), true),
+      }),
+    );
+
+    const handler = sessions[0]!.cfg.onPermissionRequest;
+    const ok      = await handler({ kind: "write", fileName: `${G}/src/a.ts`, diff: "", intention: "" });
+
+    expect(ok).toEqual({ kind: "approve-once" });
+    expect((asked[0] as any).fileName).toBe(win ? `${ROOT}\\src\\a.ts` : `${ROOT}/src/a.ts`);
+
+    const denied = await handler({ kind: "write", fileName: `${G}/.claude/settings.json`, diff: "", intention: "" });
+
+    expect(denied.kind).toBe("reject");
+    expect(asked).toHaveLength(1);
+  });
+
+  it("ends the guest runtime through its pid file on shutdown", async () => {
+    const execs: string[][] = [];
+
+    await open(ctx({ sandbox: fakeHost(ROOT, execs) }));
+
+    const pidFile             = clientOptions[0].connection.args.find((a: string) => a.endsWith(".pid"));
+    const { shutdownCopilot } = await import("../src/providers/copilot");
+
+    await shutdownCopilot();
+    expect(execs).toContainEqual(killRuntimeArgv(pidFile));
+  });
+
+  it("starts a new runtime after the sandbox restarted and resumes the conversation", async () => {
+    const host    = fakeHost(ROOT);
+    const session = await open(ctx({ sandbox: host }));
+
+    host.restart();
+    void session.send("again").catch(() => undefined);
+    await vi.waitFor(() => expect(sessions).toHaveLength(2));
+
+    expect(clientOptions).toHaveLength(2);
+    expect(sessions[1]).toMatchObject({ how: "resume", id: "s1" });
+  });
+});
+
+describe("Copilot on the host", () => {
+  it("uses options.cliPath as the runtime (it was ignored before)", async () => {
+    const { copilotAdapter } = await import("../src/providers/copilot");
+
+    await copilotAdapter.listModels!({ type: "copilot", options: { cliPath: "C:/tools/copilot.exe" } } as never).catch(
+      () => undefined,
+    );
+
+    expect(clientOptions[0].connection).toEqual({ kind: "stdio", path: "C:/tools/copilot.exe" });
+  });
+});

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import { isAbsolute, posix } from "node:path";
-import type { ExecOptions, SandboxProcess } from "./backend";
+import type { ExecOptions, ExecResult, SandboxProcess } from "./backend";
 import type { GuestLayout } from "./manager";
 import { withGuestPath } from "./tool-host";
 import { readClaudeCredentials } from "../usage/probes/claude";
@@ -35,6 +35,16 @@ export interface SandboxAgentHost {
 
   /** Start a process inside the sandbox (it ends with the sandbox, or when MultiFox exits). */
   spawn(argv: string[], opts?: ExecOptions): SandboxProcess;
+
+  /**
+   * The host command line that runs `argv` inside the sandbox with stdio piped, for a library that
+   * spawns its process itself (the Copilot SDK). `env` names are passed by name from the
+   * environment that command gets, plus the sandbox's own `sandbox.env`.
+   */
+  command(argv: string[], opts?: Pick<ExecOptions, "cwd" | "env">): { command: string; args: string[] };
+
+  /** Run a short command inside the sandbox. */
+  exec(argv: string[], opts?: ExecOptions): Promise<ExecResult>;
 }
 
 /** Environment the SDK sets that the guest CLI may see (no host paths, no host session tokens). */

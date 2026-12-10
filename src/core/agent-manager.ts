@@ -985,10 +985,9 @@ ${note}`
 
     const type = resolveProviderRef(this.paths, runtime.providerName)?.def.type;
 
-    // Copilot brings its own runtime, which moves into the sandbox later.
     runtime.system(
       type === "copilot"
-        ? `⚠ Sandbox ${this.sandbox.name}: ${runtime.name}'s custom tools run inside it, but the Copilot runtime itself (its file and shell tools, its MCP servers) still runs on the host.`
+        ? `🔒 Sandbox ${this.sandbox.name}: the Copilot runtime runs inside it (its file and shell tools, its MCP servers, ${runtime.name}'s custom tools). Approvals and MultiFox's own checks still run here.`
         : type === "claude"
           ? `🔒 Sandbox ${this.sandbox.name}: Claude Code runs inside it (its file and shell tools, its MCP servers, ${runtime.name}'s custom tools). Approvals and MultiFox's own checks still run here.`
           : `🔒 Sandbox ${this.sandbox.name}: ${runtime.name}'s file and shell tools, custom tools and MCP servers run inside it.`,
@@ -1103,8 +1102,11 @@ ${note}`
       bash:          this.config.bash,
       toolHost,
 
-      // Claude Code itself runs in the sandbox (Copilot follows).
-      sandbox: toolHost.kind === "sandbox" && ref.def.type === "claude" ? this.sandbox.agentHost() : undefined,
+      // Claude Code and the Copilot runtime themselves run in the sandbox.
+      sandbox:
+        toolHost.kind === "sandbox" && (ref.def.type === "claude" || ref.def.type === "copilot")
+          ? this.sandbox.agentHost()
+          : undefined,
       requestPermission: (toolName, input) => {
         // A call that reaches outside the working folders is asked every time: never an "always".
         const roots   = this.protectedRootsFor(runtime);
@@ -1865,8 +1867,7 @@ ${agent.mode.prompt}`
     clearTimeout(this.changeTimer);
     this.writeSnapshot();
 
-    await this.sandbox.shutdown();
-
+    // Before the sandbox stops: a Copilot runtime inside it is ended through the sandbox.
     try {
       const { shutdownCopilot } = await import("../providers/copilot");
 
@@ -1874,6 +1875,8 @@ ${agent.mode.prompt}`
     } catch {
       // Copilot SDK never loaded
     }
+
+    await this.sandbox.shutdown();
   }
 
   private require(ref: string): AgentRuntime {

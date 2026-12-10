@@ -1620,6 +1620,7 @@ describe("Mouse", () => {
       rm:           async () => undefined,
       allowNetwork: async () => undefined,
       stopDetached: () => undefined,
+      execCommand:  () => ({ command: "sbx", args: [] }),
       shellCommand: () => ({ command: "sbx", args: [] }),
     };
 

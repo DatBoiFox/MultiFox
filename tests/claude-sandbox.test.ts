@@ -77,6 +77,11 @@ function fakeHost(root: string, spawned: Array<{ argv: string[]; opts?: ExecOpti
 
       return proc;
     },
+    command: (argv, opts) => ({
+      command: "C:/sbx.exe",
+      args:    execArgs("mfox-test", argv, { ...opts, interactive: true }),
+    }),
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }),
   };
 
   return host;

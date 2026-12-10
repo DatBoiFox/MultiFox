@@ -8,37 +8,110 @@ import { decide, denyReason, pathFromInput, HARNESS_TOOLS } from "./policy";
 import { guardAccess } from "./access";
 import { copilotKeeps, envOptions, scrubbedEnv, type BashSettings } from "../core/env";
 import type { PortableTool } from "../core/types";
+import type { SandboxAgentHost } from "../sandbox/claude";
+import { copilotHostView, copilotRuntimeCommand, guestCopilotMcp, killRuntimeArgv } from "../sandbox/copilot";
 
 type SDK = typeof import("@github/copilot-sdk");
 type CopilotClient = import("@github/copilot-sdk").CopilotClient;
 type CopilotSession = import("@github/copilot-sdk").CopilotSession;
 
-/** One shared Copilot runtime per MultiFox process; each agent gets its own session. */
-let shared: Promise<{ sdk: SDK; client: CopilotClient }> | undefined;
+interface SharedClient {
+  sdk: SDK;
+  client: CopilotClient;
+
+  /** Sandbox mode: the guest the runtime was started in, and its pid file there. */
+  sandbox?: { host: SandboxAgentHost; guest: object; pidFile: string };
+}
+
+/**
+ * One Copilot runtime per place it runs: one on the host for the MultiFox process, and one per
+ * project sandbox. Each agent gets its own session on it.
+ */
+const clients = new Map<string, Promise<SharedClient>>();
+
+/** Explicit key > /login token > env tokens. Undefined: the runtime's own logged-in user (host only). */
+async function copilotToken(def: ProviderDef): Promise<string | undefined> {
+  return (
+    expandSecret(def.apiKey) ||
+    (await storedCopilotToken(defaultSecretStore())) ||
+    process.env.COPILOT_GITHUB_TOKEN ||
+    process.env.GH_TOKEN ||
+    process.env.GITHUB_TOKEN ||
+    undefined
+  );
+}
 
 /**
  * The runtime is shared, so it is started with the environment of whoever needs it first: credentials
  * are scrubbed unless that caller has bash.passSecrets on. The GitHub token goes in separately.
+ *
+ * In sandbox mode the runtime runs in the project's sandbox: the SDK spawns `sbx exec -i … <guest
+ * runtime>`, and only the token and allowed names cross into the guest.
  */
 function getClient(
   def: ProviderDef,
   bash?: Pick<BashSettings, "passSecrets" | "env">,
-): Promise<{ sdk: SDK; client: CopilotClient }> {
-  shared ??= (async () => {
-    const sdk = await import("@github/copilot-sdk");
+  sandbox?: SandboxAgentHost,
+): Promise<SharedClient> {
+  const key      = sandbox ? `sandbox:${sandbox.name}` : "host";
+  const existing = clients.get(key);
 
-    // Explicit key > /login token > env tokens > the Copilot CLI's logged-in user.
-    const token =
-      expandSecret(def.apiKey) ||
-      (await storedCopilotToken(defaultSecretStore())) ||
-      process.env.COPILOT_GITHUB_TOKEN ||
-      process.env.GH_TOKEN ||
-      process.env.GITHUB_TOKEN;
+  if (existing) {
+    return existing.then((c) => {
+      // A sandbox that was restarted or rebuilt has a new guest: the old runtime went with it.
+      if (c.sandbox && sandbox && c.sandbox.guest !== sandbox.guest()) {
+        if (clients.get(key) === existing) {
+          clients.delete(key);
+          void stopClient(c, false);
+        }
+
+        return getClient(def, bash, sandbox);
+      }
+
+      return c;
+    });
+  }
+
+  const p = (async (): Promise<SharedClient> => {
+    const sdk   = await import("@github/copilot-sdk");
+    const token = await copilotToken(def);
+
+    if (sandbox) {
+      if (!token) {
+        throw new Error(
+          "Copilot in the sandbox needs a GitHub token: run /login copilot (or set COPILOT_GITHUB_TOKEN / GH_TOKEN), then start the agent again. The Copilot CLI's own login on this machine cannot be passed into the sandbox.",
+        );
+      }
+
+      const guest = sandbox.guest();
+      const cmd   = copilotRuntimeCommand(sandbox, bash?.env?.allow);
+
+      const client = new sdk.CopilotClient({
+        gitHubToken: token,
+
+        // The environment of the host-side `sbx` process: only names given with `-e` enter the guest.
+        env: Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<
+          string,
+          string
+        >,
+        connection: sdk.RuntimeConnection.forStdio({ path: cmd.path, args: cmd.args }),
+      } as ConstructorParameters<SDK["CopilotClient"]>[0]);
+
+      await client.start().catch(async (e) => {
+        await killGuestRuntime(sandbox, cmd.pidFile);
+
+        throw withHint(e);
+      });
+
+      return { sdk, client, sandbox: { host: sandbox, guest: guest!, pidFile: cmd.pidFile } };
+    }
+
+    const cliPath = def.options?.cliPath ? String(def.options.cliPath) : undefined;
 
     const client = new sdk.CopilotClient({
       ...(token ? { gitHubToken: token } : {}),
       env: scrubbedEnv({ ...envOptions(bash), keep: copilotKeeps }),
-      ...(def.options?.cliPath ? { cliPath: String(def.options.cliPath) } : {}),
+      ...(cliPath ? { connection: sdk.RuntimeConnection.forStdio({ path: cliPath }) } : {}),
     } as ConstructorParameters<SDK["CopilotClient"]>[0]);
 
     await client.start().catch((e) => {
@@ -48,9 +121,33 @@ function getClient(
     return { sdk, client };
   })();
 
-  shared.catch(() => (shared = undefined));
+  clients.set(key, p);
 
-  return shared;
+  p.catch(() => {
+    if (clients.get(key) === p) {
+      clients.delete(key);
+    }
+  });
+
+  return p;
+}
+
+/** End a runtime inside the sandbox through its pid file (killing the host-side `sbx exec` does not). */
+async function killGuestRuntime(host: SandboxAgentHost, pidFile: string): Promise<void> {
+  await host.exec(killRuntimeArgv(pidFile), { timeoutMs: 15_000 }).catch(() => undefined);
+}
+
+/** Stop a runtime. `guestAlive` false: its sandbox was restarted, so its pid means nothing now. */
+async function stopClient(c: SharedClient, guestAlive = true): Promise<void> {
+  try {
+    await c.client.stop();
+  } catch {
+    // runtime already gone
+  }
+
+  if (c.sandbox && guestAlive) {
+    await killGuestRuntime(c.sandbox.host, c.sandbox.pidFile);
+  }
 }
 
 /** Add a next step to the SDK's terse auth errors. */
@@ -149,6 +246,9 @@ export function copilotRepoOptions(trusted: boolean | undefined) {
 
 class CopilotAgentSession implements ProviderSession {
   private session?: CopilotSession;
+
+  /** The runtime the session lives on; a different one means the session is gone. */
+  private client?: CopilotClient;
   private unsubscribe?: () => void;
   private turnDone?: { resolve: () => void; reject: (e: Error) => void };
   private lastText = "";
@@ -159,20 +259,38 @@ class CopilotAgentSession implements ProviderSession {
     private def: ProviderDef,
   ) {}
 
-  private async ensure(): Promise<CopilotSession> {
-    if (this.session) {
-      return this.session;
+  /** Session options; in sandbox mode with guest paths for the folders and local MCP servers. */
+  private sessionConfig(sdk: SDK): import("@github/copilot-sdk").SessionConfig {
+    const { ctx } = this;
+    const box     = ctx.sandbox;
+    let cwd       = ctx.cwd;
+    let extra     = [...(ctx.protectedRoots?.extra ?? [])];
+    let mcp       = toCopilotMcp(ctx.mcpServers);
+
+    if (box) {
+      const g = box.toGuest(ctx.cwd);
+
+      if (!g) {
+        throw new Error(`${ctx.cwd} is not a folder of the sandbox ${box.name}`);
+      }
+
+      const missing = extra.filter((d) => !box.toGuest(d));
+
+      if (missing.length) {
+        ctx.notice?.(`⚠ Not available inside the sandbox ${box.name}, left out: ${missing.join(", ")}`);
+      }
+
+      cwd   = g;
+      extra = extra.map((d) => box.toGuest(d)).filter((d): d is string => !!d);
+      mcp   = guestCopilotMcp(mcp, (p) => box.toGuest(p));
     }
 
-    const { ctx }         = this;
-    const { sdk, client } = await getClient(this.def, ctx.bash);
-
-    const session = await client.createSession({
+    return {
       model:            ctx.model ?? this.def.defaultModel,
-      workingDirectory: ctx.cwd,
-      ...(ctx.protectedRoots?.extra?.length ? { additionalDirectories: [...ctx.protectedRoots.extra] } : {}),
+      workingDirectory: cwd,
+      ...(extra.length ? { additionalDirectories: extra } : {}),
       systemMessage: { mode: "append", content: ctx.systemPrompt },
-      mcpServers:    toCopilotMcp(ctx.mcpServers) as never,
+      mcpServers:    mcp as never,
       ...copilotRepoOptions(ctx.projectTrusted),
       tools: ctx.tools.map((t) =>
         sdk.defineTool(t.name, {
@@ -186,7 +304,10 @@ class CopilotAgentSession implements ProviderSession {
         }),
       ),
       onPermissionRequest: async (request) => {
-        const req  = request as unknown as Record<string, unknown>;
+        const raw = request as unknown as Record<string, unknown>;
+
+        // In the sandbox Copilot names guest paths; every check here works on host paths.
+        const req  = box ? copilotHostView(raw, (p) => box.hostPath(p)) : raw;
         const name = permissionToolName(req);
 
         const guarded = guardAccess(name, req, decide(name, ctx.permissions, ctx.toolPolicy, req), {
@@ -219,8 +340,35 @@ class CopilotAgentSession implements ProviderSession {
 
         return { kind: "approve-once" } as never;
       },
-    });
+    } as import("@github/copilot-sdk").SessionConfig;
+  }
 
+  private async ensure(): Promise<CopilotSession> {
+    const { ctx } = this;
+    const shared  = await getClient(this.def, ctx.bash, ctx.sandbox);
+
+    if (this.session && this.client === shared.client) {
+      return this.session;
+    }
+
+    // The runtime was replaced (the sandbox restarted or was rebuilt): pick the conversation up
+    // again from the runtime's session store when it is still there.
+    const previous = this.session?.sessionId;
+
+    if (this.session) {
+      this.unsubscribe?.();
+      this.unsubscribe = undefined;
+      this.session     = undefined;
+    }
+
+    const { sdk, client } = shared;
+    const config          = this.sessionConfig(sdk);
+
+    const session = previous
+      ? await client.resumeSession(previous, config).catch(() => client.createSession(config))
+      : await client.createSession(config);
+
+    this.client      = client;
     this.unsubscribe = session.on((event) => this.handle(event as { type: string; data: Record<string, any> }));
     this.session     = session;
 
@@ -377,18 +525,18 @@ export const copilotAdapter: ProviderAdapter = {
   },
 };
 
+/** Stop every Copilot runtime this process started (on the host and in sandboxes). */
 export async function shutdownCopilot(): Promise<void> {
-  if (!shared) {
-    return;
-  }
+  const all = [...clients.values()];
 
-  const s = shared;
+  clients.clear();
 
-  shared = undefined;
-
-  try {
-    await (await s).client.stop();
-  } catch {
-    // runtime already gone
-  }
+  await Promise.all(
+    all.map((p) =>
+      p.then(
+        (c) => stopClient(c),
+        () => undefined,
+      ),
+    ),
+  );
 }
