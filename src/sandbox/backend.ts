@@ -42,6 +42,12 @@ export interface ExecOptions {
 
   /** `KEY=VALUE`, or a bare `KEY` to pass the host's value. Visible inside the sandbox. */
   env?: string[];
+
+  /**
+   * Values given to the host-side `sbx` process only and passed in by name (`-e NAME`), so a
+   * secret never shows up in a command line. Still visible inside the sandbox.
+   */
+  hostEnv?: Record<string, string>;
   input?: string;
   timeoutMs?: number;
 }

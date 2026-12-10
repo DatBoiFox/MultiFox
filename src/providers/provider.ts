@@ -4,6 +4,7 @@ import type { ToolPolicy } from "./policy";
 import type { ProtectedRoots } from "../core/path-guard";
 import type { BashSettings } from "../core/env";
 import type { ToolHost } from "../sandbox/tool-host";
+import type { SandboxAgentHost } from "../sandbox/claude";
 
 export interface ProviderContext {
   agentId: string;
@@ -61,6 +62,12 @@ export interface ProviderContext {
    * on this machine, or inside the project's sandbox. Absent means on this machine.
    */
   toolHost?: ToolHost;
+
+  /**
+   * Set when the agent's own runtime runs inside the project's sandbox (Claude Code). Absent means
+   * the runtime runs on this machine.
+   */
+  sandbox?: SandboxAgentHost;
 
   /** Ask the user (via the TUI) to approve a tool call. */
   requestPermission(toolName: string, input: unknown): Promise<boolean>;

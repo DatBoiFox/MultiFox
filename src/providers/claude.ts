@@ -8,6 +8,7 @@ import type { ProviderDef } from "../config/schema";
 import { expandSecret } from "../config/secrets";
 import { defaultSecretStore } from "../auth";
 import { CLAUDE_TOKEN_REF, isClaudeOauthToken } from "../auth/claude";
+import { claudeLogin, hostView, sandboxClaudeSpawner, type ClaudeLogin } from "../sandbox/claude";
 
 type SDK = typeof import("@anthropic-ai/claude-agent-sdk");
 type SDKUserMessage = import("@anthropic-ai/claude-agent-sdk").SDKUserMessage;
@@ -206,14 +207,85 @@ class ClaudeSession implements ProviderSession {
   private sessionId = "";
   private toolNames = new Map<string, string>();
 
+  /** Sandbox mode: the login the running CLI got, and its last stderr lines (for errors). */
+  private login?: ClaudeLogin;
+  private stderrTail: string[] = [];
+
   constructor(
     private ctx: ProviderContext,
     private sdk: SDK,
     private creds: Record<string, string> = {},
   ) {}
 
+  /** The login passed into the sandbox: a token or key saved in MultiFox first, else the host's login. */
+  private sandboxLogin(): ClaudeLogin {
+    return Object.keys(this.creds).length ? claudeLogin(this.creds) : claudeLogin();
+  }
+
+  /** Options that run the CLI inside the sandbox (sandbox mode only). */
+  private sandboxOptions(): Partial<import("@anthropic-ai/claude-agent-sdk").Options> {
+    const { ctx } = this;
+
+    if (!ctx.sandbox) {
+      return {};
+    }
+
+    const login = this.sandboxLogin();
+
+    this.login      = login;
+    this.stderrTail = [];
+
+    return {
+      spawnClaudeCodeProcess: sandboxClaudeSpawner({
+        host: ctx.sandbox,
+        login,
+        allow: ctx.bash.env?.allow,
+        onDropped: (what) =>
+          ctx.notice?.(`⚠ Not available inside the sandbox ${ctx.sandbox!.name}, left out: ${what.join(", ")}`),
+        onStderr: (line) => {
+          if (line.trim()) {
+            this.stderrTail = [...this.stderrTail.slice(-4), line.trim()];
+          }
+        },
+      }),
+
+      // Resume the conversation when the CLI is restarted (a refreshed login).
+      ...(this.sessionId ? { resume: this.sessionId } : {}),
+    };
+  }
+
+  /**
+   * Sandbox mode: the guest CLI cannot refresh the Claude login it was started with. When the host
+   * has a different one now (refreshed, or a new login), start the CLI again with it, keeping the
+   * conversation. Between turns only.
+   */
+  private refreshLogin(): void {
+    if (!this.ctx.sandbox || !this.q || !this.login) {
+      return;
+    }
+
+    const now = this.sandboxLogin();
+
+    if (now.key === this.login.key) {
+      return;
+    }
+
+    this.input.close();
+
+    try {
+      this.q.close?.();
+    } catch {
+      // already closed
+    }
+
+    this.input = new InputQueue();
+    this.q     = undefined;
+    this.start();
+  }
+
   start(): void {
     const { ctx, sdk } = this;
+    const sandboxed    = this.sandboxOptions();
 
     const harness = sdk.createSdkMcpServer({
       name:    "multifox",
@@ -251,7 +323,12 @@ class ClaudeSession implements ProviderSession {
         disallowedTools: claudeDisallowed(ctx.agentDeny),
         hooks:           routeThroughCanUseTool,
         ...(ctx.effort ? { effort: ctx.effort } : {}),
-        pathToClaudeCodeExecutable: (ctx.def.options?.executable as string | undefined) ?? undefined,
+
+        // In the sandbox the guest's own `claude` runs; a host executable path means nothing there.
+        pathToClaudeCodeExecutable: ctx.sandbox
+          ? undefined
+          : ((ctx.def.options?.executable as string | undefined) ?? undefined),
+        ...sandboxed,
 
         // Replaces the inherited environment: Claude's own login stays, other credentials do not
         // reach its Bash tool or MCP servers unless bash.passSecrets is on.
@@ -263,7 +340,11 @@ class ClaudeSession implements ProviderSession {
           }),
           this.creds,
         ),
-        canUseTool: async (toolName, input) => {
+        canUseTool: async (toolName, guestInput) => {
+          // In the sandbox Claude names guest paths; every check here works on host paths. The call
+          // itself goes back unchanged.
+          const input = ctx.sandbox ? hostView(guestInput, (p) => ctx.sandbox!.hostPath(p)) : guestInput;
+
           const guarded = guardAccess(toolName, input, decide(toolName, ctx.permissions, ctx.toolPolicy, input), {
             cwd:            ctx.cwd,
             permissions:    ctx.permissions,
@@ -292,24 +373,36 @@ class ClaudeSession implements ProviderSession {
             return { behavior: "deny", message: "The user denied this tool call." };
           }
 
-          return { behavior: "allow", updatedInput: input };
+          return { behavior: "allow", updatedInput: guestInput };
         },
       },
     });
 
-    void this.pump();
+    void this.pump(this.q);
   }
 
-  private async pump(): Promise<void> {
+  private async pump(q: Query): Promise<void> {
     try {
-      for await (const msg of this.q!) {
-        this.handle(msg);
+      for await (const msg of q) {
+        if (q === this.q) {
+          this.handle(msg);
+        }
       }
 
-      this.turnDone?.resolve();
+      if (q === this.q) {
+        this.turnDone?.resolve();
+      }
     } catch (err) {
-      this.ctx.emit({ type: "error", message: (err as Error).message });
-      this.turnDone?.reject(err as Error);
+      // A query replaced by refreshLogin() ends quietly.
+      if (q !== this.q) {
+        return;
+      }
+
+      const tail    = this.ctx.sandbox && this.stderrTail.length ? ` (sandbox: ${this.stderrTail.join(" | ")})` : "";
+      const message = `${(err as Error).message}${tail}`;
+
+      this.ctx.emit({ type: "error", message });
+      this.turnDone?.reject(new Error(message));
     }
   }
 
@@ -431,8 +524,14 @@ class ClaudeSession implements ProviderSession {
   }
 
   send(prompt: string): Promise<void> {
-    if (!this.q) {
-      this.start();
+    try {
+      if (!this.q) {
+        this.start();
+      } else {
+        this.refreshLogin();
+      }
+    } catch (err) {
+      return Promise.reject(err as Error);
     }
 
     return new Promise((resolve, reject) => {

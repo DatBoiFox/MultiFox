@@ -456,6 +456,11 @@ export class SandboxToolHost implements ToolHost {
     return h && this.mount(h) ? h : path;
   }
 
+  /** Whether a host path lies in one of the sandbox's folders. */
+  has(hostPath: string): boolean {
+    return this.mount(hostPath) !== undefined;
+  }
+
   private mount(hostPath: string): Mount | undefined {
     return this.opts.mounts().find((m) => within(hostPath, m.host));
   }

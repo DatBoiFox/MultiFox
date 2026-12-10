@@ -88,6 +88,7 @@ export function execArgs(name: string, argv: string[], opts: ExecOptions & { int
     "--no-progress",
     ...(opts.cwd ? ["-w", opts.cwd] : []),
     ...(opts.env ?? []).flatMap((e) => ["-e", e]),
+    ...Object.keys(opts.hostEnv ?? {}).flatMap((k) => ["-e", k]),
     name,
     ...argv,
   ];
@@ -262,6 +263,7 @@ export class SbxBackend implements SandboxBackend {
     const child = spawn(bin, execArgs(name, withPid(argv), { ...opts, interactive: true }), {
       windowsHide: true,
       stdio:       ["pipe", "pipe", "pipe"],
+      ...(opts.hostEnv ? { env: { ...process.env, ...opts.hostEnv } } : {}),
     });
 
     return new SbxProcess(child, (pid, signal) =>

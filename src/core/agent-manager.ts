@@ -985,11 +985,13 @@ ${note}`
 
     const type = resolveProviderRef(this.paths, runtime.providerName)?.def.type;
 
-    // Claude and Copilot bring their own runtime, which moves into the sandbox in later phases.
+    // Copilot brings its own runtime, which moves into the sandbox later.
     runtime.system(
-      type === "claude" || type === "copilot"
-        ? `⚠ Sandbox ${this.sandbox.name}: ${runtime.name}'s custom tools run inside it, but the ${type === "claude" ? "Claude Code" : "Copilot"} runtime itself (its file and shell tools, its MCP servers) still runs on the host.`
-        : `🔒 Sandbox ${this.sandbox.name}: ${runtime.name}'s file and shell tools, custom tools and MCP servers run inside it.`,
+      type === "copilot"
+        ? `⚠ Sandbox ${this.sandbox.name}: ${runtime.name}'s custom tools run inside it, but the Copilot runtime itself (its file and shell tools, its MCP servers) still runs on the host.`
+        : type === "claude"
+          ? `🔒 Sandbox ${this.sandbox.name}: Claude Code runs inside it (its file and shell tools, its MCP servers, ${runtime.name}'s custom tools). Approvals and MultiFox's own checks still run here.`
+          : `🔒 Sandbox ${this.sandbox.name}: ${runtime.name}'s file and shell tools, custom tools and MCP servers run inside it.`,
     );
   }
 
@@ -1100,6 +1102,9 @@ ${note}`
       compactModel:  this.compactModelFor(ref.name),
       bash:          this.config.bash,
       toolHost,
+
+      // Claude Code itself runs in the sandbox (Copilot follows).
+      sandbox: toolHost.kind === "sandbox" && ref.def.type === "claude" ? this.sandbox.agentHost() : undefined,
       requestPermission: (toolName, input) => {
         // A call that reaches outside the working folders is asked every time: never an "always".
         const roots   = this.protectedRootsFor(runtime);

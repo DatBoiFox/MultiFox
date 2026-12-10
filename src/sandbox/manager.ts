@@ -10,6 +10,7 @@ import type { Mount, SandboxBackend, SandboxProcess, ExecOptions, SupportResult,
 import { toGuest, toHost } from "./paths";
 import { SandboxToolHost } from "./tool-host";
 import { supportReason } from "./support";
+import type { SandboxAgentHost } from "./claude";
 
 /**
  * One sandbox per project, shared by all agents of that project (and by several MultiFox windows
@@ -17,8 +18,8 @@ import { supportReason } from "./support";
  * provisioned with Node and the Copilot runtime, and stopped when the last MultiFox window closes.
  *
  * MultiFox's own tools (BYOM file and shell tools, custom tools, workflow `run:` steps, stdio MCP
- * servers of BYOM agents) run inside it through `toolHost()`. Claude and
- * Copilot move in later (through `spawn` and `guestDir`).
+ * servers of BYOM agents) run inside it through `toolHost()`. Claude Code
+ * runs inside it through `agentHost()`; Copilot follows later.
  */
 
 export type SandboxState = "off" | "unavailable" | "starting" | "running" | "stopped" | "error";
@@ -292,6 +293,19 @@ export class SandboxManager extends EventEmitter {
     });
 
     return this.tools;
+  }
+
+  /** What an agent runtime that runs inside the sandbox (Claude Code) needs from it. */
+  agentHost(): SandboxAgentHost {
+    const tools = this.toolHost();
+
+    return {
+      name:     this.name,
+      guest:    () => this.guest,
+      toGuest:  (p) => (tools.has(p) ? toGuest(p, this.platform) : undefined),
+      hostPath: (p) => tools.hostPath(p),
+      spawn:    (argv, opts) => this.spawn(argv, opts),
+    };
   }
 
   /** `-e` entries for `sandbox.env`. */
