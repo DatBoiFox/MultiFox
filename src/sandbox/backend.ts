@@ -1,10 +1,19 @@
 import type { Readable, Writable } from "node:stream";
 
 /**
- * What MultiFox needs from a sandbox implementation. `sbx` (Docker Sandboxes, one microVM per
- * project) is the only backend for now; a plain `docker` container backend comes
- * later. Tests use a fake.
+ * What MultiFox needs from a sandbox implementation:
+ * - `sbx` (Docker Sandboxes): one microVM per project, the stronger isolation;
+ * - `docker`: a plain container per project, for hosts sbx does not support (shared kernel, no
+ *   credential proxy; network through an allowlist proxy container).
+ * `AutoBackend` picks one of them. Tests use a fake.
  */
+
+export type BackendKind = "sbx" | "docker";
+
+/** How the UI names the isolation of a backend. */
+export function isolationLabel(kind: BackendKind): string {
+  return kind === "docker" ? "container" : "microVM";
+}
 
 export interface Mount {
   /** Absolute host path (a folder, or a single file for read-only overlays). */
@@ -23,6 +32,12 @@ export interface CreateSpec {
 
   /** Hosts denied to this sandbox only (`sandbox.network.deny`). */
   denyNetwork: string[];
+
+  /**
+   * Hosts allowed to this sandbox only (`sandbox.network.allow`). The docker backend needs them at
+   * create; sbx gets them through `allowNetwork()` afterwards.
+   */
+  allowNetwork?: string[];
 }
 
 export type VmState = "running" | "stopped" | "other";
@@ -91,9 +106,9 @@ export interface SetupStep {
 
 export interface SupportResult {
   state: SupportState;
-  backend: "sbx";
+  backend: BackendKind;
 
-  /** e.g. "sbx 0.56.0, microVM". */
+  /** e.g. "sbx 0.56.0, microVM" or "docker 27.3.1, container". */
   summary?: string;
 
   /** Why the sandbox cannot run here (state "unsupported"). */
@@ -107,7 +122,7 @@ export interface SupportResult {
 }
 
 export interface SandboxBackend {
-  readonly kind: "sbx";
+  readonly kind: BackendKind;
 
   /** Whether the sandbox can run here, and what is missing if not. */
   support(): Promise<SupportResult>;

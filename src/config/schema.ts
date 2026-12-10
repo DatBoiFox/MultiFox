@@ -261,24 +261,38 @@ export const ConfigSchema = z.object({
     .default({ autoArchiveMinutes: 30 }),
   sandbox: z
     .object({
-      /** Run agents inside a sandbox (one microVM per project). CLI --sandbox / --no-sandbox. */
+      /** Run agents inside a sandbox (one per project). CLI --sandbox / --no-sandbox. */
       enabled: z.boolean().default(false),
 
       /** Never run agents unsandboxed: they refuse to start when the sandbox is unavailable. Global config only. */
       required: z.boolean().default(false),
-      backend:  z.enum(["sbx"]).default("sbx"),
 
-      /** Container image with the tools preinstalled, instead of the default kit. */
+      /**
+       * sbx (Docker Sandboxes microVM), docker (a plain container: weaker isolation, for systems sbx
+       * does not support), or auto: sbx when it is ready, else docker.
+       */
+      backend: z.enum(["auto", "sbx", "docker"]).default("auto"),
+
+      /** Container image with the tools preinstalled, instead of the default kit (sbx) or image (docker). */
       template: z.string().nullable().default(null),
       network: z
         .object({
-          /** Hosts this project's sandbox may reach on top of the global sbx policy. */
+          /** Hosts this project's sandbox may reach on top of the global sbx policy (docker: the default allowlist). */
           allow: z.array(z.string()).default([]),
 
           /** Hosts this project's sandbox may not reach. */
           deny: z.array(z.string()).default([]),
         })
         .default({ allow: [], deny: [] }),
+      docker: z
+        .object({
+          /**
+           * allowlist: no route out except a proxy container that lets through only the default
+           * hosts and network.allow. open: Docker's default network, any host.
+           */
+          network: z.enum(["allowlist", "open"]).default("allowlist"),
+        })
+        .default({ network: "allowlist" }),
 
       /** Host environment variables passed into the sandbox (visible to agents there). */
       env: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "an environment variable name")).default([]),
@@ -289,9 +303,10 @@ export const ConfigSchema = z.object({
     .default({
       enabled:  false,
       required: false,
-      backend:  "sbx",
+      backend:  "auto",
       template: null,
       network:  { allow: [], deny: [] },
+      docker:   { network: "allowlist" },
       env:      [],
       onExit:   "stop",
     }),

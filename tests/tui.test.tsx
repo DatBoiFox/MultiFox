@@ -1589,9 +1589,10 @@ describe("Mouse", () => {
     expect(readFileSync(join(env!.project, ".multifox", "workspaces.json"), "utf8")).toContain("../api");
   });
 
-  /** An App in sandbox mode with a fake sbx (state kept in `vms`). */
+  /** An App in sandbox mode with a fake sbx (or docker) backend (state kept in `vms`). */
   const sandboxSetup = async (
     support: Record<string, unknown> = { state: "ready", summary: "sbx 0.56.0, microVM" },
+    kind: "sbx" | "docker" = "sbx",
   ) => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
@@ -1605,8 +1606,8 @@ describe("Mouse", () => {
     const vms = new Map<string, { state: "running" | "stopped"; mounts: never[] }>();
 
     const backend = {
-      kind:    "sbx" as const,
-      support: async () => ({ backend: "sbx" as const, steps: [], warnings: [], ...support }) as never,
+      kind,
+      support: async () => ({ backend: kind, steps: [], warnings: [], ...support }) as never,
       list:    async () => [...vms].map(([name, v]) => ({ name, state: v.state, rawState: v.state, mounts: v.mounts })),
       status: async (name: string) => {
         const v = vms.get(name);
@@ -1695,6 +1696,20 @@ describe("Mouse", () => {
     expect(manager!.sandbox.enabled).toBe(false);
     expect(manager!.list()[0]!.paused).toBeUndefined();
     expect(manager!.list()[0]!.sandboxed).toBe(false);
+  });
+
+  it("labels a Docker container sandbox in the badge and the panel, and opens the panel by clicking", async () => {
+    const { lastFrame, click } = await sandboxSetup({ state: "ready", summary: "docker 26.1.1, container" }, "docker");
+
+    expect(strip(lastFrame()!)).toContain("sandbox (container): stopped");
+    await click("sandbox (container): stopped");
+    await wait(100);
+
+    const frame = strip(lastFrame()!);
+
+    expect(frame).toContain("one container per project");
+    expect(frame).toContain("Sandbox available (docker 26.1.1, container)");
+    expect(frame).toContain("allowlist proxy");
   });
 
   it("asks how to go on when a message goes to an agent paused by a stopped sandbox", async () => {

@@ -412,6 +412,11 @@ export interface SandboxToolHostOptions {
   withNodePath?: (nodeBin: string, argv: string[]) => string[];
 }
 
+/** The PATH folders of the guest's provisioned tools (Node, and Claude Code with the docker backend). */
+export function guestBinPath(g: { node: string; path?: string }): string {
+  return g.path ?? posix.dirname(g.node);
+}
+
 /** argv run through `sh` with the provisioned Node first on PATH. */
 export function withGuestPath(nodeBin: string, argv: string[]): string[] {
   return ["sh", "-c", 'PATH="$1:$PATH"; shift; exec "$@"', "sh", nodeBin, ...argv];
@@ -611,7 +616,7 @@ export class SandboxToolHost implements ToolHost {
         isAbsolute(a) && !a.startsWith("/") && this.mount(a) ? (this.opts.toGuest(a) ?? a) : a,
       );
 
-      return this.opts.spawn(wrap(posix.dirname(g.node), argv), {
+      return this.opts.spawn(wrap(guestBinPath(g), argv), {
         cwd: this.guest(cwd),
         env: Object.entries(server.env ?? {}).map(([k, v]) => `${k}=${v}`),
       });

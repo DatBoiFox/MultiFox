@@ -266,7 +266,7 @@ export class SbxBackend implements SandboxBackend {
       ...(opts.hostEnv ? { env: { ...process.env, ...opts.hostEnv } } : {}),
     });
 
-    return new SbxProcess(child, (pid, signal) =>
+    return new GuestProcess(child, (pid, signal) =>
       this.run(execArgs(name, ["kill", `-${signal}`, String(pid)]), { timeoutMs: 15_000 }).then(() => undefined),
     );
   }
@@ -313,8 +313,8 @@ export class SbxBackend implements SandboxBackend {
   }
 }
 
-/** A process inside the sandbox; stderr is passed on without the pid marker line. */
-class SbxProcess implements SandboxProcess {
+/** A process inside the sandbox, started through `withPid`; stderr is passed on without the pid marker line. Shared by the sbx and docker backends. */
+export class GuestProcess implements SandboxProcess {
   readonly stderr = new PassThrough();
   readonly guestPid: Promise<number | undefined>;
   readonly exited: Promise<number | null>;

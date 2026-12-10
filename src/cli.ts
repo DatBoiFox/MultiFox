@@ -44,7 +44,7 @@ program
   .option("--ascii", "force ASCII icons")
   .option("--no-alt-screen", "render in the main terminal buffer")
   .option("--no-mouse", "keyboard only (keeps the terminal's own click-drag selection)")
-  .option("--sandbox", "run agents in the project's sandbox (sbx microVM) for this run")
+  .option("--sandbox", "run agents in the project's sandbox (sbx microVM or Docker container) for this run")
   .option("--no-sandbox", "do not use the sandbox for this run")
   .option(
     "--add-dir <dir>",
@@ -628,7 +628,9 @@ workspace
 // ── sandbox ───────────────────────────────────────────────────────────
 const sandbox = program
   .command("sandbox")
-  .description("the project's sandbox (sbx microVM): status, doctor, start, stop, rebuild, rm, shell, ls");
+  .description(
+    "the project's sandbox (sbx microVM or Docker container): status, doctor, start, stop, rebuild, rm, shell, ls",
+  );
 
 /** A manager for sandbox commands (no session state, no agents). */
 async function withSandbox(fn: (m: AgentManager) => Promise<void> | void): Promise<void> {
@@ -647,7 +649,7 @@ async function withSandbox(fn: (m: AgentManager) => Promise<void> | void): Promi
   }
 }
 
-/** The sbx backend of a manager, or a clear error when it cannot run here. */
+/** Fails with the setup steps when the sandbox cannot run here. */
 async function readySandbox(m: AgentManager): Promise<void> {
   const s = await m.sandbox.support();
 

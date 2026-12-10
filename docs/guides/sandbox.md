@@ -1,6 +1,6 @@
 # Sandbox
 
-Sandbox mode runs your agents inside a microVM, one per project, using Docker Sandboxes (`sbx`). MultiFox itself stays on your machine; what the agents run moves into the VM:
+Sandbox mode runs your agents inside a microVM, one per project, using Docker Sandboxes (`sbx`). Where sbx cannot run, it uses a plain Docker container instead (see [Docker container backend](#docker-container-backend)). MultiFox itself stays on your machine; what the agents run moves into the sandbox:
 
 - BYOM agents: their file and shell tools, custom tools, workflow `run:` steps and stdio MCP servers;
 - Claude agents: Claude Code itself, with its tools and MCP servers;
@@ -16,7 +16,7 @@ Approvals, the protected paths and the working-folder checks still run in MultiF
 | macOS | 14 or later, Apple silicon | `brew trust docker/tap && brew install docker/tap/sbx` |
 | Linux | Ubuntu 24.04+, x64 or arm64 | KVM (user in the `kvm` group); `apt install docker-sbx` |
 
-Then sign in once with `sbx login`. `multifox sandbox doctor` (or `/sandbox` in the TUI) checks all of this and prints the missing steps with the exact commands. On a system sbx does not support, MultiFox runs normally without a sandbox.
+Then sign in once with `sbx login`. `multifox sandbox doctor` (or `/sandbox` in the TUI) checks all of this and prints the missing steps with the exact commands. On a system sbx does not support (Windows 10, Windows on arm64, Intel Macs, other Linux distributions), the sandbox is a Docker container when Docker runs there; otherwise MultiFox runs normally without a sandbox.
 
 ## Turning it on
 
@@ -25,9 +25,12 @@ Then sign in once with `sbx login`. `multifox sandbox doctor` (or `/sandbox` in 
 sandbox:
   enabled: true
   onExit: stop          # stop (default) | remove | keep
+  backend: auto         # auto (default) | sbx | docker
   network:
     allow: []           # extra hosts for this project's sandbox
     deny: []
+  docker:
+    network: allowlist  # allowlist (default) | open; docker backend only
   env: []               # host variables passed into the VM (visible to agents there)
 ```
 
@@ -43,7 +46,7 @@ Or for one run: `multifox --sandbox` / `multifox --no-sandbox`. In the TUI, `/sa
 - sandbox mode, the state and uptime, the folders with their access and path inside the VM, the network rules, and which agents use it;
 - buttons, each with a key: `s` start, `x` stop, `r` restart, `b` rebuild, `d` remove, `o` open a shell in a new terminal window, `m` sandbox mode on/off, `c` check again.
 
-The badge shows `starting…`, `running`, `stopped`, `error`, `off` or `unavailable`. Agents that run in the sandbox carry a 🔒 (`#` in ASCII mode) in the agent rail.
+The badge shows `starting…`, `running`, `stopped`, `error`, `off` or `unavailable`, and reads `sandbox (container): …` when the sandbox is a Docker container. Agents that run in the sandbox carry a 🔒 (`#` in ASCII mode) in the agent rail.
 
 The same actions work as commands: `/sandbox start|stop|restart|rebuild|rm|shell|check`. Stopping or restarting while agents use the sandbox, and every rebuild or remove, asks first (`--yes` skips that).
 
@@ -63,9 +66,31 @@ The sandbox starts on first use and stops when MultiFox closes (`onExit: stop`),
 
 From the shell: `multifox sandbox status | doctor | ls | start | stop [--all] | rebuild | rm [--all] | shell`.
 
+## Docker container backend
+
+`sandbox.backend` picks what runs the sandbox:
+
+- `auto` (default): sbx when it is ready; otherwise a Docker container when Docker is running; otherwise the setup steps of sbx (or of Docker, where sbx cannot run at all). The panel and `doctor` say which one is used and why.
+- `sbx`: only sbx. Agents run without a sandbox until sbx is set up.
+- `docker`: always a container, even where sbx would work.
+
+A container is **weaker isolation** than a microVM. It shares the kernel with Docker Desktop's VM (Windows, macOS) or with your machine (Linux), and there is no credential proxy. The panel shows `container` instead of `microVM` and says so. MultiFox hardens it as far as plain Docker allows:
+
+- it runs as a user without root (your own uid on Linux and macOS, so files it writes stay yours), with no capabilities, `no-new-privileges` and a process limit;
+- the same folders as with sbx, at the same paths (`D:\x` → `/d/x`), read-only where they would be read-only in the VM;
+- `/proc/sys` is writable inside the container, because Claude Code's Bash sandbox (which keeps the login out of its commands) needs it. The user there has no capabilities, so this does not reach kernel settings.
+
+**Network.** With `docker.network: allowlist` (the default) the container has no route out. Its only way out is a small proxy container (`<name>-proxy`), which lets through only an allowlist: the Claude and GitHub/Copilot APIs and the common package registries (npm, PyPI, crates.io, Go, Maven, RubyGems, Debian), plus `sandbox.network.allow`, minus `sandbox.network.deny` (`*.example.com` also matches `example.com`). Programs find it through `HTTP(S)_PROXY`; ones that ignore those variables cannot connect at all. `docker logs <name>-proxy` lists every allowed and refused host. A changed allow or deny list rebuilds the sandbox. A custom `ANTHROPIC_BASE_URL` host must be added to `network.allow`. With `docker.network: open` the container uses Docker's default network and reaches any host, and the allow/deny lists do not apply.
+
+**Image.** By default MultiFox builds a small image once (`multifox-sandbox:1`: Debian with curl, git, bubblewrap and socat). Node, Claude Code (the version the Agent SDK was built for) and the Copilot runtime are installed into the container's home folder on first start, as with sbx. `sandbox.template` names your own image instead. It needs to be Debian- or Ubuntu-based (glibc) with `sh`, `bash`, `curl`, `tar`, `git`, `bubblewrap` and `socat`.
+
+**Requirements.** Docker Desktop (Windows 10/11, macOS) in Linux-containers mode, or Docker Engine on Linux with your user in the `docker` group. `multifox sandbox doctor` shows what is missing.
+
 ## Limits
 
 - Logins: Claude and Copilot tokens are passed into the VM by name (`-e`), so they are in the environment of the runtime there. Claude Code's own subprocesses do not get them.
+- Claude Code's own Bash sandbox, which keeps the login out of its commands, puts empty placeholder files in the folders it may write to while a Claude agent runs (`.env*`, `package.json`, lock files, `.npmrc`, `node_modules/.bin`, …), for the ones that don't exist yet. MultiFox removes them when the Claude session ends, but only the ones that are still empty. While the agent runs, tools on your machine can see them.
 - Folders mounted from Windows cannot hold symlinks. `npm install` inside a mounted project, `node_modules/.bin` and repos with symlinks may break inside the sandbox.
 - sbx turns on SSH-agent forwarding and opening host URLs by default. `multifox sandbox doctor` warns about both; turn them off with `sbx settings` if you don't need them.
-- The network reaches whatever the global sbx policy allows, plus `sandbox.network.allow`.
+- With sbx, the network reaches whatever the global sbx policy allows, plus `sandbox.network.allow`. With the docker backend, see [above](#docker-container-backend).
+- Switching between sbx and docker (for example when `auto` finds sbx set up later) creates a new sandbox in the other backend; the old one stays until you remove it there (`sbx rm`, `docker rm -f`).

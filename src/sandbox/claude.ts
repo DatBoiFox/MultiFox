@@ -1,9 +1,10 @@
 import { EventEmitter } from "node:events";
+import { existsSync, lstatSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
-import { isAbsolute, posix } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { ExecOptions, ExecResult, SandboxProcess } from "./backend";
 import type { GuestLayout } from "./manager";
-import { withGuestPath } from "./tool-host";
+import { guestBinPath, withGuestPath } from "./tool-host";
 import { readClaudeCredentials } from "../usage/probes/claude";
 
 /**
@@ -288,7 +289,10 @@ export function sandboxClaudeSpawner(o: SpawnerOptions): (options: SpawnOptions)
       o.onDropped?.(dropped);
     }
 
-    const proc = o.host.spawn(withGuestPath(posix.dirname(guest.node), ["claude", ...args]), {
+    const dirs   = writableDirs(options.cwd, options.args);
+    const before = placeholderSnapshot(dirs);
+
+    const proc = o.host.spawn(withGuestPath(guestBinPath(guest), ["claude", ...args]), {
       cwd,
       env: [
         ...guestClaudeEnv(options.env, o.allow),
@@ -316,12 +320,101 @@ export function sandboxClaudeSpawner(o: SpawnerOptions): (options: SpawnOptions)
       proc.stderr.resume();
     }
 
+    // The placeholders are mount points while it runs; once it has ended they can go.
+    void proc.exited.then(() => removePlaceholders(dirs, before));
+
     const child = new GuestClaudeProcess(proc);
 
     options.signal?.addEventListener("abort", () => child.kill("SIGTERM"), { once: true });
 
     return child as unknown as SpawnedProcess;
   };
+}
+
+/**
+ * What Claude Code's Bash sandbox (bubblewrap, on with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB) creates in
+ * each folder it may write to: an empty file or folder as the mount point that keeps these paths
+ * read-only for its commands. In the sandbox those folders are the host's, so the placeholders
+ * would stay in the user's project (an empty package.json breaks npm there). Seen with Claude Code
+ * 2.1.316 under both sbx and docker.
+ */
+export const CLAUDE_PLACEHOLDERS = [
+  ".env",
+  ".env.local",
+  ".env.development",
+  ".env.development.local",
+  ".env.production",
+  ".env.production.local",
+  ".env.test",
+  ".env.test.local",
+  ".gitmodules",
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  "bunfig.toml",
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "node_modules",
+];
+
+/** A folder that holds nothing but empty folders (Claude makes `node_modules/.bin`). */
+function emptyTree(dir: string): boolean {
+  return readdirSync(dir, { withFileTypes: true }).every((e) => e.isDirectory() && emptyTree(join(dir, e.name)));
+}
+
+/** Which of the placeholder names exist in these host folders now. */
+export function placeholderSnapshot(dirs: string[]): Set<string> {
+  return new Set(dirs.flatMap((d) => CLAUDE_PLACEHOLDERS.map((n) => join(d, n)).filter((p) => existsSync(p))));
+}
+
+/**
+ * Remove the placeholders a Claude process left: only names from the list that did not exist
+ * before it started and are still empty (a 0-byte file, a folder of empty folders). Anything with content
+ * stays. Returns what was removed.
+ */
+export function removePlaceholders(dirs: string[], before: Set<string>): string[] {
+  const removed: string[] = [];
+
+  for (const p of dirs.flatMap((d) => CLAUDE_PLACEHOLDERS.map((n) => join(d, n)))) {
+    if (before.has(p)) {
+      continue;
+    }
+
+    try {
+      const st = lstatSync(p);
+
+      if (st.isFile() && st.size === 0) {
+        unlinkSync(p);
+        removed.push(p);
+      } else if (st.isDirectory() && emptyTree(p)) {
+        rmSync(p, { recursive: true });
+        removed.push(p);
+      }
+    } catch {
+      // missing, or in use: left alone
+    }
+  }
+
+  return removed;
+}
+
+/** The host folders a Claude process may write to: its cwd and its `--add-dir` folders. */
+function writableDirs(cwd: string | undefined, args: string[]): string[] {
+  const dirs = cwd ? [cwd] : [];
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+
+    if (a === "--add-dir" && args[i + 1]) {
+      dirs.push(args[++i]!);
+    } else if (a.startsWith("--add-dir=")) {
+      dirs.push(a.slice("--add-dir=".length));
+    }
+  }
+
+  return dirs;
 }
 
 /** Input fields that carry a file or folder path. */

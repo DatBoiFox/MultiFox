@@ -20,8 +20,9 @@ effect before `/trust`, or a credential that reaches an agent's shell or an MCP 
 ## Sandbox threat model
 
 Sandbox mode (`sandbox.enabled`, `/sandbox`) is an optional layer on top of the safeguards above. It
-runs agent execution in a Docker Sandboxes (`sbx`) microVM, one per project. MultiFox itself, its
-approvals and its policy checks stay on the host.
+runs agent execution in a Docker Sandboxes (`sbx`) microVM, one per project, or, where sbx cannot run,
+in a Docker container (`sandbox.backend`, see below). MultiFox itself, its approvals and its policy
+checks stay on the host.
 
 **What it is for.** Containing what an agent or a tool does once a call has been allowed: an approved
 shell command, a `--yolo` agent, a malicious MCP server or package install, a prompt-injected agent. Inside
@@ -59,6 +60,20 @@ The rest of the host (home folder, SSH keys, other projects, keychains) is not m
   Headless runs stop instead, unless you pass `--allow-no-sandbox`.
 - **Isolation strength** is that of sbx's microVM. Escapes from it are out of scope for MultiFox, but
   reports of ways MultiFox weakens it (extra mounts, leaked variables, paths mapped wrongly) are in scope.
+
+**The Docker container backend** (`sandbox.backend: docker`, or `auto` where sbx is not ready) gives the
+same mounts, read-only parts and host-side checks, with weaker isolation:
+- The container shares a kernel with Docker Desktop's VM or, on Linux, with the host. A kernel or Docker
+  escape reaches that. MultiFox runs it as a non-root user with no capabilities, `no-new-privileges` and a
+  process limit. `/proc/sys` is left writable so that Claude Code's Bash sandbox (bubblewrap) can run; a
+  user without capabilities cannot change kernel settings through it.
+- There is no credential proxy: logins are passed in by name, as with sbx (same limits as above).
+- Network: by default the container is on an internal Docker network, and its only way out is an
+  allowlist proxy container (model APIs, GitHub, package registries, plus `sandbox.network.allow`, minus
+  `sandbox.network.deny`). Allowed hosts can still be used to send data out (a gist, a package publish).
+  With `sandbox.docker.network: open` there is no egress control at all.
+- Linux hosts: anyone in the `docker` group is effectively root on the host. That is Docker's own model,
+  not something MultiFox changes.
 
 ## Known limitations
 

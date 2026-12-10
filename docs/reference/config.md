@@ -37,10 +37,11 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `rail.autoArchiveMinutes` | number | `30` |  |
 | `sandbox.enabled` | boolean | `false` |  |
 | `sandbox.required` | boolean | `false` |  |
-| `sandbox.backend` | "sbx" | `"sbx"` |  |
+| `sandbox.backend` | "auto" \| "sbx" \| "docker" | `"auto"` |  |
 | `sandbox.template` | string \| null | `null` |  |
 | `sandbox.network.allow` | string[] | `[]` |  |
 | `sandbox.network.deny` | string[] | `[]` |  |
+| `sandbox.docker.network` | "allowlist" \| "open" | `"allowlist"` |  |
 | `sandbox.env` | string[] | `[]` |  |
 | `sandbox.onExit` | "stop" \| "remove" \| "keep" | `"stop"` |  |
 

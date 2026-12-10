@@ -302,7 +302,7 @@ export function formatSupport(s: SupportResult): string[] {
 
   const lines =
     s.state === "ready"
-      ? [`Sandbox available (${s.summary ?? "sbx"})`]
+      ? [`Sandbox available (${s.summary ?? s.backend})`]
       : [
           "Sandbox can run here, but needs setup:",
           ...s.steps.map(

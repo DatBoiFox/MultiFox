@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { isAbsolute, posix } from "node:path";
+import { isAbsolute } from "node:path";
 import type { SandboxAgentHost } from "./claude";
+import { guestBinPath } from "./tool-host";
 
 /**
  * GitHub Copilot inside the sandbox. The Copilot SDK stays on the host
@@ -66,7 +67,7 @@ export function copilotRuntimeCommand(host: SandboxAgentHost, allow: readonly st
   }
 
   const pidFile = `${guest.home}/.local/mfox/run/copilot-${randomBytes(6).toString("hex")}.pid`;
-  const argv    = guestRuntimeArgv(pidFile, posix.dirname(guest.node), guest.copilotRuntime);
+  const argv    = guestRuntimeArgv(pidFile, guestBinPath(guest), guest.copilotRuntime);
   const cmd     = host.command(argv, { env: [...new Set([...allow, COPILOT_TOKEN_VAR])] });
 
   return { path: cmd.command, args: cmd.args, pidFile };

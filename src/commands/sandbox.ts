@@ -278,11 +278,12 @@ export function pausedAgentPrompt(ctx: CommandContext, agent: AgentRuntime, send
 const SUBS = ["status", "on", "off", "start", "stop", "restart", "rebuild", "rm", "shell", "check"];
 
 export const sandboxCommand: Command = {
-  name:        "sandbox",
-  aliases:     ["sbx"],
-  group:       "Manage",
-  usage:       "/sandbox [status | on | off | start | stop | restart | rebuild | rm | shell | check] [--yes]",
-  description: "The project's sandbox (sbx microVM): state, folders, start/stop/rebuild, shell, sandbox mode on/off",
+  name:    "sandbox",
+  aliases: ["sbx"],
+  group:   "Manage",
+  usage:   "/sandbox [status | on | off | start | stop | restart | rebuild | rm | shell | check] [--yes]",
+  description:
+    "The project's sandbox (sbx microVM or Docker container): state, folders, start/stop/rebuild, shell, sandbox mode on/off",
   complete: (_ctx, i) =>
     i === 0
       ? SUBS.map((value) => ({
@@ -328,7 +329,7 @@ export const sandboxCommand: Command = {
 
         ctx.ui.notify(
           s.state === "ready"
-            ? `Sandbox available (${s.summary ?? "sbx"})`
+            ? `Sandbox available (${s.summary ?? s.backend})`
             : "The sandbox cannot run here yet (see /sandbox)",
           s.state === "ready" ? "ok" : "warn",
         );

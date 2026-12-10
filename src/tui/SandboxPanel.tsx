@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import type { AgentManager } from "../core/agent-manager";
-import type { SupportResult, VmInfo } from "../sandbox/backend";
+import { isolationLabel, type BackendKind, type SupportResult, type VmInfo } from "../sandbox/backend";
 import type { SandboxState } from "../sandbox/manager";
 import { PROTECTED_PARTS } from "../sandbox/manager";
 import { theme, shortPath, formatDuration } from "./theme";
@@ -23,11 +23,24 @@ export const SANDBOX_COLOR: Record<SandboxState, string> = {
   error:       theme.err,
 };
 
-/** The status-bar badge: `sandbox: running` and so on, coloured by state. */
-export function SandboxBadge({ state, onPress }: { state: SandboxState; onPress?: () => void }) {
+/**
+ * The status-bar badge: `sandbox: running` and so on, coloured by state. A Docker container (the
+ * weaker isolation) says so: `sandbox (container): running`.
+ */
+export function SandboxBadge({
+  state,
+  kind,
+  onPress,
+}: {
+  state: SandboxState;
+  kind?: BackendKind;
+  onPress?: () => void;
+}) {
   return (
     <Clickable onClick={onPress}>
-      <Text color={SANDBOX_COLOR[state]}>sandbox: {state === "starting" ? "starting…" : state}</Text>
+      <Text color={SANDBOX_COLOR[state]}>
+        sandbox{kind === "docker" ? " (container)" : ""}: {state === "starting" ? "starting…" : state}
+      </Text>
     </Clickable>
   );
 }
@@ -39,7 +52,7 @@ export interface SandboxViewProps {
   /** Copy a setup command (clicked). */
   onCopy?: (command: string) => void;
 
-  /** Re-render tick from the App: the panel reloads what sbx reports on sandbox changes. */
+  /** Re-render tick from the App: the panel reloads what the backend reports on sandbox changes. */
   now?: number;
 }
 
@@ -90,6 +103,14 @@ export function SandboxView({ manager, press, onCopy, now = Date.now() }: Sandbo
   const ready = support?.state === "ready";
   const dirs  = manager.workspaces;
   const users = manager.sandboxAgents();
+  const kind  = support?.backend ?? sb.backend.kind;
+
+  const net =
+    kind === "docker"
+      ? cfg.docker.network === "open"
+        ? "open: any host (sandbox.docker.network)"
+        : "allowlist proxy: model APIs, GitHub, package registries"
+      : "sbx global policy";
 
   const mode =
     (sb.enabled ? "on" : "off") +
@@ -103,7 +124,7 @@ export function SandboxView({ manager, press, onCopy, now = Date.now() }: Sandbo
         </Text>
         <Text color={theme.muted}>
           {"  "}
-          {sb.name} · one microVM per project; agents' tools (and Claude Code / Copilot) run inside it
+          {sb.name} · one {isolationLabel(kind)} per project; agents' tools (and Claude Code / Copilot) run inside it
         </Text>
       </Text>
 
@@ -160,7 +181,7 @@ export function SandboxView({ manager, press, onCopy, now = Date.now() }: Sandbo
         {ready ? (
           <Text color={theme.muted}>
             {" "}
-            · sbx: {info === null ? "…" : info ? info.rawState : "not created (created on first use)"}
+            · {kind}: {info === null ? "…" : info ? info.rawState : "not created (created on first use)"}
           </Text>
         ) : null}
         {sb.error && (state === "error" || state === "stopped" || state === "unavailable") ? (
@@ -183,7 +204,7 @@ export function SandboxView({ manager, press, onCopy, now = Date.now() }: Sandbo
       <Text wrap="truncate">
         {label("Network")}
         <Text color={theme.muted}>
-          sbx global policy
+          {net}
           {cfg.network.allow.length ? ` · allow: ${cfg.network.allow.join(", ")}` : ""}
           {cfg.network.deny.length ? ` · deny: ${cfg.network.deny.join(", ")}` : ""}
         </Text>

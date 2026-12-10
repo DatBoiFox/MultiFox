@@ -382,3 +382,38 @@ describe("Claude in the sandbox: host-side checks", () => {
     await expect(session.send("hi")).rejects.toThrow(/not logged in/);
   });
 });
+
+describe("Claude's sandbox placeholders", () => {
+  it("removes only new, empty placeholder files and folders after the process ended", async () => {
+    const { mkdtempSync, existsSync, readFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { placeholderSnapshot, removePlaceholders } = await import("../src/sandbox/claude");
+    const dir = mkdtempSync(join(tmpdir(), "mfox-ph-"));
+
+    try {
+      writeFileSync(join(dir, "package.json"), '{"name":"x"}');
+      writeFileSync(join(dir, ".env"), "");
+
+      const before = placeholderSnapshot([dir]);
+
+      // what Claude's Bash sandbox leaves, plus what an agent really wrote
+      writeFileSync(join(dir, ".npmrc"), "");
+      writeFileSync(join(dir, "yarn.lock"), "# real lock file\n");
+      writeFileSync(join(dir, "notes.txt"), "");
+      mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+      mkdirSync(join(dir, ".gitmodules"));
+      writeFileSync(join(dir, ".gitmodules", "x"), "content");
+
+      const removed = removePlaceholders([dir], before).map((p) => p.slice(dir.length + 1));
+
+      expect(removed.sort()).toEqual([".npmrc", "node_modules"]);
+      expect(readFileSync(join(dir, "package.json"), "utf8")).toBe('{"name":"x"}');
+      expect(existsSync(join(dir, ".env"))).toBe(true); // empty, but it was there before
+      expect(existsSync(join(dir, "yarn.lock"))).toBe(true);
+      expect(existsSync(join(dir, "notes.txt"))).toBe(true); // not a placeholder name
+      expect(existsSync(join(dir, ".gitmodules", "x"))).toBe(true); // a folder with a file in it
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -1668,7 +1668,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         {manager.sandbox.enabled || manager.sandbox.state !== "off" ? (
           <>
             <Text color={theme.muted}> · </Text>
-            <SandboxBadge state={manager.sandbox.displayState} onPress={() => setView({ kind: "sandbox" })} />
+            <SandboxBadge
+              state={manager.sandbox.displayState}
+              kind={manager.sandbox.backend.kind}
+              onPress={() => setView({ kind: "sandbox" })}
+            />
           </>
         ) : null}
       </Box>

@@ -50,6 +50,8 @@ import { WorkflowEngine } from "./workflow-engine";
 import { listWorkflows } from "../registry/workflows";
 import { SandboxManager, type ProvisionSpec } from "../sandbox/manager";
 import { SbxBackend } from "../sandbox/sbx";
+import { DockerBackend } from "../sandbox/docker";
+import { AutoBackend } from "../sandbox/auto";
 import type { SandboxBackend } from "../sandbox/backend";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 
@@ -169,7 +171,13 @@ export class AgentManager extends EventEmitter {
     this.auth   = createAuth(paths);
 
     this.sandbox = new SandboxManager({
-      backend:     opts.sandboxBackend ?? new SbxBackend(),
+      backend:
+        opts.sandboxBackend ??
+        new AutoBackend(
+          () => this.config.sandbox.backend,
+          new SbxBackend(),
+          new DockerBackend({ network: () => this.config.sandbox.docker.network }),
+        ),
       config:      () => this.config.sandbox,
       projectRoot: paths.projectRoot,
       stateDir:    paths.project.state,
@@ -731,7 +739,7 @@ export class AgentManager extends EventEmitter {
     this.sandbox.workspacesChanged();
 
     for (const a of this.agents.values()) {
-      const note = `[MultiFox: the working folders changed]\n${this.workDirsNote(a)}`;
+      const note = `[MultiFox: the working folders changed]\n${this.workDirsNote(a, this.guestPaths(a))}`;
 
       a.modeNote = a.modeNote
         ? `${a.modeNote}
@@ -1284,7 +1292,7 @@ ${note}`
 
       // Re-hashed here rather than cached: project .claude/ hooks load from this flag.
       projectTrusted: projectTrustedNow(this.paths),
-      systemPrompt:   this.systemPrompt(runtime),
+      systemPrompt:   this.systemPrompt(runtime, this.guestPaths(runtime, ref.def.type, toolHost.kind === "sandbox")),
       mcpServers:     this.mcpFor(spec.mcp),
       tools:          [...createCollabTools(this, runtime), ...custom.tools],
 
@@ -1772,15 +1780,15 @@ ${mode.prompt}`
   }
 
   /** The working folders as agents are told about them (system prompt, and a note when they change). */
-  workDirsNote(agent: AgentRuntime): string {
+  workDirsNote(agent: AgentRuntime, show: (hostPath: string) => string = (p) => p): string {
     const { extra, readOnly } = this.rootsFor(agent.cwd, !!agent.worktree);
     const ro                  = new Set(readOnly.map(keyOf));
     const cwdRo               = ro.has(keyOf(realPath(resolve(agent.cwd)) ?? agent.cwd));
-    const rw                  = extra.filter((d) => !ro.has(keyOf(d)));
-    const read                = extra.filter((d) => ro.has(keyOf(d)));
+    const rw                  = extra.filter((d) => !ro.has(keyOf(d))).map(show);
+    const read                = extra.filter((d) => ro.has(keyOf(d))).map(show);
 
     return [
-      `Working directory: ${agent.cwd}${cwdRo ? " (read-only: you may read files here but not change them)" : ""}`,
+      `Working directory: ${show(agent.cwd)}${cwdRo ? " (read-only: you may read files here but not change them)" : ""}`,
       rw.length ? `Additional working directories (you may read and change files there too): ${rw.join(", ")}` : "",
       read.length
         ? `Read-only working directories (you may read files there, but cannot change them): ${read.join(", ")}`
@@ -1791,7 +1799,22 @@ ${mode.prompt}`
       .join("\n");
   }
 
-  private systemPrompt(agent: AgentRuntime): string {
+  /**
+   * For an agent whose runtime itself runs inside the sandbox (Claude Code, the Copilot runtime):
+   * host paths as that runtime sees them, so the prompt does not send it to `C:\…` paths that do
+   * not exist there. BYOM tools take host paths and map them themselves.
+   */
+  private guestPaths(
+    agent: AgentRuntime,
+    type?: string,
+    inSandbox = agent.sandboxed,
+  ): ((p: string) => string) | undefined {
+    const t = type ?? resolveProviderRef(this.paths, agent.providerName)?.def.type;
+
+    return inSandbox && (t === "claude" || t === "copilot") ? (p) => this.sandbox.guestDir(p) ?? p : undefined;
+  }
+
+  private systemPrompt(agent: AgentRuntime, show?: (hostPath: string) => string): string {
     const skills = listSkills(this.paths).filter(
       (s) => agent.spec.skills.includes(s.name) || agent.spec.skills.includes("*"),
     );
@@ -1821,7 +1844,7 @@ ${mode.prompt}`
       `You are agent '${agent.name}'.`,
       role,
       this.liveState(agent),
-      this.workDirsNote(agent),
+      this.workDirsNote(agent, show),
       agent.spec.systemPrompt ?? "",
       agent.mode
         ? `# Mode: ${agent.mode.name}

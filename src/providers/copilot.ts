@@ -89,7 +89,7 @@ function getClient(
       const client = new sdk.CopilotClient({
         gitHubToken: token,
 
-        // The environment of the host-side `sbx` process: only names given with `-e` enter the guest.
+        // The environment of the host-side `sbx`/`docker` process: only names given with `-e` enter the guest.
         env: Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<
           string,
           string

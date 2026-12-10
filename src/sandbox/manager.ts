@@ -13,8 +13,8 @@ import { supportReason } from "./support";
 import type { SandboxAgentHost } from "./claude";
 
 /**
- * One sandbox per project, shared by all agents of that project (and by several MultiFox windows
- * on it). It is created from the workspaces list on first use and rebuilt when the folders change,
+ * One sandbox per project (an sbx microVM, or a Docker container with the `docker` backend),
+ * shared by all agents of that project (and by several MultiFox windows on it). It is created from the workspaces list on first use and rebuilt when the folders change,
  * provisioned with Node and the Copilot runtime, and stopped when the last MultiFox window closes.
  *
  * MultiFox's own tools (BYOM file and shell tools, custom tools, workflow `run:` steps, stdio MCP
@@ -49,34 +49,49 @@ export interface ProvisionSpec {
 
   /** Version of `@github/copilot-sdk` on the host; the guest gets the runtime of that version. Empty = skip. */
   copilot: string;
+
+  /**
+   * Version of Claude Code to install (`@anthropic-ai/claude-code`), the one the host's Agent SDK
+   * is built for. Empty = skip: the sbx kit ships `claude` itself, so only the docker backend
+   * installs it.
+   */
+  claude?: string;
 }
 
-/** Node as on the host, and the Copilot runtime matching the host's Copilot SDK. */
-export function defaultProvision(): ProvisionSpec {
-  let copilot = "";
-
+/** The package.json of an installed package (dist/ folders carry stub ones without a name). */
+function packageJson(name: string): Record<string, unknown> | undefined {
   try {
     const req = createRequire(import.meta.url);
-    let dir   = dirname(req.resolve("@github/copilot-sdk"));
+    let dir   = dirname(req.resolve(name));
 
-    // dist/ folders carry stub package.json files ({"type": "commonjs"}); the SDK's own one has its name.
     for (let i = 0; i < 8; i++, dir = dirname(dir)) {
       const file = join(dir, "package.json");
 
       if (existsSync(file)) {
-        const pkg = JSON.parse(readFileSync(file, "utf8")) as { name?: string; version?: string };
+        const pkg = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
 
-        if (pkg.name === "@github/copilot-sdk") {
-          copilot = pkg.version ?? "";
-          break;
+        if (pkg.name === name) {
+          return pkg;
         }
       }
     }
   } catch {
-    copilot = "";
+    // not installed
   }
 
-  return { node: process.versions.node, copilot };
+  return undefined;
+}
+
+/** Node as on the host, the Copilot runtime matching the host's Copilot SDK, and Claude Code for the host's Agent SDK. */
+export function defaultProvision(): ProvisionSpec {
+  const copilot = packageJson("@github/copilot-sdk")?.version;
+  const claude  = packageJson("@anthropic-ai/claude-agent-sdk")?.claudeCodeVersion;
+
+  return {
+    node:    process.versions.node,
+    copilot: typeof copilot === "string" ? copilot : "",
+    claude:  typeof claude === "string" ? claude : "latest",
+  };
 }
 
 /** The guest script that installs Node and the Copilot runtime (exported for tests). */
@@ -94,13 +109,23 @@ if [ -n "$MFOX_COPILOT" ]; then
   rm -rf "$base/copilot"
   PATH="$base/node/bin:$PATH" npm install --silent --no-audit --no-fund --prefix "$base/copilot" "@github/copilot-sdk-linux-$a@$MFOX_COPILOT"
 fi
-printf '{"node":"%s","copilot":"%s"}' "$MFOX_NODE" "$MFOX_COPILOT" > "$base/stamp.json"
+rm -rf "$base/claude"
+if [ -n "$MFOX_CLAUDE" ]; then
+  PATH="$base/node/bin:$PATH" npm install --silent --no-audit --no-fund --prefix "$base/claude" "@anthropic-ai/claude-code@$MFOX_CLAUDE"
+fi
+printf '{"node":"%s","copilot":"%s","claude":"%s"}' "$MFOX_NODE" "$MFOX_COPILOT" "$MFOX_CLAUDE" > "$base/stamp.json"
 `;
 
 /** Where things are inside the guest, once the sandbox is provisioned. */
 export interface GuestLayout {
   home: string;
   node: string;
+
+  /**
+   * Folders to put first on PATH for agent processes (colon-separated): Node's, and Claude Code's
+   * when it was installed. Defaults to Node's bin folder.
+   */
+  path?: string;
 
   /** Path of the Copilot runtime binary; empty when not provisioned. */
   copilotRuntime: string;
@@ -272,9 +297,14 @@ export class SandboxManager extends EventEmitter {
   support(refresh = false): Promise<SupportResult> {
     if (!this.supportP || refresh) {
       this.supportP = this.opts.backend.support().catch((err: Error): SupportResult => ({
-        state:    "setup",
-        backend:  "sbx",
-        steps:    [{ label: `The sandbox check failed: ${err.message}`, command: "sbx diagnose" }],
+        state:   "setup",
+        backend: this.opts.backend.kind,
+        steps: [
+          {
+            label:   `The sandbox check failed: ${err.message}`,
+            command: this.opts.backend.kind === "docker" ? "docker info" : "sbx diagnose",
+          },
+        ],
         warnings: [],
       }));
 
@@ -436,10 +466,12 @@ export class SandboxManager extends EventEmitter {
     return createHash("sha256")
       .update(
         JSON.stringify({
-          backend:  c.backend,
+          // The backend that runs it (not the setting: "auto" and "sbx" give the same sandbox).
+          backend:  this.opts.backend.kind,
           template: c.template,
           allow:    [...c.network.allow].sort(),
           deny:     [...c.network.deny].sort(),
+          ...(this.opts.backend.kind === "docker" ? { network: c.docker.network } : {}),
         }),
       )
       .digest("hex")
@@ -617,8 +649,9 @@ export class SandboxManager extends EventEmitter {
         await backend.create({
           name: this.name,
           mounts,
-          template:    this.config.template ?? undefined,
-          denyNetwork: this.config.network.deny,
+          template:     this.config.template ?? undefined,
+          denyNetwork:  this.config.network.deny,
+          allowNetwork: this.config.network.allow,
         });
         await backend.allowNetwork(this.name, this.config.network.allow);
 
@@ -662,7 +695,10 @@ export class SandboxManager extends EventEmitter {
 
     const [home = "/home/agent", machine = "", stampText = ""] = look.stdout.split(/\r?\n/);
     const arch = /^(aarch64|arm64)$/.test(machine.trim()) ? "arm64" : "x64";
-    const spec = this.opts.provision === undefined ? defaultProvision() : this.opts.provision;
+    const base = this.opts.provision === undefined ? defaultProvision() : this.opts.provision;
+
+    // The sbx kit ships Claude Code; a plain container gets it installed.
+    const spec = base && { ...base, claude: backend.kind === "docker" ? (base.claude ?? "") : "" };
 
     if (spec) {
       let stamp: Partial<ProvisionSpec> = {};
@@ -673,30 +709,33 @@ export class SandboxManager extends EventEmitter {
         stamp = {};
       }
 
-      if (stamp.node !== spec.node || stamp.copilot !== spec.copilot) {
-        this.opts.notify("Setting up the sandbox: installing Node and the Copilot runtime (first start only)…");
+      if (stamp.node !== spec.node || stamp.copilot !== spec.copilot || (stamp.claude ?? "") !== spec.claude) {
+        this.opts.notify(
+          `Setting up the sandbox: installing Node${spec.claude ? ", Claude Code" : ""} and the Copilot runtime (first start only)…`,
+        );
 
         const r = await backend.exec(this.name, ["sh", "-c", PROVISION_SCRIPT], {
-          env:       [`MFOX_NODE=${spec.node}`, `MFOX_COPILOT=${spec.copilot}`],
+          env:       [`MFOX_NODE=${spec.node}`, `MFOX_COPILOT=${spec.copilot}`, `MFOX_CLAUDE=${spec.claude}`],
           timeoutMs: 10 * 60_000,
         });
 
         if (r.code !== 0) {
           throw new Error(
-            `installing Node/Copilot in the sandbox failed: ${(r.stderr || r.stdout).trim().split("\n").slice(-2).join(" ") || `exit ${r.code}`}`,
+            `installing Node/Copilot${spec.claude ? "/Claude Code" : ""} in the sandbox failed: ${(r.stderr || r.stdout).trim().split("\n").slice(-2).join(" ") || `exit ${r.code}`}`,
           );
         }
       }
     }
 
-    const base = `${home}/.local/mfox`;
+    const dir = `${home}/.local/mfox`;
 
     this.guest = {
       home,
-      node: `${base}/node/bin/node`,
+      node: `${dir}/node/bin/node`,
+      path: spec && spec.claude ? `${dir}/node/bin:${dir}/claude/node_modules/.bin` : `${dir}/node/bin`,
       copilotRuntime:
         spec && spec.copilot
-          ? `${base}/copilot/node_modules/@github/copilot-sdk-linux-${arch}/prebuilds/linux-${arch}/copilot-runtime`
+          ? `${dir}/copilot/node_modules/@github/copilot-sdk-linux-${arch}/prebuilds/linux-${arch}/copilot-runtime`
           : "",
     };
   }
