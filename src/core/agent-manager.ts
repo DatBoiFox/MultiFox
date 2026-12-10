@@ -48,6 +48,9 @@ import { outsideReach, readOnlyReach } from "../providers/access";
 import { resolveWorkDir } from "./workspace";
 import { WorkflowEngine } from "./workflow-engine";
 import { listWorkflows } from "../registry/workflows";
+import { SandboxManager, type ProvisionSpec } from "../sandbox/manager";
+import { SbxBackend } from "../sandbox/sbx";
+import type { SandboxBackend } from "../sandbox/backend";
 
 export interface SpawnOptions {
   /** Agent template name, or a provider ref like "claude", "ollama:llama3.3". */
@@ -120,6 +123,9 @@ export class AgentManager extends EventEmitter {
 
   /** Runs saved workflows (.multifox/workflows) with agents from this manager. */
   readonly workflows: WorkflowEngine;
+
+  /** The project's sandbox (sandbox mode, see src/sandbox). */
+  readonly sandbox: SandboxManager;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, ApprovalScope[]>();
@@ -131,7 +137,7 @@ export class AgentManager extends EventEmitter {
     public config: Config,
     public paths: MultiFoxPaths,
     readonly cwd = process.cwd(),
-    opts: { persist?: boolean } = {},
+    opts: { persist?: boolean; sandboxBackend?: SandboxBackend; sandboxProvision?: ProvisionSpec | false } = {},
   ) {
     super();
 
@@ -157,6 +163,18 @@ export class AgentManager extends EventEmitter {
     this.usage.on("change", () => this.changed());
     this.models = new ModelCatalog(this);
     this.auth   = createAuth(paths);
+
+    this.sandbox = new SandboxManager({
+      backend:     opts.sandboxBackend ?? new SbxBackend(),
+      config:      () => this.config.sandbox,
+      projectRoot: paths.projectRoot,
+      stateDir:    paths.project.state,
+      workspaces:  () => this.workspaces,
+      notify:      (m) => this.notify(m),
+      provision:   opts.sandboxProvision,
+    });
+
+    this.sandbox.on("change", () => this.changed());
 
     const self = this;
 
@@ -694,6 +712,8 @@ export class AgentManager extends EventEmitter {
 
   /** Put the new list of working folders in front of every agent's next prompt. */
   private tellAgentsAboutDirs(): void {
+    this.sandbox.workspacesChanged();
+
     for (const a of this.agents.values()) {
       const note = `[MultiFox: the working folders changed]\n${this.workDirsNote(a)}`;
 
@@ -926,6 +946,8 @@ ${note}`
     this.emit("spawn", runtime);
 
     try {
+      await this.sandboxGate(runtime);
+
       runtime.attach(await this.openSession(runtime, ref, model));
     } catch (err) {
       runtime.handleEvent({ type: "error", message: `Failed to start: ${(err as Error).message}` });
@@ -938,6 +960,27 @@ ${note}`
     }
 
     return runtime;
+  }
+
+  /**
+   * Sandbox mode: start the sandbox before the agent (first use), or say why the agent runs on the
+   * host. Throws when the agent must not start (`sandbox.required`, or "stop" after a failed start).
+   */
+  private async sandboxGate(runtime: AgentRuntime): Promise<void> {
+    if (!this.sandbox.enabled && !this.config.sandbox.required) {
+      return;
+    }
+
+    if (!this.sandbox.active) {
+      runtime.system(`Starting the sandbox ${this.sandbox.name}…`);
+    }
+
+    if ((await this.sandbox.ensure()) === "sandbox") {
+      // The sandbox is managed, but providers do not run in it yet.
+      runtime.system(
+        `⚠ The sandbox ${this.sandbox.name} is running, but agents do not run inside it yet: ${runtime.name} runs on the host.`,
+      );
+    }
   }
 
   /** The model's window, cut down to the agent's budget (helpers in a team). */
@@ -1799,6 +1842,8 @@ ${agent.mode.prompt}`
     clearTimeout(this.snapshotTimer);
     clearTimeout(this.changeTimer);
     this.writeSnapshot();
+
+    await this.sandbox.shutdown();
 
     try {
       const { shutdownCopilot } = await import("../providers/copilot");

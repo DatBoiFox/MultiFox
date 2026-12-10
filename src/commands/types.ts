@@ -68,6 +68,9 @@ export interface WizardSpec {
   title: string;
   steps: WizardStep[];
   onDone: (answers: Record<string, string>) => Promise<string | void> | string | void;
+
+  /** Called when the wizard is closed without finishing (Esc, or another wizard replaced it). */
+  onCancel?: () => void;
 }
 
 /** What commands may do to the UI. The CLI provides a headless implementation. */

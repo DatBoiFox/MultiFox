@@ -1,0 +1,756 @@
+import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import type { SandboxConfig } from "../config/schema";
+import type { Workspace } from "../config/workspaces";
+import { readJson, writeJson } from "../registry/fs-utils";
+import type { Mount, SandboxBackend, SandboxProcess, ExecOptions, SupportResult, VmInfo } from "./backend";
+import { toGuest } from "./paths";
+import { supportReason } from "./support";
+
+/**
+ * One sandbox per project, shared by all agents of that project (and by several MultiFox windows
+ * on it). It is created from the workspaces list on first use and rebuilt when the folders change,
+ * provisioned with Node and the Copilot runtime, and stopped when the last MultiFox window closes.
+ *
+ * The sandbox starts and is managed, but agents do not run inside it
+ * yet. BYOM tools, Claude and Copilot move in later (through `spawn` and `guestDir`).
+ */
+
+export type SandboxState = "off" | "unavailable" | "starting" | "running" | "stopped" | "error";
+
+/** What to do when the sandbox fails to start: try again, run this session on the host, or give up. */
+export type FailureChoice = "retry" | "host" | "stop";
+
+/** Folders and files inside a read-write workspace that stay read-only in the sandbox: they run later on the host. */
+export const PROTECTED_PARTS = [".git/hooks", ".git/config", ".claude", ".multifox", ".github/workflows"];
+
+/** Of those, the folders that are created on the host first, so the guest cannot create them writable. */
+const CREATE_FIRST = [".claude", ".multifox"];
+
+export const SANDBOX_PREFIX = "mfox-";
+
+/** The sandbox name of a project: `mfox-` and a hash of its root (no case on Windows and macOS). */
+export function sandboxName(projectRoot: string, platform: NodeJS.Platform = process.platform): string {
+  const root = resolve(projectRoot);
+  const key  = platform === "win32" || platform === "darwin" ? root.toLowerCase() : root;
+
+  return `${SANDBOX_PREFIX}${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
+}
+
+/** What the guest gets installed into `~/.local/mfox`; a change means installing again. */
+export interface ProvisionSpec {
+  node: string;
+
+  /** Version of `@github/copilot-sdk` on the host; the guest gets the runtime of that version. Empty = skip. */
+  copilot: string;
+}
+
+/** Node as on the host, and the Copilot runtime matching the host's Copilot SDK. */
+export function defaultProvision(): ProvisionSpec {
+  let copilot = "";
+
+  try {
+    const req = createRequire(import.meta.url);
+    let dir   = dirname(req.resolve("@github/copilot-sdk"));
+
+    // dist/ folders carry stub package.json files ({"type": "commonjs"}); the SDK's own one has its name.
+    for (let i = 0; i < 8; i++, dir = dirname(dir)) {
+      const file = join(dir, "package.json");
+
+      if (existsSync(file)) {
+        const pkg = JSON.parse(readFileSync(file, "utf8")) as { name?: string; version?: string };
+
+        if (pkg.name === "@github/copilot-sdk") {
+          copilot = pkg.version ?? "";
+          break;
+        }
+      }
+    }
+  } catch {
+    copilot = "";
+  }
+
+  return { node: process.versions.node, copilot };
+}
+
+/** The guest script that installs Node and the Copilot runtime (exported for tests). */
+export const PROVISION_SCRIPT = `set -e
+case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported CPU $(uname -m)" >&2; exit 3;; esac
+base="$HOME/.local/mfox"
+mkdir -p "$base"
+if [ ! -x "$base/node/bin/node" ] || [ "$("$base/node/bin/node" -v)" != "v$MFOX_NODE" ]; then
+  rm -rf "$base/node" "$base/node.tmp"
+  mkdir -p "$base/node.tmp"
+  curl -fsSL "https://nodejs.org/dist/v$MFOX_NODE/node-v$MFOX_NODE-linux-$a.tar.gz" | tar -xz -C "$base/node.tmp" --strip-components=1
+  mv "$base/node.tmp" "$base/node"
+fi
+if [ -n "$MFOX_COPILOT" ]; then
+  rm -rf "$base/copilot"
+  PATH="$base/node/bin:$PATH" npm install --silent --no-audit --no-fund --prefix "$base/copilot" "@github/copilot-sdk-linux-$a@$MFOX_COPILOT"
+fi
+printf '{"node":"%s","copilot":"%s"}' "$MFOX_NODE" "$MFOX_COPILOT" > "$base/stamp.json"
+`;
+
+/** Where things are inside the guest, once the sandbox is provisioned. */
+export interface GuestLayout {
+  home: string;
+  node: string;
+
+  /** Path of the Copilot runtime binary; empty when not provisioned. */
+  copilotRuntime: string;
+}
+
+export interface SandboxManagerOptions {
+  backend: SandboxBackend;
+  config: () => SandboxConfig;
+  projectRoot: string;
+
+  /** `.multifox/state`: the lock file and the record of what the sandbox was created with. */
+  stateDir: string;
+  workspaces: () => Workspace[];
+  notify: (message: string) => void;
+
+  /** `false` skips installing Node and Copilot (tests). */
+  provision?: ProvisionSpec | false;
+  pid?: number;
+  isAlive?: (pid: number) => boolean;
+  platform?: NodeJS.Platform;
+}
+
+interface LockFile {
+  pids: number[];
+}
+
+/** What MultiFox created the sandbox with (sbx adds mounts of its own, so its list is not enough). */
+interface CreateRecord {
+  name: string;
+  fingerprint: string;
+  mounts: Mount[];
+  createdAt: number;
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch (err) {
+    // EPERM: it exists, but belongs to someone else.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export class SandboxManager extends EventEmitter {
+  readonly name: string;
+  private _state: SandboxState = "off";
+
+  /** Why it is in state "error" or "unavailable". */
+  error?: string;
+
+  /** Asked when the sandbox fails to start; without it the agent does not start. */
+  onStartFailure?: (reason: string, allowHost: boolean) => Promise<FailureChoice>;
+
+  /** Guest paths, once provisioned. */
+  guest?: GuestLayout;
+
+  /** Set by "run without sandbox for this session". */
+  private sessionOff = false;
+  private supportP?: Promise<SupportResult>;
+  private ensureP?: Promise<"sandbox" | "host">;
+
+  /** This window registered itself in the lock file and uses the sandbox. */
+  private owned = false;
+
+  /** The workspaces changed after the sandbox was created. */
+  private stale = false;
+  private noticed = false;
+  private procs = new Set<SandboxProcess>();
+  private readonly pid: number;
+  private readonly alive: (pid: number) => boolean;
+  private readonly platform: NodeJS.Platform;
+
+  constructor(private readonly opts: SandboxManagerOptions) {
+    super();
+    this.platform = opts.platform ?? process.platform;
+    this.name     = sandboxName(opts.projectRoot, this.platform);
+    this.pid      = opts.pid ?? process.pid;
+    this.alive    = opts.isAlive ?? pidAlive;
+  }
+
+  /** The backend (sbx), for commands that work on any sandbox. */
+  get backend(): SandboxBackend {
+    return this.opts.backend;
+  }
+
+  /** This project's sandbox as the backend sees it (undefined: not created). */
+  status(): Promise<VmInfo | undefined> {
+    return this.opts.backend.status(this.name);
+  }
+
+  /** Stop using the sandbox without stopping it (it was started by hand: `multifox sandbox start`). */
+  detach(): void {
+    if (this.owned) {
+      this.owned = false;
+      this.release();
+    }
+  }
+
+  get state(): SandboxState {
+    return this._state;
+  }
+
+  private setState(s: SandboxState, error?: string): void {
+    this._state = s;
+    this.error  = error;
+    this.emit("change", s);
+  }
+
+  get config(): SandboxConfig {
+    return this.opts.config();
+  }
+
+  /** Sandbox mode is on: in config (or forced by `required`) and not turned off for this session. */
+  get enabled(): boolean {
+    return (this.config.enabled || this.config.required) && !this.sessionOff;
+  }
+
+  /** The agents of this window use the sandbox right now. */
+  get active(): boolean {
+    return this.owned && this._state === "running";
+  }
+
+  /** The support check runs once per session (`refresh` runs it again). */
+  support(refresh = false): Promise<SupportResult> {
+    if (!this.supportP || refresh) {
+      this.supportP = this.opts.backend.support().catch((err: Error): SupportResult => ({
+        state:    "setup",
+        backend:  "sbx",
+        steps:    [{ label: `The sandbox check failed: ${err.message}`, command: "sbx diagnose" }],
+        warnings: [],
+      }));
+    }
+
+    return this.supportP;
+  }
+
+  /**
+   * At startup, in the background: check support when sandbox mode is on (and say once if it
+   * cannot be used), and stop a sandbox left running by a MultiFox that did not close cleanly.
+   */
+  async startupCheck(): Promise<void> {
+    if (this.enabled) {
+      const s = await this.support();
+
+      if (s.state !== "ready") {
+        this.unavailable(s);
+      }
+    }
+
+    await this.reconcile().catch(() => undefined);
+  }
+
+  private unavailable(s: SupportResult): void {
+    this.setState("unavailable", supportReason(s));
+
+    if (!this.noticed) {
+      this.noticed = true;
+
+      this.opts.notify(
+        `Sandbox is on in config but not available here: ${supportReason(s)}. Running without sandbox. See multifox sandbox doctor.`,
+      );
+    }
+  }
+
+  /** The folder of a host path inside the guest. */
+  guestDir(hostDir: string): string | undefined {
+    return toGuest(hostDir, this.platform);
+  }
+
+  /** `-e` entries for `sandbox.env`. */
+  envArgs(): string[] {
+    return this.config.env.filter((k) => process.env[k] !== undefined);
+  }
+
+  /**
+   * What the sandbox mounts: the primary workspace first (the guest's default folder), then the
+   * other workspaces (parents before nested ones), then read-only overlays for the protected parts
+   * of every read-write workspace, then `.multifox/worktrees` read-write again so worktree agents
+   * can work.
+   */
+  mounts(): Mount[] {
+    const list         = this.opts.workspaces();
+    const primary      = list.find((w) => w.primary) ?? list.find((w) => w.source === "root") ?? list[0];
+    const rest         = list.filter((w) => w !== primary).sort((a, b) => depth(a.dir) - depth(b.dir));
+    const ordered      = primary ? [primary, ...rest] : rest;
+    const out: Mount[] = ordered.map((w) => ({ host: w.dir, readOnly: w.access === "read-only" }));
+
+    for (const w of ordered.filter((x) => x.access === "read-write")) {
+      for (const part of PROTECTED_PARTS) {
+        const p = join(w.dir, ...part.split("/"));
+
+        if (existsSync(p)) {
+          out.push({ host: p, readOnly: true });
+        }
+      }
+    }
+
+    const root      = list.find((w) => w.source === "root");
+    const worktrees = root ? join(root.dir, ".multifox", "worktrees") : undefined;
+
+    if (root?.access === "read-write" && worktrees && existsSync(worktrees)) {
+      out.push({ host: worktrees, readOnly: false });
+    }
+
+    return out.filter((m) => toGuest(m.host, this.platform) !== undefined);
+  }
+
+  /** Folders created on the host before `create`, so the overlays have something to cover. */
+  private prepareHost(): void {
+    for (const w of this.opts.workspaces().filter((x) => x.access === "read-write")) {
+      for (const part of CREATE_FIRST) {
+        try {
+          mkdirSync(join(w.dir, part), { recursive: true });
+        } catch {
+          // a read-only file system or a file of that name: it just gets no overlay
+        }
+      }
+    }
+
+    const root = this.opts.workspaces().find((w) => w.source === "root");
+
+    if (root?.access === "read-write") {
+      try {
+        mkdirSync(join(root.dir, ".multifox", "worktrees"), { recursive: true });
+      } catch {
+        // no worktree mount then
+      }
+    }
+  }
+
+  /** Everything besides the mounts that needs a rebuild when it changes. */
+  private fingerprint(): string {
+    const c = this.config;
+
+    return createHash("sha256")
+      .update(
+        JSON.stringify({
+          backend:  c.backend,
+          template: c.template,
+          allow:    [...c.network.allow].sort(),
+          deny:     [...c.network.deny].sort(),
+        }),
+      )
+      .digest("hex")
+      .slice(0, 16);
+  }
+
+  private record(): CreateRecord | undefined {
+    const r = readJson<CreateRecord>(this.recordFile);
+
+    return r?.name === this.name && Array.isArray(r.mounts) ? r : undefined;
+  }
+
+  /**
+   * Whether the sandbox has the folders the workspaces ask for: it was created with exactly these
+   * mounts, and sbx still reports each of them. Mounts sbx adds itself are ignored.
+   */
+  mountsMatch(have: Mount[] | undefined, want: Mount[] = this.mounts()): boolean {
+    const key = (m: Mount) =>
+      `${this.platform === "win32" || this.platform === "darwin" ? m.host.toLowerCase() : m.host}|${m.readOnly}`;
+
+    const wanted  = new Set(want.map(key));
+    const created = new Set((this.record()?.mounts ?? []).map(key));
+
+    if (created.size !== wanted.size || [...created].some((k) => !wanted.has(k))) {
+      return false;
+    }
+
+    const reported = new Set((have ?? []).map(key));
+
+    return !have?.length || [...wanted].every((k) => reported.has(k));
+  }
+
+  // ── lock file: which MultiFox windows use the sandbox ──────────────
+  private get lockFile(): string {
+    return join(this.opts.stateDir, "sandbox.lock");
+  }
+
+  private get recordFile(): string {
+    return join(this.opts.stateDir, "sandbox.json");
+  }
+
+  private readLock(): number[] {
+    const pids = readJson<LockFile>(this.lockFile)?.pids;
+
+    return Array.isArray(pids) ? pids.filter((p) => Number.isInteger(p) && p > 0) : [];
+  }
+
+  private writeLock(pids: number[]): void {
+    try {
+      writeJson(this.lockFile, { pids: [...new Set(pids)] });
+    } catch {
+      // state folder not writable: one window is still handled right
+    }
+  }
+
+  private register(): void {
+    this.writeLock([...this.readLock().filter((p) => this.alive(p)), this.pid]);
+  }
+
+  private release(): void {
+    this.writeLock(this.readLock().filter((p) => p !== this.pid && this.alive(p)));
+  }
+
+  /** Other live MultiFox windows using this sandbox. */
+  otherOwners(): number[] {
+    return this.readLock().filter((p) => p !== this.pid && this.alive(p));
+  }
+
+  // ── lifecycle ──────────────────────────────────────────────────────
+  /**
+   * Called before an agent starts. Returns where it runs: in the sandbox, or on the host (sandbox
+   * mode off, unavailable here, or turned off for this session). Throws when the agent must not
+   * start: `sandbox.required` without a sandbox, or "stop" chosen after a failed start.
+   */
+  ensure(): Promise<"sandbox" | "host"> {
+    if (!this.enabled) {
+      if (this.config.required) {
+        return Promise.reject(new Error("sandbox.required is set, so agents only run in the sandbox"));
+      }
+
+      return Promise.resolve("host");
+    }
+
+    if (this.active) {
+      return Promise.resolve("sandbox");
+    }
+
+    this.ensureP ??= this.ensureOnce().finally(() => (this.ensureP = undefined));
+
+    return this.ensureP;
+  }
+
+  private async ensureOnce(): Promise<"sandbox" | "host"> {
+    const s = await this.support();
+
+    if (s.state !== "ready") {
+      if (this.config.required) {
+        throw new Error(`sandbox.required is set, but the sandbox is not available: ${supportReason(s)}`);
+      }
+
+      this.unavailable(s);
+
+      return "host";
+    }
+
+    for (;;) {
+      try {
+        await this.start();
+
+        return "sandbox";
+      } catch (err) {
+        const reason    = (err as Error).message;
+        const allowHost = !this.config.required;
+        const choice    = this.onStartFailure ? await this.onStartFailure(reason, allowHost) : "stop";
+
+        if (choice === "retry") {
+          continue;
+        }
+
+        if (choice === "host" && allowHost) {
+          this.sessionOff = true;
+          this.setState("off");
+          this.opts.notify("Sandbox off for this session: agents run on the host.");
+
+          return "host";
+        }
+
+        throw new Error(`The sandbox did not start: ${reason}`);
+      }
+    }
+  }
+
+  /**
+   * Create, rebuild or start the sandbox, and provision it. The sandbox is rebuilt when its folders
+   * or settings no longer match, unless another MultiFox window is using it.
+   */
+  async start(): Promise<void> {
+    const backend = this.opts.backend;
+
+    this.setState("starting");
+
+    try {
+      this.register();
+      this.owned = true;
+
+      let info: VmInfo | undefined = await backend.status(this.name);
+      const want                   = this.mounts();
+
+      const differs =
+        !!info && (!this.mountsMatch(info.mounts, want) || this.record()?.fingerprint !== this.fingerprint());
+
+      if (info && differs) {
+        if (this.otherOwners().length) {
+          this.stale = true;
+
+          this.opts.notify(
+            "The workspaces or sandbox settings changed, but another MultiFox window uses the sandbox: it keeps its old folders until all windows close.",
+          );
+        } else {
+          this.opts.notify(
+            "The workspaces or sandbox settings changed: rebuilding the sandbox (your files stay; packages installed inside it are lost).",
+          );
+
+          await backend.rm(this.name);
+
+          info = undefined;
+        }
+      }
+
+      if (!info) {
+        this.prepareHost();
+
+        const mounts = this.mounts();
+
+        await backend.create({
+          name: this.name,
+          mounts,
+          template:    this.config.template ?? undefined,
+          denyNetwork: this.config.network.deny,
+        });
+        await backend.allowNetwork(this.name, this.config.network.allow);
+
+        const record: CreateRecord = {
+          name:        this.name,
+          fingerprint: this.fingerprint(),
+          mounts,
+          createdAt: Date.now(),
+        };
+
+        writeJson(this.recordFile, record);
+        this.stale = false;
+      } else if (info.state !== "running") {
+        await backend.start(this.name);
+      }
+
+      await this.provision();
+
+      this.setState("running");
+    } catch (err) {
+      this.setState("error", (err as Error).message);
+
+      throw err;
+    }
+  }
+
+  /** Install Node and the Copilot runtime into the guest once (a stamp file records the versions). */
+  private async provision(): Promise<void> {
+    const backend = this.opts.backend;
+
+    const look = await backend.exec(this.name, [
+      "sh",
+      "-c",
+      'echo "$HOME"; uname -m; cat "$HOME/.local/mfox/stamp.json" 2>/dev/null || true',
+    ]);
+
+    if (look.code !== 0) {
+      throw new Error(`the sandbox does not answer (${look.stderr.trim() || `exit ${look.code}`})`);
+    }
+
+    const [home = "/home/agent", machine = "", stampText = ""] = look.stdout.split(/\r?\n/);
+    const arch = /^(aarch64|arm64)$/.test(machine.trim()) ? "arm64" : "x64";
+    const spec = this.opts.provision === undefined ? defaultProvision() : this.opts.provision;
+
+    if (spec) {
+      let stamp: Partial<ProvisionSpec> = {};
+
+      try {
+        stamp = JSON.parse(stampText) as ProvisionSpec;
+      } catch {
+        stamp = {};
+      }
+
+      if (stamp.node !== spec.node || stamp.copilot !== spec.copilot) {
+        this.opts.notify("Setting up the sandbox: installing Node and the Copilot runtime (first start only)…");
+
+        const r = await backend.exec(this.name, ["sh", "-c", PROVISION_SCRIPT], {
+          env:       [`MFOX_NODE=${spec.node}`, `MFOX_COPILOT=${spec.copilot}`],
+          timeoutMs: 10 * 60_000,
+        });
+
+        if (r.code !== 0) {
+          throw new Error(
+            `installing Node/Copilot in the sandbox failed: ${(r.stderr || r.stdout).trim().split("\n").slice(-2).join(" ") || `exit ${r.code}`}`,
+          );
+        }
+      }
+    }
+
+    const base = `${home}/.local/mfox`;
+
+    this.guest = {
+      home,
+      node: `${base}/node/bin/node`,
+      copilotRuntime:
+        spec && spec.copilot
+          ? `${base}/copilot/node_modules/@github/copilot-sdk-linux-${arch}/prebuilds/linux-${arch}/copilot-runtime`
+          : "",
+    };
+  }
+
+  /** A long-lived process inside the sandbox; it is ended when the sandbox stops or MultiFox exits. */
+  spawn(argv: string[], opts: ExecOptions = {}): SandboxProcess {
+    const p = this.opts.backend.spawn(this.name, argv, { ...opts, env: [...this.envArgs(), ...(opts.env ?? [])] });
+
+    this.procs.add(p);
+    void p.exited.then(() => this.procs.delete(p));
+
+    return p;
+  }
+
+  private async killProcs(): Promise<void> {
+    await Promise.all([...this.procs].map((p) => p.kill().catch(() => undefined)));
+
+    this.procs.clear();
+  }
+
+  /** The workspaces changed: the running sandbox still has the old folders. */
+  workspacesChanged(): void {
+    if (!this.active || this.stale) {
+      return;
+    }
+
+    void this.opts.backend
+      .status(this.name)
+      .then((info) => {
+        if (info && !this.mountsMatch(info.mounts)) {
+          this.stale = true;
+
+          this.opts.notify(
+            "The workspaces changed; the sandbox still has the old folders. It is rebuilt with the new ones when MultiFox starts next (or now: multifox sandbox rebuild).",
+          );
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  /** Stop the sandbox now (other windows' agents lose it too). */
+  async stop(): Promise<void> {
+    await this.killProcs();
+    await this.opts.backend.stop(this.name);
+
+    this.setState("stopped");
+  }
+
+  /** Delete the sandbox; host files are kept. */
+  async remove(): Promise<void> {
+    await this.killProcs();
+
+    if (await this.opts.backend.status(this.name)) {
+      await this.opts.backend.rm(this.name);
+    }
+
+    this.guest = undefined;
+    this.setState(this.enabled ? "stopped" : "off");
+  }
+
+  /** Remove and create again with the current workspaces. */
+  async rebuild(): Promise<void> {
+    await this.remove();
+    await this.start();
+  }
+
+  /**
+   * MultiFox closes: end its processes and, when no other window uses the sandbox, apply
+   * `onExit` (stop by default).
+   */
+  async shutdown(): Promise<void> {
+    if (!this.owned) {
+      return;
+    }
+
+    this.owned = false;
+
+    await this.killProcs();
+
+    this.release();
+
+    if (this.otherOwners().length) {
+      return;
+    }
+
+    try {
+      if (this.config.onExit === "stop") {
+        await this.opts.backend.stop(this.name);
+      } else if (this.config.onExit === "remove") {
+        await this.opts.backend.rm(this.name);
+      }
+    } catch {
+      // already stopped or gone
+    }
+
+    this.setState("stopped");
+  }
+
+  /** In the `exit` event (nothing can be awaited): stop it from a detached process. */
+  exitFallback(): void {
+    if (!this.owned) {
+      return;
+    }
+
+    this.owned = false;
+    this.release();
+
+    if (!this.otherOwners().length && this.config.onExit !== "keep") {
+      this.opts.backend.stopDetached(this.name);
+    }
+  }
+
+  /**
+   * A MultiFox that was killed could not stop its sandbox. When the lock names no live window and
+   * sandbox mode is off now, stop it (with sandbox mode on it is reused at first use).
+   */
+  async reconcile(): Promise<"none" | "stopped" | "kept"> {
+    if (!existsSync(this.lockFile)) {
+      return "none";
+    }
+
+    const live = this.readLock().filter((p) => this.alive(p));
+
+    this.writeLock(live);
+
+    if (live.length) {
+      return "kept";
+    }
+
+    const info = await this.opts.backend.status(this.name);
+
+    if (!info || info.state !== "running") {
+      return "none";
+    }
+
+    if (this.enabled || this.config.onExit === "keep") {
+      return "kept";
+    }
+
+    await this.opts.backend.stop(this.name);
+
+    this.opts.notify(`Stopped sandbox ${this.name}, left running by an earlier MultiFox session.`);
+
+    return "stopped";
+  }
+
+  /** One line for notices and `multifox status`. */
+  describe(): string {
+    return this._state === "unavailable" || this._state === "error"
+      ? `sandbox: ${this._state} (${this.error ?? "unknown"})`
+      : `sandbox: ${this._state}`;
+  }
+}
+
+function depth(dir: string): number {
+  return resolve(dir).split(sep).filter(Boolean).length;
+}

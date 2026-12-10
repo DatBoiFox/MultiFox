@@ -35,6 +35,7 @@ import { resolveProviderRef } from "../registry/providers";
 import { authStatuses } from "../auth";
 import { modeLabel, nextMode } from "../commands/modes";
 import { loadRailState, saveRailState } from "./rail-state";
+import { sandboxFailurePrompt } from "../commands/sandbox";
 
 export interface AppProps {
   manager: AgentManager;
@@ -76,6 +77,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const [selected, setSelected]         = useState(0);
   const [showThinking, setShowThinking] = useState(false);
   const [wizard, setWizard]             = useState<WizardState>();
+  const wizardRef                       = useRef<WizardState>(undefined);
+
+  wizardRef.current = wizard;
 
   // Agent rail: undefined follows the terminal width; Ctrl+B sets it explicitly.
   const [saved]                         = useState(() => loadRailState(manager.paths.project.state));
@@ -270,7 +274,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       activeAgentId: () => (viewRef.current.kind === "session" ? viewRef.current.agentId : undefined),
       notify,
       startWizard: (spec) => {
-        setWizard({ spec, index: 0, answers: {} });
+        wizardRef.current?.spec.onCancel?.();
+        wizardRef.current = { spec, index: 0, answers: {} };
+        setWizard(wizardRef.current);
         setLine(emptyLine);
       },
       pick: (spec) => {
@@ -303,6 +309,16 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const viewRef = useRef(view);
 
   viewRef.current = view;
+
+  // Sandbox mode: a sandbox that does not start asks what to do (retry, host, stop).
+  useEffect(() => {
+    manager.sandbox.onStartFailure = (reason, allowHost) =>
+      new Promise((answer) => ui.startWizard(sandboxFailurePrompt(reason, allowHost, answer)));
+
+    return () => {
+      manager.sandbox.onStartFailure = undefined;
+    };
+  }, [manager, ui]);
 
   const ctx: CommandContext = useMemo(() => ({ manager, ui, reload }), [manager, ui, reload]);
 
@@ -801,6 +817,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
 
     if (key.escape) {
       if (wizard) {
+        wizard.spec.onCancel?.();
         setWizard(undefined);
 
         return notify("Cancelled", "warn");

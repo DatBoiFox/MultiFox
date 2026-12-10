@@ -259,9 +259,46 @@ export const ConfigSchema = z.object({
       autoArchiveMinutes: z.number().min(0).default(30),
     })
     .default({ autoArchiveMinutes: 30 }),
+  sandbox: z
+    .object({
+      /** Run agents inside a sandbox (one microVM per project). CLI --sandbox / --no-sandbox. */
+      enabled: z.boolean().default(false),
+
+      /** Never run agents unsandboxed: they refuse to start when the sandbox is unavailable. Global config only. */
+      required: z.boolean().default(false),
+      backend:  z.enum(["sbx"]).default("sbx"),
+
+      /** Container image with the tools preinstalled, instead of the default kit. */
+      template: z.string().nullable().default(null),
+      network: z
+        .object({
+          /** Hosts this project's sandbox may reach on top of the global sbx policy. */
+          allow: z.array(z.string()).default([]),
+
+          /** Hosts this project's sandbox may not reach. */
+          deny: z.array(z.string()).default([]),
+        })
+        .default({ allow: [], deny: [] }),
+
+      /** Host environment variables passed into the sandbox (visible to agents there). */
+      env: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "an environment variable name")).default([]),
+
+      /** What happens to the sandbox when MultiFox closes: stop it, remove it, or keep it running. */
+      onExit: z.enum(["stop", "remove", "keep"]).default("stop"),
+    })
+    .default({
+      enabled:  false,
+      required: false,
+      backend:  "sbx",
+      template: null,
+      network:  { allow: [], deny: [] },
+      env:      [],
+      onExit:   "stop",
+    }),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
+export type SandboxConfig = Config["sandbox"];
 
 export const SkillFrontmatterSchema = z.object({
   name:        z.string(),

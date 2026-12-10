@@ -59,6 +59,48 @@ function capUntrustedLimits(projectRaw: Record<string, unknown>, globalRaw: unkn
   projectRaw.limits = own;
 }
 
+/**
+ * The project's `sandbox` block, cut to what it may set. `required` is global only. Until the
+ * project is trusted it may only make things stricter: turn the sandbox on and deny hosts, never
+ * turn it off, allow hosts, pass env or pick an image.
+ */
+export function projectSandbox(
+  raw: unknown,
+  trusted: boolean,
+  globalRaw: unknown = {},
+): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+
+  const { required: _global, ...own } = raw as Record<string, unknown>;
+
+  const denyOf = (v: unknown): unknown[] => {
+    const d = (v as { network?: { deny?: unknown } } | undefined)?.network?.deny;
+
+    return Array.isArray(d) ? d : [];
+  };
+
+  // Deny lists add up: a project never drops a host the global config denies.
+  const deny                         = [...new Set([...denyOf((globalRaw as { sandbox?: unknown })?.sandbox), ...denyOf(own)])];
+  const network                      = { ...(trusted && isObject(own.network) ? own.network : {}), ...(deny.length ? { deny } : {}) };
+  const out: Record<string, unknown> = trusted ? { ...own } : {};
+
+  if (!trusted && own.enabled === true) {
+    out.enabled = true;
+  }
+
+  if (Object.keys(network).length) {
+    out.network = network;
+  } else {
+    delete out.network;
+  }
+
+  return out;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 /** Merge order: built-in defaults <- global <- project <- CLI overrides. */
 export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {}): LoadedConfig {
   const paths     = resolvePaths(cwd);
@@ -77,6 +119,14 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
 
   if (!paths.trusted) {
     capUntrustedLimits(projectRaw, globalRaw);
+  }
+
+  const sandbox = projectSandbox(fileRaw.sandbox, !!paths.trusted, globalRaw);
+
+  if (sandbox) {
+    projectRaw.sandbox = sandbox;
+  } else {
+    delete projectRaw.sandbox;
   }
 
   const merged = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);

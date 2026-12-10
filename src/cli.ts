@@ -21,6 +21,9 @@ import { tokenize } from "./commands/parse";
 import type { AgentSnapshot, PermissionMode, TranscriptEntry } from "./core/types";
 import type { AgentRuntime } from "./core/agent-runtime";
 import { formatDuration, formatTokens, progressBar } from "./tui/theme";
+import { onShutdown, runShutdown } from "./core/shutdown";
+import { formatSupport } from "./sandbox/support";
+import { SANDBOX_PREFIX } from "./sandbox/manager";
 
 const program = new Command();
 
@@ -41,6 +44,8 @@ program
   .option("--ascii", "force ASCII icons")
   .option("--no-alt-screen", "render in the main terminal buffer")
   .option("--no-mouse", "keyboard only (keeps the terminal's own click-drag selection)")
+  .option("--sandbox", "run agents in the project's sandbox (sbx microVM) for this run")
+  .option("--no-sandbox", "do not use the sandbox for this run")
   .option(
     "--add-dir <dir>",
     "another working folder for all agents for this run, e.g. a sibling repo (repeat for more)",
@@ -94,6 +99,11 @@ function overrides(opts: Record<string, unknown>): Partial<Config> {
 
   if (opts.ascii) {
     o.icons = "ascii";
+  }
+
+  if (typeof opts.sandbox === "boolean") {
+    // Deep-merged over the loaded config, so the other sandbox settings stay.
+    o.sandbox = { enabled: opts.sandbox } as Config["sandbox"];
   }
 
   return o;
@@ -201,6 +211,11 @@ program.action(async () => {
     await manager.shutdown();
   };
 
+  onShutdown(shutdown, () => manager.sandbox.exitFallback());
+
+  // Support check and leftovers from a killed session, in the background (startup is not slowed).
+  void manager.sandbox.startupCheck();
+
   const altScreen = opts.altScreen !== false;
   const useMouse  = opts.mouse !== false && loaded.config.mouse && Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
@@ -238,7 +253,7 @@ program.action(async () => {
 
   disableMouse?.();
 
-  await shutdown();
+  await runShutdown();
 
   process.exit(0);
 });
@@ -317,17 +332,39 @@ program
   .option("--yolo", "auto-approve every tool call")
   .option("--auto-edits", "auto-approve file edits (shell still denied)")
   .option("--json", "print events as JSON lines")
+  .option("--allow-no-sandbox", "if the sandbox fails to start, run on the host instead of stopping")
   .action(
     async (
       agentRef: string,
       promptParts: string[],
-      o: { model?: string; mode?: string; worktree?: boolean; yolo?: boolean; autoEdits?: boolean; json?: boolean },
+      o: {
+        model?: string;
+        mode?: string;
+        worktree?: boolean;
+        yolo?: boolean;
+        autoEdits?: boolean;
+        json?: boolean;
+        allowNoSandbox?: boolean;
+      },
     ) => {
       const { config, paths: p }        = loadConfig(cwd(), overrides(globalOpts()));
       const manager                     = new AgentManager(config, p, cwd());
       const permissions: PermissionMode = o.yolo ? "yolo" : o.autoEdits ? "auto-edits" : config.permissions;
 
       addDirs(manager, (line) => console.error(line));
+      manager.on("notify", (m: string) => console.error(m));
+
+      onShutdown(
+        () => manager.shutdown(),
+        () => manager.sandbox.exitFallback(),
+      );
+
+      // Headless: nobody to ask, so a failed sandbox start stops the run unless --allow-no-sandbox.
+      manager.sandbox.onStartFailure = async (reason, allowHost) => {
+        console.error(`✖ The sandbox did not start: ${reason}`);
+
+        return o.allowNoSandbox && allowHost ? "host" : "stop";
+      };
 
       // Headless: anything that still needs approval is denied (there is nobody to ask).
       manager.on("permission", (req: { agentId: string; toolName: string; outside?: string }) => {
@@ -403,7 +440,7 @@ program
       leadId = lead.id;
 
       if (lead.state === "error") {
-        await manager.shutdown();
+        await runShutdown();
 
         process.exit(1);
       }
@@ -425,7 +462,7 @@ program
 
       const failed = lead.snapshot().state === "error";
 
-      await manager.shutdown();
+      await runShutdown();
 
       process.exit(failed ? 1 : 0);
     },
@@ -587,6 +624,212 @@ workspace
   .command("migrate")
   .description("move additionalDirectories from .multifox/config.yaml into workspaces.json")
   .action(() => withWorkspaces((m) => m.migrateConfigDirs()));
+
+// ── sandbox ───────────────────────────────────────────────────────────
+const sandbox = program
+  .command("sandbox")
+  .description("the project's sandbox (sbx microVM): status, doctor, start, stop, rebuild, rm, shell, ls");
+
+/** A manager for sandbox commands (no session state, no agents). */
+async function withSandbox(fn: (m: AgentManager) => Promise<void> | void): Promise<void> {
+  const loaded = loadConfig(cwd(), overrides(globalOpts()));
+  const m      = new AgentManager(loaded.config, loaded.paths, cwd(), { persist: false });
+
+  m.on("notify", (line: string) => console.error(line));
+
+  try {
+    await fn(m);
+  } catch (err) {
+    console.error(`✖ ${(err as Error).message}`);
+    process.exitCode = 1;
+  } finally {
+    await m.shutdown();
+  }
+}
+
+/** The sbx backend of a manager, or a clear error when it cannot run here. */
+async function readySandbox(m: AgentManager): Promise<void> {
+  const s = await m.sandbox.support();
+
+  if (s.state !== "ready") {
+    throw new Error(formatSupport(s).join("\n"));
+  }
+}
+
+sandbox
+  .command("status", { isDefault: true })
+  .description("support status, sandbox mode, and this project's sandbox with its folders")
+  .action(() =>
+    withSandbox(async (m) => {
+      const s = await m.sandbox.support();
+      const c = m.config.sandbox;
+
+      console.log(formatSupport(s).join("\n"));
+
+      console.log(
+        `\nSandbox mode: ${c.enabled || c.required ? "on" : "off"}${c.required ? " (required)" : ""} · on exit: ${c.onExit}`,
+      );
+
+      console.log(`Sandbox:      ${m.sandbox.name}`);
+
+      if (s.state !== "ready") {
+        return;
+      }
+
+      const info = await m.sandbox.status();
+
+      console.log(`State:        ${info ? info.rawState : "not created"}`);
+      console.log("Folders:");
+
+      for (const mt of info?.mounts.length ? info.mounts : m.sandbox.mounts()) {
+        console.log(`  ${mt.readOnly ? "ro" : "rw"} ${cleanLabel(mt.host)}  →  ${m.sandbox.guestDir(mt.host) ?? "?"}`);
+      }
+
+      if (info && !m.sandbox.mountsMatch(info.mounts)) {
+        console.log("\n⚠ The workspaces changed since the sandbox was created: multifox sandbox rebuild");
+      }
+    }),
+  );
+
+sandbox
+  .command("doctor")
+  .description("check whether the sandbox can run here, and what to set up")
+  .action(() =>
+    withSandbox(async (m) => {
+      const s = await m.sandbox.support(true);
+
+      console.log(formatSupport(s).join("\n"));
+
+      if (s.state !== "ready") {
+        process.exitCode = 1;
+      }
+    }),
+  );
+
+sandbox
+  .command("ls")
+  .description("every MultiFox sandbox on this machine")
+  .action(() =>
+    withSandbox(async (m) => {
+      await readySandbox(m);
+
+      const all = await m.sandbox.backend.list(SANDBOX_PREFIX);
+
+      if (!all.length) {
+        return console.log("No MultiFox sandboxes.");
+      }
+
+      for (const vm of all) {
+        console.log(
+          `${vm.name === m.sandbox.name ? "*" : " "} ${vm.name.padEnd(18)} ${vm.rawState.padEnd(9)} ${cleanLabel(vm.mounts[0]?.host ?? "")}`,
+        );
+      }
+    }),
+  );
+
+sandbox
+  .command("start")
+  .description("create (or rebuild) and start this project's sandbox, and set it up")
+  .action(() =>
+    withSandbox(async (m) => {
+      await readySandbox(m);
+      await m.sandbox.start();
+
+      console.log(`Sandbox ${m.sandbox.name} is running. Stop it with: multifox sandbox stop`);
+
+      // Started by hand: it keeps running after this command (no owner window).
+      m.sandbox.detach();
+    }),
+  );
+
+sandbox
+  .command("stop")
+  .description("stop this project's sandbox (--all: every MultiFox sandbox)")
+  .option("--all", "every MultiFox sandbox on this machine")
+  .action((o: { all?: boolean }) =>
+    withSandbox(async (m) => {
+      await readySandbox(m);
+
+      const backend = m.sandbox.backend;
+      const names   = o.all ? (await backend.list(SANDBOX_PREFIX)).map((v) => v.name) : [m.sandbox.name];
+
+      for (const n of names) {
+        const info = await backend.status(n);
+
+        if (info?.state === "running") {
+          await backend.stop(n);
+
+          console.log(`Stopped ${n}`);
+        } else if (!o.all) {
+          console.log(info ? `${n} is not running` : `${n} does not exist`);
+        }
+      }
+    }),
+  );
+
+sandbox
+  .command("rm")
+  .alias("remove")
+  .description("delete this project's sandbox; files on the host are kept (--all: every MultiFox sandbox)")
+  .option("--all", "every MultiFox sandbox on this machine")
+  .action((o: { all?: boolean }) =>
+    withSandbox(async (m) => {
+      await readySandbox(m);
+
+      const backend = m.sandbox.backend;
+      const names   = o.all ? (await backend.list(SANDBOX_PREFIX)).map((v) => v.name) : [m.sandbox.name];
+
+      if (!o.all && !(await backend.status(m.sandbox.name))) {
+        return console.log(`${m.sandbox.name} does not exist`);
+      }
+
+      for (const n of names) {
+        await backend.rm(n);
+
+        console.log(`Removed ${n}`);
+      }
+    }),
+  );
+
+sandbox
+  .command("rebuild")
+  .description("delete and create this project's sandbox again with the current workspaces")
+  .action(() =>
+    withSandbox(async (m) => {
+      await readySandbox(m);
+
+      if (m.sandbox.otherOwners().length) {
+        throw new Error("A MultiFox window still uses this sandbox; close it first.");
+      }
+
+      await m.sandbox.rebuild();
+
+      console.log(`Rebuilt ${m.sandbox.name}.`);
+      m.sandbox.detach();
+    }),
+  );
+
+sandbox
+  .command("shell")
+  .description("open a shell inside this project's sandbox")
+  .action(() =>
+    withSandbox(async (m) => {
+      await readySandbox(m);
+
+      if (!(await m.sandbox.status())) {
+        throw new Error(`${m.sandbox.name} does not exist yet: multifox sandbox start`);
+      }
+
+      const { spawn } = await import("node:child_process");
+      const sh        = m.sandbox.backend.shellCommand(m.sandbox.name, m.sandbox.guestDir(cwd()));
+
+      const code = await new Promise<number>((r) =>
+        spawn(sh.command, sh.args, { stdio: "inherit" }).on("close", (c) => r(c ?? 0)),
+      );
+
+      process.exitCode = code;
+    }),
+  );
 
 // ── agent ─────────────────────────────────────────────────────────────
 const agent = program.command("agent").description("manage agent definitions");

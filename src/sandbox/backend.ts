@@ -1,0 +1,132 @@
+import type { Readable, Writable } from "node:stream";
+
+/**
+ * What MultiFox needs from a sandbox implementation. `sbx` (Docker Sandboxes, one microVM per
+ * project) is the only backend for now; a plain `docker` container backend comes
+ * later. Tests use a fake.
+ */
+
+export interface Mount {
+  /** Absolute host path (a folder, or a single file for read-only overlays). */
+  host: string;
+  readOnly: boolean;
+}
+
+export interface CreateSpec {
+  name: string;
+
+  /** Mounts in order: the first one is the guest's default working folder. */
+  mounts: Mount[];
+
+  /** Container image instead of the kit's default one (`sandbox.template`). */
+  template?: string;
+
+  /** Hosts denied to this sandbox only (`sandbox.network.deny`). */
+  denyNetwork: string[];
+}
+
+export type VmState = "running" | "stopped" | "other";
+
+export interface VmInfo {
+  name: string;
+  state: VmState;
+
+  /** The backend's own word for the state (shown as is when it is "other"). */
+  rawState: string;
+  mounts: Mount[];
+}
+
+export interface ExecOptions {
+  /** Guest working folder. */
+  cwd?: string;
+
+  /** `KEY=VALUE`, or a bare `KEY` to pass the host's value. Visible inside the sandbox. */
+  env?: string[];
+  input?: string;
+  timeoutMs?: number;
+}
+
+export interface ExecResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** A long-lived process inside the sandbox, with stdio piped to the host. */
+export interface SandboxProcess {
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  readonly stderr: Readable;
+
+  /** The process id inside the guest, once it is known. */
+  readonly guestPid: Promise<number | undefined>;
+
+  /** Exit code (null when it was ended by a signal). */
+  readonly exited: Promise<number | null>;
+
+  /**
+   * End it inside the guest. Killing the host-side `sbx exec` does not reach the guest process,
+   * so this goes through its guest pid (TERM, then KILL).
+   */
+  kill(): Promise<void>;
+}
+
+export type SupportState = "ready" | "setup" | "unsupported";
+
+export interface SetupStep {
+  label: string;
+
+  /** The exact command for this system, when there is one. */
+  command?: string;
+
+  /** Needs an administrator (or sudo). */
+  admin?: boolean;
+}
+
+export interface SupportResult {
+  state: SupportState;
+  backend: "sbx";
+
+  /** e.g. "sbx 0.56.0, microVM". */
+  summary?: string;
+
+  /** Why the sandbox cannot run here (state "unsupported"). */
+  reason?: string;
+
+  /** What is still missing (state "setup"). */
+  steps: SetupStep[];
+
+  /** Ready, but worth knowing (host integrations that are on, an untested distro, …). */
+  warnings: string[];
+}
+
+export interface SandboxBackend {
+  readonly kind: "sbx";
+
+  /** Whether the sandbox can run here, and what is missing if not. */
+  support(): Promise<SupportResult>;
+
+  /** Every sandbox of this backend whose name starts with `prefix`. */
+  list(prefix: string): Promise<VmInfo[]>;
+  status(name: string): Promise<VmInfo | undefined>;
+  create(spec: CreateSpec): Promise<void>;
+
+  /** Start a stopped sandbox (a no-op when it runs). */
+  start(name: string): Promise<void>;
+  exec(name: string, argv: string[], opts?: ExecOptions): Promise<ExecResult>;
+  spawn(name: string, argv: string[], opts?: ExecOptions): SandboxProcess;
+  stop(name: string): Promise<void>;
+  rm(name: string): Promise<void>;
+
+  /** Allow hosts for this sandbox only (`sandbox.network.allow`). */
+  allowNetwork(name: string, hosts: string[]): Promise<void>;
+
+  /**
+   * Stop it from a process that outlives MultiFox. For the `exit` event, the one place where
+   * nothing can be awaited.
+   */
+  stopDetached(name: string): void;
+
+  /** The command line for an interactive shell inside the sandbox. */
+  shellCommand(name: string, cwd?: string): { command: string; args: string[] };
+}

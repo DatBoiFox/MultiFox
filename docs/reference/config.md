@@ -35,6 +35,14 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `den.liveQuota` | string[] | `[]` |  |
 | `den.autoRefresh` | boolean | `true` |  |
 | `rail.autoArchiveMinutes` | number | `30` |  |
+| `sandbox.enabled` | boolean | `false` |  |
+| `sandbox.required` | boolean | `false` |  |
+| `sandbox.backend` | "sbx" | `"sbx"` |  |
+| `sandbox.template` | string \| null | `null` |  |
+| `sandbox.network.allow` | string[] | `[]` |  |
+| `sandbox.network.deny` | string[] | `[]` |  |
+| `sandbox.env` | string[] | `[]` |  |
+| `sandbox.onExit` | "stop" \| "remove" \| "keep" | `"stop"` |  |
 
 ## Agent definition
 

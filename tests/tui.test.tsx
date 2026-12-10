@@ -1588,4 +1588,72 @@ describe("Mouse", () => {
     expect(manager!.hasConfigDirs).toBe(false);
     expect(readFileSync(join(env!.project, ".multifox", "workspaces.json"), "utf8")).toContain("../api");
   });
+
+  it("answers the sandbox start-failure prompt by clicking an option", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, {
+      icons:           "ascii",
+      defaultProvider: "mock",
+      sandbox:         { enabled: true },
+    } as never);
+
+    let creates = 0;
+
+    const backend = {
+      kind:    "sbx" as const,
+      support: async () => ({ state: "ready" as const, backend: "sbx" as const, steps: [], warnings: [] }),
+      list:    async () => [],
+      status:  async () => undefined,
+      create: async () => {
+        creates++;
+
+        throw new Error("sbx create failed (1): disk full");
+      },
+      start: async () => undefined,
+      exec:  async () => ({ code: 0, stdout: "", stderr: "" }),
+      spawn: () => {
+        throw new Error("unused");
+      },
+      stop:         async () => undefined,
+      rm:           async () => undefined,
+      allowNetwork: async () => undefined,
+      stopDetached: () => undefined,
+      shellCommand: () => ({ command: "sbx", args: [] }),
+    };
+
+    manager = new AgentManager(config, paths, env.project, { sandboxBackend: backend, sandboxProvision: false });
+
+    const events = new EventEmitter();
+
+    const r = render(
+      <MouseProvider events={events}>
+        <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />
+      </MouseProvider>,
+    );
+
+    const click = async (text: string) => {
+      const lines = strip(r.lastFrame()!).split("\n");
+      const y     = lines.findIndex((l) => l.includes(text) && l.includes("options:"));
+
+      expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      events.emit("mouse", { kind: "down", button: "left", x: lines[y]!.indexOf(text), y });
+      await wait(40);
+    };
+
+    await wait(50);
+    r.stdin.write("/new mock");
+    await wait(30);
+    r.stdin.write("\r");
+    await wait(300);
+    expect(strip(r.lastFrame()!)).toContain("disk full");
+    await click("Retry");
+    await wait(300);
+    expect(creates).toBe(2);
+    await click("Run without sandbox for this session");
+    await wait(300);
+    expect(manager.sandbox.enabled).toBe(false);
+    expect(manager.list()[0]!.state).not.toBe("error");
+  });
 });
