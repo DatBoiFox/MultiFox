@@ -135,6 +135,22 @@ function inAllowList(name: string, allow: string[]): boolean {
   });
 }
 
+/**
+ * Only the variables the user named in `bash.env.allow` (not the default allowlist): what is worth
+ * carrying into the sandbox, whose own environment already has a PATH, a HOME and so on.
+ */
+export function namedEnv(allow: string[] | undefined, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined && allow?.length && inAllowList(k, allow)) {
+      out[k] = v;
+    }
+  }
+
+  return out;
+}
+
 /** Whether a variable passes the default allowlist (before the credential check). */
 export function isSafeEnvName(name: string): boolean {
   return SAFE_NAMES.has(name.toUpperCase()) || SAFE_PATTERNS.some((p) => p.test(name));

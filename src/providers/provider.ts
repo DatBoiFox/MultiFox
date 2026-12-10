@@ -3,6 +3,7 @@ import type { McpServerDef, ProviderDef } from "../config/schema";
 import type { ToolPolicy } from "./policy";
 import type { ProtectedRoots } from "../core/path-guard";
 import type { BashSettings } from "../core/env";
+import type { ToolHost } from "../sandbox/tool-host";
 
 export interface ProviderContext {
   agentId: string;
@@ -54,6 +55,12 @@ export interface ProviderContext {
   /** Cheaper model of the same provider for summaries (the `fast` alias), when there is one. */
   compactModel?: string;
   bash: BashSettings;
+
+  /**
+   * Where MultiFox's own tools do their work (file and shell tools, custom tools, stdio MCP servers):
+   * on this machine, or inside the project's sandbox. Absent means on this machine.
+   */
+  toolHost?: ToolHost;
 
   /** Ask the user (via the TUI) to approve a tool call. */
   requestPermission(toolName: string, input: unknown): Promise<boolean>;

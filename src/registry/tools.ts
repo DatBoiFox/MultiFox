@@ -1,13 +1,14 @@
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { z, type ZodRawShape } from "zod";
 import type { MultiFoxPaths } from "../config/paths";
 import type { PortableTool } from "../core/types";
 import { projectTrusted, projectTrustedNow, preservingTrust } from "../config/trust";
 import { HARNESS_TOOLS } from "../providers/policy";
-import { runShell } from "../providers/builtin-tools";
+import { formatShell } from "../providers/builtin-tools";
+import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 import { readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
 import { zodIssues } from "./frontmatter";
 import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
@@ -260,63 +261,35 @@ export function renderCommand(
   );
 }
 
-export interface ToolHost {
+export interface CustomToolContext {
   cwd: string;
   agentName: string;
   bash: BashSettings;
+
+  /** Where the tools run: on this machine (default) or inside the sandbox. */
+  host?: ToolHost;
 }
 
-function shellTool(def: ToolDef, host: ToolHost): PortableTool {
+function shellTool(def: ToolDef, ctx: CustomToolContext): PortableTool {
+  const host = ctx.host ?? localToolHost;
+
   return {
     name:        def.name,
     description: def.description,
     shape:       shapeOf(def.args ?? {}),
     custom:      true,
     async handler(input) {
-      const { command, env } = renderCommand(def, input ?? {}, host.bash.shell);
+      // Rendered for the shell that runs it: in the sandbox that is bash, whatever the host uses.
+      const shell            = host.shellFor(ctx.bash.shell, "agent");
+      const { command, env } = renderCommand(def, input ?? {}, shell);
+      const timeoutMs        = def.timeoutMs ?? ctx.bash.timeoutMs;
 
-      return runShell(command, host.cwd, host.bash.shell, def.timeoutMs ?? host.bash.timeoutMs, host.bash, env);
+      return formatShell(
+        await host.shell({ command, cwd: ctx.cwd, shell, timeoutMs, bash: ctx.bash, extra: env }),
+        timeoutMs,
+      );
     },
   };
-}
-
-/**
- * A script tool's `inputSchema` is either a zod object, or a plain map of
- * `{ arg: "string" | "number" | "boolean" }` where a trailing `?` makes the argument optional.
- */
-function scriptShape(schema: unknown): ZodRawShape {
-  if (!schema || typeof schema !== "object") {
-    return {};
-  }
-
-  const s = schema as { shape?: unknown };
-
-  if (s.shape && typeof s.shape === "object") {
-    return s.shape as ZodRawShape;
-  }
-
-  const shape: Record<string, z.ZodTypeAny> = {};
-
-  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
-    if (typeof v === "string") {
-      const optional = v.endsWith("?");
-      const type     = v.replace(/\?$/, "");
-
-      if (!["string", "number", "boolean"].includes(type)) {
-        throw new Error(`inputSchema.${k}: unknown type '${v}'`);
-      }
-
-      const base = type === "number" ? z.number() : type === "boolean" ? z.boolean() : z.string();
-
-      shape[k] = optional ? base.optional() : base;
-    } else if (v && typeof (v as { safeParse?: unknown }).safeParse === "function") {
-      shape[k] = v as z.ZodTypeAny;
-    } else {
-      throw new Error(`inputSchema.${k}: use a zod type or "string" | "number" | "boolean"`);
-    }
-  }
-
-  return shape;
 }
 
 /**
@@ -373,7 +346,7 @@ export function outsideImports(file: string, toolsRoot: string): string[] {
   return bad;
 }
 
-async function scriptTool(def: ToolDef, host: ToolHost, toolsRoot?: string): Promise<PortableTool> {
+async function scriptTool(def: ToolDef, ctx: CustomToolContext, toolsRoot?: string): Promise<PortableTool> {
   if (toolsRoot) {
     const bad = outsideImports(def.file, toolsRoot);
 
@@ -384,38 +357,22 @@ async function scriptTool(def: ToolDef, host: ToolHost, toolsRoot?: string): Pro
     }
   }
 
-  // The mtime in the URL makes an edited file load fresh instead of the cached module.
-  const url = `${pathToFileURL(def.file).href}?v=${statSync(def.file).mtimeMs}`;
-  const mod = (await import(url)) as Record<string, unknown>;
-  const exp = (mod.default && typeof mod.default === "object" ? mod.default : mod) as Record<string, unknown>;
-
-  if (typeof exp.run !== "function") {
-    throw new Error("must export `run(args, ctx)` (as default export or named export)");
-  }
-
-  if (typeof exp.description !== "string" || !exp.description) {
-    throw new Error("must export a `description` so the agent knows when to call it");
-  }
-
-  const run = exp.run as (args: unknown, ctx: { cwd: string; agent: string }) => unknown;
+  // In sandbox mode the module is imported inside the sandbox, never in MultiFox itself.
+  const script = await (ctx.host ?? localToolHost).loadScript(def.file);
 
   return {
     name:        def.name,
-    description: exp.description,
-    shape:       scriptShape(exp.inputSchema),
+    description: script.description,
+    shape:       script.shape,
     custom:      true,
-    async handler(input) {
-      const out = await run(input ?? {}, { cwd: host.cwd, agent: host.agentName });
-
-      return typeof out === "string" ? out : (JSON.stringify(out ?? "") ?? "");
-    },
+    handler:     (input) => script.run(input ?? {}, { cwd: ctx.cwd, agent: ctx.agentName }),
   };
 }
 
 /** Turn the tool files into tools an agent can call. A tool that fails to load is reported, not fatal. */
 export async function buildCustomTools(
   paths: MultiFoxPaths,
-  host: ToolHost,
+  host: CustomToolContext,
   only?: string[],
 ): Promise<{ tools: PortableTool[]; problems: string[] }> {
   const tools: PortableTool[] = [];

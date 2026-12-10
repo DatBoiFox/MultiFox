@@ -5,6 +5,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { McpServerDef } from "../config/schema";
 import { envOptions, scrubbedEnv, type BashSettings } from "../core/env";
 import { truncate } from "../providers/portable";
+import type { ToolHost } from "../sandbox/tool-host";
 
 export interface McpTool {
   /** Name exposed to the model: mcp__<server>__<tool> */
@@ -46,18 +47,22 @@ export class McpPool {
   readonly tools: McpTool[] = [];
   readonly errors: string[] = [];
 
-  /** `bash` is the bash config: a stdio server gets the allowlisted environment plus its own `env:`, no other credentials. */
+  /**
+   * `bash` is the bash config: a stdio server gets the allowlisted environment plus its own `env:`,
+   * no other credentials. With a sandbox `host`, stdio servers run inside the sandbox.
+   */
   static async connect(
     servers: Record<string, McpServerDef>,
     cwd: string,
     bash?: Pick<BashSettings, "passSecrets" | "env">,
+    host?: ToolHost,
   ): Promise<McpPool> {
     const pool = new McpPool();
 
     await Promise.all(
       Object.entries(servers).map(async ([name, def]) => {
         try {
-          await pool.add(name, def, cwd, bash);
+          await pool.add(name, def, cwd, bash, host);
         } catch (err) {
           pool.errors.push(`${name}: ${(err as Error).message}`);
         }
@@ -72,10 +77,13 @@ export class McpPool {
     def: McpServerDef,
     cwd: string,
     bash?: Pick<BashSettings, "passSecrets" | "env">,
+    host?: ToolHost,
   ): Promise<void> {
     const client = new Client({ name: "multifox", version: "0.1.0" });
 
-    if ("command" in def) {
+    if ("command" in def && host?.stdioTransport) {
+      await client.connect(host.stdioTransport({ command: def.command, args: def.args, env: def.env }, cwd));
+    } else if ("command" in def) {
       await client.connect(
         new StdioClientTransport({
           command: def.command,

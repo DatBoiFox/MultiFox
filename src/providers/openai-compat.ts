@@ -450,7 +450,7 @@ ${mcpCatalog(mcpTools)}`,
 export const openAICompatAdapter: ProviderAdapter = {
   type: "openai-compat",
   async createSession(ctx) {
-    const mcp = await McpPool.connect(ctx.mcpServers, ctx.cwd, ctx.bash);
+    const mcp = await McpPool.connect(ctx.mcpServers, ctx.cwd, ctx.bash, ctx.toolHost);
 
     for (const e of mcp.errors) {
       ctx.notice?.(`⚠ MCP server failed to connect: ${e}`);

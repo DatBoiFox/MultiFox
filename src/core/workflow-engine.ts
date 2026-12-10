@@ -1,12 +1,11 @@
 import { EventEmitter } from "node:events";
-import { exec } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readdirSync, renameSync } from "node:fs";
 import { z } from "zod";
 import { join } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
 import { projectTrustedNow } from "../config/trust";
-import { shellEnv } from "../providers/builtin-tools";
+import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 import type { BashSettings } from "../core/env";
 import { readJson, writeJson, existsSync, ensureDir } from "../registry/fs-utils";
 import {
@@ -16,7 +15,6 @@ import {
   render,
   renderGraph,
   renderShell,
-  stepShell,
   stepKind,
   validateWorkflow,
   type EvalContext,
@@ -85,6 +83,12 @@ export interface WorkflowHost {
 
   /** The bash config: which environment variables shell steps get. */
   bash?: Pick<BashSettings, "passSecrets" | "env">;
+
+  /**
+   * Where `run:` steps run: on this machine, or inside the sandbox when sandbox mode is on. Rejects
+   * when the step must not run (`sandbox.required` without a sandbox). Absent means on this machine.
+   */
+  toolHost?(): Promise<ToolHost>;
 }
 
 const StepOutputSchema = z.object({
@@ -185,25 +189,26 @@ function merge(parts: StepOutput[]): StepOutput {
   };
 }
 
-function runShell(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<StepOutput> {
-  return new Promise((resolve) => {
-    exec(
-      command,
-      { cwd, env, shell: stepShell(), timeout: SHELL_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
-      (err, stdout, stderr) => {
-        const out  = `${stdout}${stderr ? `\n${stderr}` : ""}`.trim();
-        const tail = out.length > SUMMARY_CHARS ? `…${out.slice(-SUMMARY_CHARS)}` : out;
-        const code = err ? ((err as { code?: number }).code ?? 1) : 0;
+async function runShell(
+  host: ToolHost,
+  command: string,
+  cwd: string,
+  shell: string,
+  bash: WorkflowHost["bash"],
+  extra: Record<string, string>,
+): Promise<StepOutput> {
+  const r      = await host.shell({ command, cwd, shell, timeoutMs: SHELL_TIMEOUT_MS, bash, extra });
+  const out    = r.output.trim();
+  const tail   = out.length > SUMMARY_CHARS ? `…${out.slice(-SUMMARY_CHARS)}` : out;
+  const failed = r.code !== 0 || r.timedOut || !!r.error;
+  const why    = r.error ? `failed to start: ${r.error}` : r.timedOut ? "timed out" : `exit ${r.code ?? "killed"}`;
 
-        resolve({
-          status:    err ? "failed" : "ok",
-          summary:   err ? `exit ${code}${tail ? `\n${tail}` : ""}` : tail || "(no output)",
-          findings:  [],
-          artifacts: [],
-        });
-      },
-    );
-  });
+  return {
+    status:    failed ? "failed" : "ok",
+    summary:   failed ? `${why}${tail ? `\n${tail}` : ""}` : tail || "(no output)",
+    findings:  [],
+    artifacts: [],
+  };
 }
 
 /**
@@ -801,14 +806,23 @@ export class WorkflowEngine extends EventEmitter {
 
     if (step.run) {
       let line: { command: string; env: Record<string, string> };
+      let host: ToolHost;
 
       try {
-        line = renderShell(step.run, ctx);
+        host = this.host.toolHost ? await this.host.toolHost() : localToolHost;
       } catch (e) {
         return { status: "failed", summary: (e as Error).message, findings: [], artifacts: [] };
       }
 
-      return runShell(line.command, this.host.cwd, shellEnv(this.host.bash, line.env));
+      const shell = host.shellFor(undefined, "step");
+
+      try {
+        line = renderShell(step.run, ctx, shell);
+      } catch (e) {
+        return { status: "failed", summary: (e as Error).message, findings: [], artifacts: [] };
+      }
+
+      return runShell(host, line.command, this.host.cwd, shell, this.host.bash, line.env);
     }
 
     const before = step.needs.map((n) => [n, run.steps[n]!.output] as const).filter(([, o]) => o && o.summary);

@@ -51,6 +51,7 @@ import { listWorkflows } from "../registry/workflows";
 import { SandboxManager, type ProvisionSpec } from "../sandbox/manager";
 import { SbxBackend } from "../sandbox/sbx";
 import type { SandboxBackend } from "../sandbox/backend";
+import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 
 export interface SpawnOptions {
   /** Agent template name, or a provider ref like "claude", "ollama:llama3.3". */
@@ -187,7 +188,10 @@ export class AgentManager extends EventEmitter {
         get bash() {
           return self.config.bash;
         },
-        notify:   (m) => this.notify(m),
+        notify: (m) => this.notify(m),
+
+        // `run:` steps go into the sandbox too when sandbox mode is on.
+        toolHost: () => this.toolHostFor(),
         hasAgent: (n) => !!this.agentDef(n) || !!resolveProviderRef(this.paths, n),
         hasMode:  (n) => !!getMode(this.paths, n),
         runAgent: async (req) => {
@@ -975,12 +979,23 @@ ${note}`
       runtime.system(`Starting the sandbox ${this.sandbox.name}…`);
     }
 
-    if ((await this.sandbox.ensure()) === "sandbox") {
-      // The sandbox is managed, but providers do not run in it yet.
-      runtime.system(
-        `⚠ The sandbox ${this.sandbox.name} is running, but agents do not run inside it yet: ${runtime.name} runs on the host.`,
-      );
+    if ((await this.sandbox.ensure()) !== "sandbox") {
+      return;
     }
+
+    const type = resolveProviderRef(this.paths, runtime.providerName)?.def.type;
+
+    // Claude and Copilot bring their own runtime, which moves into the sandbox in later phases.
+    runtime.system(
+      type === "claude" || type === "copilot"
+        ? `⚠ Sandbox ${this.sandbox.name}: ${runtime.name}'s custom tools run inside it, but the ${type === "claude" ? "Claude Code" : "Copilot"} runtime itself (its file and shell tools, its MCP servers) still runs on the host.`
+        : `🔒 Sandbox ${this.sandbox.name}: ${runtime.name}'s file and shell tools, custom tools and MCP servers run inside it.`,
+    );
+  }
+
+  /** Where an agent's tools run: in the sandbox when sandbox mode is on and it runs, else here. */
+  private async toolHostFor(): Promise<ToolHost> {
+    return (await this.sandbox.ensure()) === "sandbox" ? this.sandbox.toolHost() : localToolHost;
   }
 
   /** The model's window, cut down to the agent's budget (helpers in a team). */
@@ -1015,9 +1030,10 @@ ${note}`
     runtime.contextShare =
       ref.def.type === "openai-compat" && spec.role === "helper" && share > 0 && share < 1 ? share : 1;
 
-    const adapter = await getAdapter(ref.def.type);
-    const mgr     = this;
-    const custom  = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash });
+    const adapter  = await getAdapter(ref.def.type);
+    const mgr      = this;
+    const toolHost = await this.toolHostFor();
+    const custom   = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash, host: toolHost });
 
     for (const p of custom.problems) {
       runtime.system(`⚠ ${p}`);
@@ -1083,6 +1099,7 @@ ${note}`
       sessionDir:    runtime.sessionDir,
       compactModel:  this.compactModelFor(ref.name),
       bash:          this.config.bash,
+      toolHost,
       requestPermission: (toolName, input) => {
         // A call that reaches outside the working folders is asked every time: never an "always".
         const roots   = this.protectedRootsFor(runtime);

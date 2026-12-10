@@ -493,7 +493,10 @@ describe("SandboxManager", () => {
     // no overlays inside a read-only workspace
     expect(mounts.filter(([h]) => String(h).startsWith(real("libs")))).toHaveLength(1);
     expect(existsSync(join(e.project, ".claude"))).toBe(true);
-    expect(a.transcript.map((t) => t.text).join("\n")).toMatch(/agents do not run inside it yet/);
+
+    expect(a.transcript.map((t) => t.text).join("\n")).toMatch(
+      /file and shell tools, custom tools and MCP servers run inside it/,
+    );
   });
 
   it("reuses a running sandbox, starts a stopped one and rebuilds one with other folders", async () => {

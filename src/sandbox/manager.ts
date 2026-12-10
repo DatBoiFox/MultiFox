@@ -7,7 +7,8 @@ import type { SandboxConfig } from "../config/schema";
 import type { Workspace } from "../config/workspaces";
 import { readJson, writeJson } from "../registry/fs-utils";
 import type { Mount, SandboxBackend, SandboxProcess, ExecOptions, SupportResult, VmInfo } from "./backend";
-import { toGuest } from "./paths";
+import { toGuest, toHost } from "./paths";
+import { SandboxToolHost } from "./tool-host";
 import { supportReason } from "./support";
 
 /**
@@ -15,8 +16,9 @@ import { supportReason } from "./support";
  * on it). It is created from the workspaces list on first use and rebuilt when the folders change,
  * provisioned with Node and the Copilot runtime, and stopped when the last MultiFox window closes.
  *
- * The sandbox starts and is managed, but agents do not run inside it
- * yet. BYOM tools, Claude and Copilot move in later (through `spawn` and `guestDir`).
+ * MultiFox's own tools (BYOM file and shell tools, custom tools, workflow `run:` steps, stdio MCP
+ * servers of BYOM agents) run inside it through `toolHost()`. Claude and
+ * Copilot move in later (through `spawn` and `guestDir`).
  */
 
 export type SandboxState = "off" | "unavailable" | "starting" | "running" | "stopped" | "error";
@@ -168,6 +170,7 @@ export class SandboxManager extends EventEmitter {
   private stale = false;
   private noticed = false;
   private procs = new Set<SandboxProcess>();
+  private tools?: SandboxToolHost;
   private readonly pid: number;
   private readonly alive: (pid: number) => boolean;
   private readonly platform: NodeJS.Platform;
@@ -267,6 +270,28 @@ export class SandboxManager extends EventEmitter {
   /** The folder of a host path inside the guest. */
   guestDir(hostDir: string): string | undefined {
     return toGuest(hostDir, this.platform);
+  }
+
+  /**
+   * Where agent tools run in sandbox mode. One tool runner serves all agents of this window; it is
+   * started on first use and again after the sandbox was stopped or rebuilt.
+   */
+  toolHost(): SandboxToolHost {
+    this.tools ??= new SandboxToolHost({
+      start: async () => {
+        if ((await this.ensure()) !== "sandbox" || !this.guest) {
+          throw new Error("the sandbox is not running (sandbox mode was turned off for this session)");
+        }
+
+        return this.guest;
+      },
+      spawn:   (argv, opts) => this.spawn(argv, opts),
+      mounts:  () => this.record()?.mounts ?? this.mounts(),
+      toGuest: (p) => toGuest(p, this.platform),
+      toHost:  (p) => toHost(p, this.platform),
+    });
+
+    return this.tools;
   }
 
   /** `-e` entries for `sandbox.env`. */
