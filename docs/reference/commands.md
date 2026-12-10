@@ -281,6 +281,12 @@ Trust this project's .multifox config (MCP servers, providers, agent permissions
 
 The folders agents may use (.multifox/workspaces.json): add, remove, edit, read-only or read-write Aliases: `/workspaces`, `/ws`.
 
+### /sandbox
+
+`/sandbox [status | on | off | start | stop | restart | rebuild | rm | shell | check] [--yes]`
+
+The project's sandbox (sbx microVM): state, folders, start/stop/rebuild, shell, sandbox mode on/off Aliases: `/sbx`.
+
 ### /add-dir
 
 `/add-dir <folder> [--ro] [--save | --save-global]`

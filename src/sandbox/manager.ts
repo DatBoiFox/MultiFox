@@ -159,8 +159,14 @@ export class SandboxManager extends EventEmitter {
   /** Guest paths, once provisioned. */
   guest?: GuestLayout;
 
-  /** Set by "run without sandbox for this session". */
-  private sessionOff = false;
+  /**
+   * Sandbox mode for this session only (`/sandbox on|off`, "run without sandbox for this
+   * session"); undefined follows the config.
+   */
+  private sessionMode?: boolean;
+
+  /** When the sandbox last came up (for the panel's uptime). */
+  startedAt?: number;
   private supportP?: Promise<SupportResult>;
   private ensureP?: Promise<"sandbox" | "host">;
 
@@ -216,9 +222,45 @@ export class SandboxManager extends EventEmitter {
     return this.opts.config();
   }
 
-  /** Sandbox mode is on: in config (or forced by `required`) and not turned off for this session. */
+  /** Sandbox mode is on: forced by `required`, else this session's choice, else the config. */
   get enabled(): boolean {
-    return (this.config.enabled || this.config.required) && !this.sessionOff;
+    return this.config.required || (this.sessionMode ?? this.config.enabled);
+  }
+
+  /** Sandbox mode was set for this session (differs from what the config says). */
+  get sessionOverride(): boolean | undefined {
+    return this.sessionMode;
+  }
+
+  /**
+   * The state the badge and the panel show: "off" while sandbox mode is off, and "stopped" while
+   * it is on but the sandbox has not been started yet.
+   */
+  get displayState(): SandboxState {
+    if (!this.enabled) {
+      return "off";
+    }
+
+    return this._state === "off" ? "stopped" : this._state;
+  }
+
+  /**
+   * Turn sandbox mode on or off for this session. Moving the agents is the caller's job
+   * (AgentManager.setSandboxMode). Turning it off is refused with `sandbox.required`.
+   */
+  setMode(on: boolean): void {
+    if (!on && this.config.required) {
+      throw new Error("sandbox.required is set in your global config, so sandbox mode cannot be turned off");
+    }
+
+    this.sessionMode = on === (this.config.enabled || this.config.required) ? undefined : on;
+    this.noticed     = false;
+
+    if (!on) {
+      this.setState("off");
+    } else if (this._state === "off") {
+      this.emit("change", this._state);
+    }
   }
 
   /** The agents of this window use the sandbox right now. */
@@ -235,6 +277,18 @@ export class SandboxManager extends EventEmitter {
         steps:    [{ label: `The sandbox check failed: ${err.message}`, command: "sbx diagnose" }],
         warnings: [],
       }));
+
+      if (refresh) {
+        // Set up meanwhile: the badge no longer says "unavailable" (the next agent start uses it).
+        void this.supportP.then((s) => {
+          if (s.state === "ready" && this._state === "unavailable") {
+            this.noticed = false;
+            this.setState("off");
+          } else {
+            this.emit("change", this._state);
+          }
+        });
+      }
     }
 
     return this.supportP;
@@ -506,7 +560,7 @@ export class SandboxManager extends EventEmitter {
         }
 
         if (choice === "host" && allowHost) {
-          this.sessionOff = true;
+          this.sessionMode = false;
           this.setState("off");
           this.opts.notify("Sandbox off for this session: agents run on the host.");
 
@@ -583,6 +637,7 @@ export class SandboxManager extends EventEmitter {
 
       await this.provision();
 
+      this.startedAt = Date.now();
       this.setState("running");
     } catch (err) {
       this.setState("error", (err as Error).message);
@@ -675,19 +730,73 @@ export class SandboxManager extends EventEmitter {
           this.stale = true;
 
           this.opts.notify(
-            "The workspaces changed; the sandbox still has the old folders. It is rebuilt with the new ones when MultiFox starts next (or now: multifox sandbox rebuild).",
+            "The workspaces changed; the sandbox still has the old folders. Rebuild it with /sandbox rebuild (or it is rebuilt when MultiFox starts next).",
           );
+
+          this.emit("stale");
         }
       })
       .catch(() => undefined);
   }
 
+  /** The sandbox runs with folders that no longer match the workspaces. */
+  get isStale(): boolean {
+    return this.stale;
+  }
+
   /** Stop the sandbox now (other windows' agents lose it too). */
   async stop(): Promise<void> {
     await this.killProcs();
-    await this.opts.backend.stop(this.name);
 
-    this.setState("stopped");
+    if ((await this.opts.backend.status(this.name))?.state === "running") {
+      await this.opts.backend.stop(this.name);
+    }
+
+    this.startedAt = undefined;
+    this.setState(this.enabled ? "stopped" : "off");
+  }
+
+  /** Stop and start again (same folders; a rebuild is `rebuild()`). */
+  async restart(): Promise<void> {
+    await this.stop();
+    await this.start();
+  }
+
+  /**
+   * Look whether the sandbox this window uses still runs (it can be stopped from outside, e.g. by
+   * `sbx stop`, or crash). Returns true when it was lost: its processes are gone, the state is
+   * "stopped", and a "lost" event says so. Cheap when the sandbox is not in use.
+   */
+  async poll(): Promise<boolean> {
+    if (!this.active) {
+      return false;
+    }
+
+    let info: VmInfo | undefined;
+
+    try {
+      info = await this.opts.backend.status(this.name);
+    } catch {
+      return false; // sbx itself did not answer: try again at the next poll
+    }
+
+    if (info?.state === "running" || !this.active) {
+      return false;
+    }
+
+    this.startedAt = undefined;
+
+    if (!info) {
+      this.guest = undefined;
+    }
+
+    // Listeners pause the agents first, so ending their processes is not taken for an error.
+    this.setState("stopped", info ? "stopped from outside MultiFox" : "removed from outside MultiFox");
+    this.emit("lost", this.error);
+
+    await this.killProcs();
+
+    return true;
   }
 
   /** Delete the sandbox; host files are kept. */
@@ -698,12 +807,18 @@ export class SandboxManager extends EventEmitter {
       await this.opts.backend.rm(this.name);
     }
 
-    this.guest = undefined;
+    this.guest     = undefined;
+    this.startedAt = undefined;
+    this.stale     = false;
     this.setState(this.enabled ? "stopped" : "off");
   }
 
   /** Remove and create again with the current workspaces. */
   async rebuild(): Promise<void> {
+    if (this.otherOwners().length) {
+      throw new Error("Another MultiFox window uses this sandbox; close it first, then rebuild.");
+    }
+
     await this.remove();
     await this.start();
   }
@@ -737,7 +852,8 @@ export class SandboxManager extends EventEmitter {
       // already stopped or gone
     }
 
-    this.setState("stopped");
+    this.startedAt = undefined;
+    this.setState(this.enabled ? "stopped" : "off");
   }
 
   /** In the `exit` event (nothing can be awaited): stop it from a detached process. */

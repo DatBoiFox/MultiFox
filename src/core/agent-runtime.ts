@@ -96,6 +96,15 @@ export class AgentRuntime extends EventEmitter {
   modeNote?: string;
 
   session?: ProviderSession;
+
+  /** The provider session (or, for BYOM agents, its tools) runs inside the project's sandbox. */
+  sandboxed = false;
+
+  /**
+   * Why the agent has no session right now (e.g. "sandbox stopped"). Its history is kept and
+   * messages wait in the queue until the manager gives it a session again.
+   */
+  paused?: string;
   private queue: Array<{ prompt: string; from: string }> = [];
 
   /**
@@ -241,7 +250,32 @@ export class AgentRuntime extends EventEmitter {
 
   attach(session: ProviderSession): void {
     this.session = session;
+    this.paused  = undefined;
     this.setState("idle");
+
+    // Messages that arrived while the agent was paused.
+    if (this.queue.length) {
+      void this.pump();
+    }
+  }
+
+  /**
+   * End the provider session but keep the agent: the turn in flight is cancelled, the history
+   * stays, and the agent waits for a new session (sandbox stopped, or moving between the host and
+   * the sandbox). Messages sent meanwhile wait in the queue.
+   */
+  async pause(reason: string): Promise<void> {
+    const session = this.session;
+
+    this.session = undefined;
+    this.paused  = reason;
+
+    if (session) {
+      await session.interrupt().catch(() => undefined);
+      await session.close().catch(() => undefined);
+    }
+
+    this.setState("idle", `paused: ${reason}`);
   }
 
   /** Queue a prompt and return; waitForIdle() resolves with the result. */
@@ -284,10 +318,12 @@ export class AgentRuntime extends EventEmitter {
     this.running = true;
 
     try {
-      while (this.queue.length) {
-        const item  = this.queue.shift()!;
-        let prompt  = item.prompt;
-        const inbox = this.beforeTurn?.();
+      // A paused agent has no session: the rest of the queue waits for the next one.
+      while (this.queue.length && this.session) {
+        const session = this.session;
+        const item    = this.queue.shift()!;
+        let prompt    = item.prompt;
+        const inbox   = this.beforeTurn?.();
 
         if (inbox) {
           prompt = `${inbox}\n\n${prompt}`;
@@ -318,7 +354,7 @@ export class AgentRuntime extends EventEmitter {
         this.setState("thinking");
 
         try {
-          await this.session.send(prompt);
+          await session.send(prompt);
 
           const reset = this.pendingReset;
 
@@ -342,7 +378,7 @@ export class AgentRuntime extends EventEmitter {
       this.running = false;
 
       if (this.state !== "error" && this.state !== "stopped") {
-        this.setState("idle");
+        this.setState("idle", this.paused ? `paused: ${this.paused}` : undefined);
       }
 
       const waiters = this.idleWaiters.splice(0);
@@ -418,6 +454,12 @@ export class AgentRuntime extends EventEmitter {
         this.emit("update");
         break;
       case "error":
+        // The session was ended on purpose (paused): its last words are not the agent's error.
+        if (this.paused) {
+          this.record({ ts: Date.now(), kind: "system", text: `turn cancelled (${ev.message})` });
+          break;
+        }
+
         this.record({ ts: Date.now(), kind: "error", text: ev.message });
         this.setState("error", ev.message);
         break;
@@ -509,6 +551,8 @@ export class AgentRuntime extends EventEmitter {
       group:             this.group,
       pinned:            this.pinned,
       archived:          this.archived,
+      sandboxed:         this.sandboxed || undefined,
+      paused:            this.paused,
     };
   }
 

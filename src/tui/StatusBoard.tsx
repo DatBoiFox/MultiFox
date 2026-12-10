@@ -95,10 +95,17 @@ export function StatusBoard({ agents, selected, iconMode, frame, width, nameOf, 
 
         const state = a.pendingPermission
           ? `${ascii ? "!" : "✋"} approve?`
-          : `${busy ? spin : stateBadge(a.state, iconMode)} ${a.state}`;
+          : a.paused
+            ? `${ascii ? "=" : "⏸"} paused`
+            : `${busy ? spin : stateBadge(a.state, iconMode)} ${a.state}`;
 
-        const task = a.detail && busy ? a.detail : (a.task ?? (a.parentId ? `helper of ${nameOf(a.parentId)}` : ""));
-        const ctx  = contextChip(a.contextTokens, a.contextWindow);
+        const task = a.paused
+          ? `waits: ${a.paused}`
+          : a.detail && busy
+            ? a.detail
+            : (a.task ?? (a.parentId ? `helper of ${nameOf(a.parentId)}` : ""));
+
+        const ctx = contextChip(a.contextTokens, a.contextWindow);
 
         return (
           <Clickable key={a.id} onClick={() => onSelect?.(i)} onDoubleClick={() => press?.("", { return: true })}>

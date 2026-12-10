@@ -1589,6 +1589,175 @@ describe("Mouse", () => {
     expect(readFileSync(join(env!.project, ".multifox", "workspaces.json"), "utf8")).toContain("../api");
   });
 
+  /** An App in sandbox mode with a fake sbx (state kept in `vms`). */
+  const sandboxSetup = async (
+    support: Record<string, unknown> = { state: "ready", summary: "sbx 0.56.0, microVM" },
+  ) => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, {
+      icons:           "ascii",
+      defaultProvider: "mock",
+      sandbox:         { enabled: true },
+    } as never);
+
+    const vms = new Map<string, { state: "running" | "stopped"; mounts: never[] }>();
+
+    const backend = {
+      kind:    "sbx" as const,
+      support: async () => ({ backend: "sbx" as const, steps: [], warnings: [], ...support }) as never,
+      list:    async () => [...vms].map(([name, v]) => ({ name, state: v.state, rawState: v.state, mounts: v.mounts })),
+      status: async (name: string) => {
+        const v = vms.get(name);
+
+        return v && { name, state: v.state, rawState: v.state, mounts: v.mounts };
+      },
+      create: async (spec: { name: string }) => void vms.set(spec.name, { state: "running", mounts: [] }),
+      start:  async (name: string) => void (vms.get(name)!.state = "running"),
+      exec:   async () => ({ code: 0, stdout: "/home/agent\nx86_64\n", stderr: "" }),
+      spawn: () => {
+        throw new Error("unused");
+      },
+      stop: async (name: string) => {
+        const v = vms.get(name);
+
+        if (v) {
+          v.state = "stopped";
+        }
+      },
+      rm:           async (name: string) => void vms.delete(name),
+      allowNetwork: async () => undefined,
+      stopDetached: () => undefined,
+      execCommand:  () => ({ command: "sbx", args: [] }),
+      shellCommand: () => ({ command: "sbx", args: [] }),
+    };
+
+    manager = new AgentManager(config, paths, env.project, { sandboxBackend: backend, sandboxProvision: false });
+
+    const events = new EventEmitter();
+
+    const r = render(
+      <MouseProvider events={events}>
+        <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />
+      </MouseProvider>,
+    );
+
+    const click = async (text: string, on = text) => {
+      const lines = strip(r.lastFrame()!).split("\n");
+      const y     = lines.findIndex((l) => l.includes(text) && l.includes(on));
+
+      expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      events.emit("mouse", { kind: "down", button: "left", x: lines[y]!.indexOf(text), y });
+      await wait(60);
+    };
+
+    await wait(50);
+
+    return { ...r, click, vms };
+  };
+
+  it("opens the sandbox panel from the badge and starts, stops and turns off the sandbox by clicking", async () => {
+    const { lastFrame, stdin, click } = await sandboxSetup();
+
+    expect(strip(lastFrame()!)).toContain("sandbox: stopped");
+    await click("sandbox: stopped");
+    await wait(100);
+    expect(strip(lastFrame()!)).toContain("Sandbox available (sbx 0.56.0, microVM)");
+    await click("start", "restart");
+    await wait(200);
+    expect(manager!.sandbox.state).toBe("running");
+    expect(strip(lastFrame()!)).toContain("sandbox: running");
+
+    // An agent in the sandbox: the rail marks it, and stopping asks first.
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(300);
+    expect(manager!.list()[0]!.sandboxed).toBe(true);
+    expect(strip(lastFrame()!)).toMatch(/mock\S* #/);
+    stdin.write("/sandbox");
+    await wait(30);
+    stdin.write("\r");
+    await wait(150);
+    await click("stop", "restart");
+    expect(strip(lastFrame()!)).toContain("1 agent is running in the sandbox, stop it?");
+    await click("yes", "no");
+    await wait(200);
+    expect(manager!.list()[0]!.paused).toBe("sandbox stopped");
+    expect(strip(lastFrame()!)).toContain("paused");
+    expect(strip(lastFrame()!)).toContain("sandbox: stopped");
+
+    await click("turn sandbox mode off");
+    expect(strip(lastFrame()!)).toContain("Turn sandbox mode off for this session?");
+    await click("yes", "no");
+    await wait(300);
+    expect(manager!.sandbox.enabled).toBe(false);
+    expect(manager!.list()[0]!.paused).toBeUndefined();
+    expect(manager!.list()[0]!.sandboxed).toBe(false);
+  });
+
+  it("asks how to go on when a message goes to an agent paused by a stopped sandbox", async () => {
+    const { lastFrame, stdin, click } = await sandboxSetup();
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(300);
+    await manager!.stopSandbox();
+    await wait(50);
+    stdin.write("hello there");
+    await wait(30);
+    stdin.write("\r");
+    await wait(100);
+    expect(strip(lastFrame()!)).toContain("waits for the sandbox");
+    await click("Start sandbox", "options:");
+    await wait(400);
+
+    const a = manager!.list()[0]!;
+
+    expect(a.paused).toBeUndefined();
+    expect(manager!.sandbox.state).toBe("running");
+    expect(a.transcript.some((t) => t.kind === "user" && t.text === "hello there")).toBe(true);
+  });
+
+  it("offers a rebuild when the workspaces change while the sandbox runs", async () => {
+    const { lastFrame, stdin, click } = await sandboxSetup();
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(300);
+    mkdirSync(join(env!.project, "..", "extra"));
+    manager!.addWorkspace({ path: join(env!.project, "..", "extra") }, { session: true });
+    await wait(100);
+    expect(strip(lastFrame()!)).toContain("The sandbox still has the old folders. Rebuild it now?");
+    await click("Rebuild now", "options:");
+    await wait(400);
+    expect(manager!.sandbox.state).toBe("running");
+    expect(manager!.sandbox.isStale).toBe(false);
+    expect(manager!.list()[0]!.sandboxed && !manager!.list()[0]!.paused).toBe(true);
+  });
+
+  it("shows setup steps when sbx is not ready and offers a clicked command", async () => {
+    const { lastFrame, stdin, click } = await sandboxSetup({
+      state: "setup",
+      steps: [{ label: "Install sbx", command: "winget install -h Docker.sbx" }],
+    });
+
+    stdin.write("/sandbox");
+    await wait(30);
+    stdin.write("\r");
+    await wait(150);
+    expect(strip(lastFrame()!)).toContain("Sandbox can run here, but needs setup");
+    expect(strip(lastFrame()!)).not.toContain("s start");
+    await click("winget install -h Docker.sbx");
+    expect(strip(lastFrame()!)).toContain("Run: winget install -h Docker.sbx");
+    await click("check again");
+    await wait(50);
+    expect(strip(lastFrame()!)).toContain("cannot run here yet");
+  });
+
   it("answers the sandbox start-failure prompt by clicking an option", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });

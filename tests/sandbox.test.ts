@@ -16,6 +16,7 @@ import {
   type HostInfo,
 } from "../src/sandbox/support";
 import { createArgs, execArgs, withPid } from "../src/sandbox/sbx";
+import { terminalLaunch } from "../src/sandbox/terminal";
 import { defaultProvision, sandboxName, type FailureChoice } from "../src/sandbox/manager";
 import { sandboxFailurePrompt, ON_HOST, RETRY, STOP } from "../src/commands/sandbox";
 import type {
@@ -824,5 +825,194 @@ describe("shutdown handler", () => {
     expect(Date.now() - t0).toBeLessThan(1000);
     off();
     off2();
+  });
+});
+
+describe("sandbox controls (/sandbox panel and command)", () => {
+  it("shows off/stopped/running as the badge state and turns sandbox mode on and off for the session", async () => {
+    project();
+
+    const b = new FakeBackend();
+    const m = open(b);
+
+    expect(m.sandbox.displayState).toBe("off");
+    m.sandbox.setMode(true);
+    expect(m.sandbox.enabled).toBe(true);
+    expect(m.sandbox.sessionOverride).toBe(true);
+    expect(m.sandbox.displayState).toBe("stopped");
+    m.sandbox.setMode(false);
+    expect(m.sandbox.sessionOverride).toBeUndefined();
+    expect(m.sandbox.displayState).toBe("off");
+  });
+
+  it("refuses to turn sandbox mode off when sandbox.required is set", () => {
+    project({ global: "sandbox:\n  required: true\n" });
+
+    const m = open(new FakeBackend());
+
+    expect(() => m.sandbox.setMode(false)).toThrow(/required/);
+    expect(m.sandbox.enabled).toBe(true);
+  });
+
+  it("pauses the agents of a stopped sandbox, keeps their messages, and resumes them on start", async () => {
+    project();
+
+    const b = new FakeBackend();
+    const m = open(b, ON);
+    const a = await m.spawn({});
+
+    expect(a.sandboxed).toBe(true);
+    expect(a.snapshot().sandboxed).toBe(true);
+    expect(m.sandboxAgents().map((x) => x.id)).toEqual([a.id]);
+
+    const msg = await m.stopSandbox();
+
+    expect(msg).toMatch(/1 agent\(s\) paused/);
+    expect(b.vms.get(m.sandbox.name)!.state).toBe("stopped");
+    expect(a.paused).toBe("sandbox stopped");
+    expect(a.session).toBeUndefined();
+    expect(a.snapshot().detail).toBe("paused: sandbox stopped");
+    expect(m.sandbox.displayState).toBe("stopped");
+
+    // A message to a paused agent waits for the sandbox.
+    a.send("hello again");
+    expect(a.busy).toBe(true);
+
+    const started = await m.startSandbox();
+
+    expect(started).toMatch(/running · 1 agent\(s\) resumed/);
+    expect(a.paused).toBeUndefined();
+    expect(a.session).toBeDefined();
+    await a.waitForIdle();
+    expect(a.transcript.some((t) => t.kind === "assistant")).toBe(true);
+    expect(a.transcript.some((t) => t.kind === "system" && t.text.includes("Resumed in the sandbox"))).toBe(true);
+  });
+
+  it("moves running agents to the host and back when sandbox mode is switched", async () => {
+    project();
+
+    const b = new FakeBackend();
+    const m = open(b, ON);
+    const a = await m.spawn({});
+
+    expect(a.sandboxed).toBe(true);
+
+    const off = await m.setSandboxMode(false);
+
+    expect(off).toMatch(/off for this session · 1 agent\(s\) restarted on the host/);
+    expect(a.sandboxed).toBe(false);
+    expect(a.session).toBeDefined();
+    expect(b.vms.get(m.sandbox.name)!.state).toBe("stopped");
+    expect(m.sandbox.displayState).toBe("off");
+
+    const on = await m.setSandboxMode(true);
+
+    expect(on).toMatch(/1 agent\(s\) restarted in the sandbox/);
+    expect(a.sandboxed).toBe(true);
+    expect(m.sandbox.state).toBe("running");
+  });
+
+  it("notices a sandbox stopped from outside and pauses its agents", async () => {
+    project();
+
+    const b               = new FakeBackend();
+    const m               = open(b, ON);
+    const notes: string[] = [];
+
+    m.on("notify", (n: string) => notes.push(n));
+
+    const a = await m.spawn({});
+
+    expect(await m.pollSandbox()).toBe(false);
+    b.vms.get(m.sandbox.name)!.state = "stopped"; // sbx stop in another terminal
+    expect(await m.pollSandbox()).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(m.sandbox.state).toBe("stopped");
+    expect(m.sandbox.error).toBe("stopped from outside MultiFox");
+    expect(a.paused).toBe("sandbox stopped");
+    expect(a.state).not.toBe("error");
+    expect(notes.some((n) => n.includes("1 agent paused"))).toBe(true);
+  });
+
+  it("restarts and rebuilds the sandbox with its agents, and removes it with agents paused", async () => {
+    project();
+
+    const b = new FakeBackend();
+    const m = open(b, ON);
+    const a = await m.spawn({});
+
+    b.calls.length = 0;
+    expect(await m.restartSandbox()).toMatch(/running · 1 agent\(s\) resumed/);
+    expect(b.calls).toContain(`stop ${m.sandbox.name}`);
+    expect(b.calls).toContain(`start ${m.sandbox.name}`);
+    expect(a.sandboxed && !a.paused).toBe(true);
+
+    b.calls.length = 0;
+    expect(await m.rebuildSandbox()).toMatch(/rebuilt and is running/);
+    expect(b.calls).toContain(`rm ${m.sandbox.name}`);
+    expect(b.calls).toContain(`create ${m.sandbox.name}`);
+
+    expect(await m.removeSandbox()).toMatch(/Removed .* 1 agent\(s\) paused/);
+    expect(b.vms.has(m.sandbox.name)).toBe(false);
+    expect(a.paused).toBe("sandbox stopped");
+  });
+
+  it("refuses a rebuild while another MultiFox window uses the sandbox", async () => {
+    project();
+
+    const b  = new FakeBackend();
+    const m1 = open(b, ON, { pid: process.pid });
+    const m2 = open(b, ON, { pid: process.ppid });
+
+    await m1.spawn({});
+    await m2.spawn({});
+    await expect(m1.rebuildSandbox()).rejects.toThrow(/Another MultiFox window/);
+  });
+
+  it("emits stale when the workspaces change while the sandbox runs", async () => {
+    const e   = project();
+    const b   = new FakeBackend();
+    const m   = open(b, ON);
+    let stale = 0;
+
+    m.sandbox.on("stale", () => stale++);
+    await m.spawn({});
+    mkdirSync(join(e.project, "..", "extra"));
+    m.addWorkspace({ path: join(e.project, "..", "extra") }, { session: true });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(stale).toBe(1);
+    expect(m.sandbox.isStale).toBe(true);
+  });
+});
+
+describe("opening the sandbox shell in a new terminal", () => {
+  it("uses start on Windows, Terminal on macOS and the first terminal found on Linux", () => {
+    const win = terminalLaunch(
+      "C:\\Program Files\\sbx\\sbx.exe",
+      ["exec", "-it", "-w", "/d/my dir", "mfox-1", "bash"],
+      "win32",
+    );
+
+    expect(win!.verbatim).toBe(true);
+
+    expect(win!.args.at(-1)).toBe(
+      'start "MultiFox sandbox" "C:\\Program Files\\sbx\\sbx.exe" exec -it -w "/d/my dir" mfox-1 bash',
+    );
+
+    const mac = terminalLaunch("/usr/local/bin/sbx", ["exec", "-it", "mfox-1", "bash"], "darwin");
+
+    expect(mac!.command).toBe("osascript");
+    expect(mac!.args[1]).toContain('do script "/usr/local/bin/sbx exec -it mfox-1 bash"');
+
+    const linux = terminalLaunch("/usr/bin/sbx", ["exec", "-it", "mfox-1", "bash"], "linux", (n) =>
+      n === "gnome-terminal" ? "/usr/bin/gnome-terminal" : undefined,
+    );
+
+    expect(linux).toEqual({
+      command: "/usr/bin/gnome-terminal",
+      args:    ["--", "/usr/bin/sbx", "exec", "-it", "mfox-1", "bash"],
+    });
+
+    expect(terminalLaunch("/usr/bin/sbx", [], "linux", () => undefined)).toBeUndefined();
   });
 });

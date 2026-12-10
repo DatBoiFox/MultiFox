@@ -35,7 +35,9 @@ import { resolveProviderRef } from "../registry/providers";
 import { authStatuses } from "../auth";
 import { modeLabel, nextMode } from "../commands/modes";
 import { loadRailState, saveRailState } from "./rail-state";
-import { sandboxFailurePrompt } from "../commands/sandbox";
+import { pausedAgentPrompt, rebuildNowPrompt, sandboxFailurePrompt } from "../commands/sandbox";
+import { SandboxBadge, SandboxView } from "./SandboxPanel";
+import { copyToClipboard } from "./clipboard";
 
 export interface AppProps {
   manager: AgentManager;
@@ -322,6 +324,30 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
 
   const ctx: CommandContext = useMemo(() => ({ manager, ui, reload }), [manager, ui, reload]);
 
+  // Sandbox mode: notice a sandbox stopped or removed from outside (sbx stop, a crash) every ~10 s,
+  // and offer a rebuild when the workspaces change while it runs.
+  const sandboxOn = manager.sandbox.enabled;
+
+  useEffect(() => {
+    if (!sandboxOn) {
+      return;
+    }
+
+    const t = setInterval(() => void manager.pollSandbox().catch(() => undefined), 10_000);
+
+    return () => clearInterval(t);
+  }, [manager, sandboxOn]);
+
+  useEffect(() => {
+    const onStale = () => ui.startWizard(rebuildNowPrompt(ctx));
+
+    manager.sandbox.on("stale", onStale);
+
+    return () => {
+      manager.sandbox.off("stale", onStale);
+    };
+  }, [manager, ui, ctx]);
+
   const quit = () => {
     onExit();
     exit();
@@ -438,6 +464,13 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         setScroll(0);
       };
 
+      // Waiting for a stopped sandbox: start it, or go on without it, then send.
+      if (target.paused) {
+        const t = target;
+
+        return ui.startWizard(pausedAgentPrompt(ctx, t, () => sendNow(t)));
+      }
+
       const offer = topicOffer(manager, target, text, sendNow);
 
       if (offer) {
@@ -458,6 +491,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     view.kind === "den" ||
     view.kind === "help" ||
     view.kind === "workspaces" ||
+    view.kind === "sandbox" ||
     view.kind === "text";
 
   // The rail is where agents are picked: it opens by itself once there are agents; Ctrl+B gives it the keys or hides it.
@@ -1138,6 +1172,20 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         return;
       }
 
+      if (view.kind === "sandbox") {
+        const sub = { s: "start", x: "stop", r: "restart", b: "rebuild", d: "rm", o: "shell", c: "check" }[input];
+
+        if (sub) {
+          return runCmd(`/sandbox ${sub}`);
+        }
+
+        if (input === "m") {
+          return runCmd(`/sandbox ${manager.sandbox.enabled ? "off" : "on"}`);
+        }
+
+        return;
+      }
+
       if (view.kind === "den") {
         const r = dRows[selected];
 
@@ -1406,6 +1454,17 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       );
 
       break;
+    case "sandbox":
+      body = (
+        <SandboxView
+          manager={manager}
+          press={press}
+          now={Date.now()}
+          onCopy={(command) => notify(copyToClipboard(command) ? `Copied: ${command}` : `Run: ${command}`, "info")}
+        />
+      );
+
+      break;
     case "help":
       body = <HelpView fill={fill} />;
       break;
@@ -1606,6 +1665,12 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         <Clickable onClick={() => press("p", { ctrl: true })}>
           <Text color={theme.muted}>^P next model</Text>
         </Clickable>
+        {manager.sandbox.enabled || manager.sandbox.state !== "off" ? (
+          <>
+            <Text color={theme.muted}> · </Text>
+            <SandboxBadge state={manager.sandbox.displayState} onPress={() => setView({ kind: "sandbox" })} />
+          </>
+        ) : null}
       </Box>
     </Box>
   );

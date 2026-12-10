@@ -90,6 +90,7 @@ export function switcherMatches(agents: AgentSnapshot[], query: string, activeId
 const REASON: Record<Attention, { label: string; color: string }> = {
   approve: { label: "approve", color: theme.warn },
   error:   { label: "error", color: theme.err },
+  paused:  { label: "paused", color: theme.warn },
   new:     { label: "new", color: theme.info },
 };
 

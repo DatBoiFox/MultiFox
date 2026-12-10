@@ -17,12 +17,55 @@ safeguards are especially welcome. Examples include an agent that edits `.multif
 Claude/Copilot settings, a read or web request that skips approval, untrusted project files that take
 effect before `/trust`, or a credential that reaches an agent's shell or an MCP server.
 
+## Sandbox threat model
+
+Sandbox mode (`sandbox.enabled`, `/sandbox`) is an optional layer on top of the safeguards above. It
+runs agent execution in a Docker Sandboxes (`sbx`) microVM, one per project. MultiFox itself, its
+approvals and its policy checks stay on the host.
+
+**What it is for.** Containing what an agent or a tool does once a call has been allowed: an approved
+shell command, a `--yolo` agent, a malicious MCP server or package install, a prompt-injected agent. Inside
+the VM they can reach only:
+
+- the mounted workspaces. Read-only workspaces are enforced by the VM, also for shell commands, which
+  the host-side text checks cannot fully see. In read-write workspaces, `.git/hooks`, `.git/config`,
+  `.claude`, `.multifox` and `.github/workflows` are mounted read-only, because those run later on the
+  host;
+- the network allowed by the global sbx policy plus `sandbox.network.allow`, minus
+  `sandbox.network.deny`;
+- the environment variables MultiFox passes in.
+
+The rest of the host (home folder, SSH keys, other projects, keychains) is not mounted.
+
+**What it does not cover.**
+- **Read-write workspaces are still writable** from inside the VM, apart from the read-only parts listed
+  above. An agent can change source files that you later build or run on the host. Review changes as
+  usual.
+- **Credentials inside the VM.** Claude and Copilot logins are passed into the VM by name (`-e`), so they
+  sit in the environment of the runtime there. Claude Code scrubs them from its subprocesses, but a
+  process in the VM running as the same user could read them from `/proc`. Whether Copilot's shell tool
+  inherits its token is not verified yet. Variables you list in `sandbox.env` are visible to agents.
+- **sbx host integrations.** sbx turns on SSH-agent forwarding (the VM can sign with your SSH-agent
+  keys) and opening host URLs by default. `multifox sandbox doctor` warns about both; turn them off in
+  `sbx settings` when you don't need them.
+- **Network egress.** The VM reaches whatever the sbx policy allows. `balanced` still allows common
+  developer hosts, which an agent could use to send data out.
+- **Script tools and host-side code.** `.multifox/tools/*.ts` script tools are imported by the tool runner
+  inside the VM, but MultiFox's own process, the provider SDKs, and `multifox provider test` and the model
+  list run on the host.
+- **When the sandbox is off or unavailable**, agents run on the host as described elsewhere in this file.
+  An unsupported or unready system falls back to the host with a notice, unless `sandbox.required` is set
+  in your global config. A sandbox that fails to start never falls back silently: MultiFox asks first.
+  Headless runs stop instead, unless you pass `--allow-no-sandbox`.
+- **Isolation strength** is that of sbx's microVM. Escapes from it are out of scope for MultiFox, but
+  reports of ways MultiFox weakens it (extra mounts, leaked variables, paths mapped wrongly) are in scope.
+
 ## Known limitations
 
 These are design limits, not vulnerabilities. They are listed so you can decide what to trust.
 
-- **Script tools are not sandboxed.** A `.multifox/tools/*.ts` tool runs in the MultiFox process with
-  your user's full permissions. The only protection is the project trust gate: a project's tools do not
+- **Script tools are not sandboxed unless sandbox mode is on.** Without it, a `.multifox/tools/*.ts` tool
+  runs in the MultiFox process with your user's full permissions. The only protection is the project trust gate: a project's tools do not
   load until you run `/trust`, and editing them afterwards requires trusting again. Treat them like any
   script you run: read them first. A project script tool may only import packages and files inside
   `.multifox/tools/` (so trust pins everything it runs); imports built at run time are refused. That check
@@ -55,6 +98,6 @@ These are design limits, not vulnerabilities. They are listed so you can decide 
   runtimes runs without asking its host is outside MultiFox's control.
 - **Agents run with your privileges.** Permission modes and approvals limit what an agent does, but a
   `--yolo` agent or an approved shell command can do anything you can. Run untrusted projects in a
-  container or VM.
+  container or VM, or turn on sandbox mode (see "Sandbox threat model" above).
 - **Local only.** MultiFox opens no network listeners. It sends prompts and file contents you give an
   agent to the provider you chose; check that provider's data terms.

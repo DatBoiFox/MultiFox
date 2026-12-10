@@ -288,6 +288,22 @@ multifox workspace ls | add <path> [--name N] [--ro] [--primary] | rm <ws> | edi
 
 `/dirs` and `/remove-dir` still work and are the same as `/workspace` and `/workspace remove`. The older `additionalDirectories` key in config.yaml still works. Its folders are read-write, and the panel offers to move them into workspaces.json. Agents treat working folders like their own: reads, edits and commands there follow the permission mode. Their `.git`, `.claude`, `.multifox` and `.mcp.json` stay protected. Claude and Copilot agents are given every folder. Running agents pick up a change at their next tool call and are told in their next prompt.
 
+### Sandbox
+
+Sandbox mode runs what your agents execute inside a microVM, one per project, using Docker Sandboxes (`sbx`): BYOM tools, custom tools, workflow `run:` steps and stdio MCP servers, Claude Code and the Copilot runtime. The VM sees only your workspaces, with read-only ones mounted read-only. Approvals and MultiFox's own checks keep running on your machine. It needs Windows 11 (x64), macOS 14+ on Apple silicon, or Ubuntu 24.04+ with KVM; elsewhere MultiFox runs without it.
+
+```text
+/sandbox                  # the Sandbox panel: s start, x stop, r restart, b rebuild, d remove, o shell, m mode on/off, c check
+/sandbox on | off         # sandbox mode for this session; running agents restart in the new place (history kept)
+```
+
+```bash
+multifox --sandbox                                   # this run (config: sandbox.enabled: true)
+multifox sandbox status | doctor | ls | start | stop | rebuild | rm | shell
+```
+
+The `sandbox: running` badge in the status line opens the panel, and agents in the sandbox carry a 🔒 in the rail. When the sandbox stops, its agents pause with their history kept until you start it again or continue without it. See [docs/guides/sandbox.md](docs/guides/sandbox.md) for setup, config and limits.
+
 ### Permissions
 
 The permission mode decides which tool calls run without asking:
@@ -323,6 +339,7 @@ Answering an approval with "always" covers only that kind of call: a shell comma
   - Login tokens (`/login`) go to the OS keychain, or to an encrypted file with a random owner-only key if the keychain is unavailable. See [SECURITY.md](SECURITY.md) for limits.
 - **Terminal output.** Agent and tool output is stripped of escape sequences (except colours, and never the "concealed" style) before display, so a model cannot set your clipboard, plant links, hide text or move the cursor. The same goes for messages, task titles and progress notes agents write, approval prompts, `multifox status`, and names and errors from provider endpoints. This also applies in headless runs.
 - **Approvals.** See [Permissions](#permissions). Headless runs deny anything that would ask.
+- **Sandbox (optional).** With [sandbox mode](#sandbox) on, agent tools and the Claude/Copilot runtimes run in a microVM that mounts only the workspaces: read-only folders are enforced by the VM, also for shell commands, and `.git/hooks`, `.git/config`, `.claude`, `.multifox` and `.github/workflows` stay read-only inside it. A failed start never falls back to the host silently, and `sandbox.required` (global config only) refuses to run agents without it. See [SECURITY.md](SECURITY.md) for what it does and does not protect.
 
 ## Headless / scripting
 

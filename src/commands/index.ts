@@ -29,6 +29,7 @@ import { modeCommand } from "./modes";
 import { workflowCommand } from "./workflows";
 import { branchCommand, rewindCommand } from "./rewind";
 import { addDirCommand, dirsCommand, removeDirCommand, workspaceCommand } from "./workspace";
+import { sandboxCommand } from "./sandbox";
 import YAML from "yaml";
 import type { ProviderStatus } from "../usage/types";
 import { formatReset } from "../usage/resets";
@@ -1125,6 +1126,7 @@ export const commands: Command[] = [
     },
   },
   workspaceCommand,
+  sandboxCommand,
   addDirCommand,
   removeDirCommand,
   dirsCommand,

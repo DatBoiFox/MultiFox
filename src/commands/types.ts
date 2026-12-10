@@ -15,6 +15,7 @@ export type View =
   | { kind: "manage"; what: ManageKind }
   | { kind: "help" }
   | { kind: "workspaces" }
+  | { kind: "sandbox" }
   | { kind: "text"; title: string; text: string };
 
 /** One completion for a command argument, e.g. a model name for /model. */

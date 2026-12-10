@@ -53,6 +53,9 @@ import { SbxBackend } from "../sandbox/sbx";
 import type { SandboxBackend } from "../sandbox/backend";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 
+/** Why agents of a stopped sandbox wait. */
+export const SANDBOX_STOPPED = "sandbox stopped";
+
 export interface SpawnOptions {
   /** Agent template name, or a provider ref like "claude", "ollama:llama3.3". */
   agent?: string;
@@ -176,6 +179,15 @@ export class AgentManager extends EventEmitter {
     });
 
     this.sandbox.on("change", () => this.changed());
+
+    // Stopped from outside (sbx stop, a crash): its agents wait, with their histories, for it to run again.
+    this.sandbox.on("lost", (why?: string) => {
+      void this.pauseSandboxAgents().then((hit) =>
+        this.notify(
+          `The sandbox was ${why ?? "stopped"}${hit.length ? `: ${hit.length} agent${hit.length === 1 ? "" : "s"} paused` : ""}. /sandbox to start it again.`,
+        ),
+      );
+    });
 
     const self = this;
 
@@ -994,6 +1006,203 @@ ${note}`
     );
   }
 
+  // ── sandbox actions (the /sandbox panel and command) ────────────────
+  /** Live agents that run in the sandbox, or wait for it. */
+  sandboxAgents(): AgentRuntime[] {
+    return this.list().filter((a) => a.state !== "stopped" && (a.sandboxed || a.paused === SANDBOX_STOPPED));
+  }
+
+  /** Of those, the ones in the middle of a turn. */
+  busyInSandbox(): AgentRuntime[] {
+    return this.sandboxAgents().filter((a) => a.busy && !a.paused);
+  }
+
+  /** End the sessions of the agents in the sandbox; their histories stay and they wait for it. */
+  private async pauseSandboxAgents(reason = SANDBOX_STOPPED): Promise<AgentRuntime[]> {
+    const hit = this.list().filter((a) => a.sandboxed && a.session && a.state !== "stopped");
+
+    await Promise.all(
+      hit.map(async (a) => {
+        await a.pause(reason);
+
+        a.system(`⏸ Paused: ${reason}. The history is kept; it continues when the sandbox runs again (/sandbox).`);
+      }),
+    );
+
+    this.changed();
+
+    return hit;
+  }
+
+  /**
+   * Give agents a new provider session where agents run now (the sandbox or the host). Their
+   * MultiFox history stays; the provider's own session does not carry over, so the conversation
+   * so far goes into the next prompt as text. Returns what failed.
+   */
+  private async reopen(agents: AgentRuntime[], note: string): Promise<string[]> {
+    const failed: string[] = [];
+
+    for (const a of agents) {
+      try {
+        const ref = resolveProviderRef(this.paths, a.providerName);
+
+        if (!ref) {
+          throw new Error(`Unknown provider '${a.providerName}'`);
+        }
+
+        if (a.session) {
+          await a.pause("moving");
+        }
+
+        const session = await this.openSession(a, ref, a.model);
+        const info    = this.models.info(ref.name, a.model);
+
+        const handoff = buildHandoff(
+          a.transcript,
+          `${a.providerName}/${a.model}`,
+          info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS,
+        );
+
+        a.resetModelContext();
+        a.handoff = handoff.text ? withNotes(handoff.text, this.memory) : undefined;
+
+        // The new session has not heard about the mode yet.
+        if (a.mode) {
+          a.modeNote = `[MultiFox: you are in ${a.mode.name} mode${a.mode.description ? ` (${a.mode.description})` : ""}. The tool restrictions of this mode are enforced.${a.mode.prompt ? `\n\n${a.mode.prompt}` : ""}]`;
+        }
+
+        a.attach(session);
+
+        a.system(
+          `${note} ${a.sandboxed ? `in the sandbox ${this.sandbox.name}` : "on the host"}${handoff.text ? " · the conversation so far is carried over" : ""}`,
+        );
+      } catch (err) {
+        const msg = (err as Error).message;
+
+        failed.push(`${a.name}: ${msg}`);
+        a.paused = "could not restart";
+        a.setState("idle", "paused: could not restart");
+        a.system(`⚠ Could not restart: ${msg}. Try again with /sandbox start, or /sandbox off.`);
+      }
+    }
+
+    this.changed();
+
+    return failed;
+  }
+
+  private async resumePaused(): Promise<{ count: number; failed: string[] }> {
+    const paused = this.list().filter((a) => a.paused && a.state !== "stopped");
+
+    return { count: paused.length, failed: await this.reopen(paused, "▶ Resumed") };
+  }
+
+  private static summary(base: string, r: { count: number; failed: string[] }): string {
+    return [
+      base,
+      r.count - r.failed.length > 0 ? `${r.count - r.failed.length} agent(s) resumed` : "",
+      r.failed.length ? `⚠ not resumed: ${r.failed.join("; ")}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  /** Start the sandbox (sandbox mode must be on) and resume the agents that wait for it. */
+  async startSandbox(): Promise<string> {
+    if (!this.sandbox.enabled) {
+      throw new Error("Sandbox mode is off. Turn it on first: /sandbox on");
+    }
+
+    if ((await this.sandbox.ensure()) !== "sandbox") {
+      return "The sandbox is not available here; agents run on the host (see /sandbox)";
+    }
+
+    return AgentManager.summary(`Sandbox ${this.sandbox.name} is running`, await this.resumePaused());
+  }
+
+  /** Stop the sandbox; its agents are paused (histories kept) until it runs again. */
+  async stopSandbox(): Promise<string> {
+    const hit = await this.pauseSandboxAgents();
+
+    await this.sandbox.stop();
+
+    return `Stopped sandbox ${this.sandbox.name}${hit.length ? ` · ${hit.length} agent(s) paused` : ""}`;
+  }
+
+  /** Stop and start the sandbox; its agents get new sessions in it. */
+  async restartSandbox(): Promise<string> {
+    await this.pauseSandboxAgents();
+    await this.sandbox.stop();
+
+    return this.startSandbox();
+  }
+
+  /** Delete the sandbox and create it again with the current workspaces. */
+  async rebuildSandbox(): Promise<string> {
+    if (this.sandbox.otherOwners().length) {
+      throw new Error("Another MultiFox window uses this sandbox; close it first, then rebuild.");
+    }
+
+    await this.pauseSandboxAgents();
+    await this.sandbox.remove();
+
+    return this.sandbox.enabled
+      ? (await this.startSandbox()).replace("is running", "was rebuilt and is running")
+      : `Removed ${this.sandbox.name}; it is created again on first use`;
+  }
+
+  /** Delete the sandbox (host files are kept); its agents are paused. */
+  async removeSandbox(): Promise<string> {
+    const hit = await this.pauseSandboxAgents();
+
+    await this.sandbox.remove();
+
+    return `Removed sandbox ${this.sandbox.name} (files on the host are kept)${hit.length ? ` · ${hit.length} agent(s) paused` : ""}`;
+  }
+
+  /**
+   * Turn sandbox mode on or off for this session and move every live agent to the new place. Its
+   * MultiFox history stays; the provider's own session starts again there.
+   */
+  async setSandboxMode(on: boolean): Promise<string> {
+    if (on === this.sandbox.enabled) {
+      return `Sandbox mode is already ${on ? "on" : "off"}`;
+    }
+
+    this.sandbox.setMode(on);
+
+    const live = this.list().filter((a) => a.state !== "stopped" && (a.session || a.paused));
+
+    if (on) {
+      // Start it first: when it cannot run here, the agents stay where they are.
+      if ((await this.sandbox.ensure()) !== "sandbox") {
+        return this.sandbox.enabled
+          ? "Sandbox mode is on, but the sandbox is not available here: agents keep running on the host (see /sandbox)"
+          : "The sandbox did not start: sandbox mode stays off for this session";
+      }
+    } else {
+      await this.pauseSandboxAgents("moving to the host");
+      await this.sandbox.shutdown();
+    }
+
+    const move   = on ? live.filter((a) => !a.sandboxed || a.paused) : live.filter((a) => a.sandboxed || a.paused);
+    const failed = await this.reopen(move, "↻ Restarted");
+    const done   = move.length - failed.length;
+
+    return [
+      `Sandbox mode ${on ? "on" : "off"} for this session`,
+      done ? `${done} agent(s) restarted ${on ? "in the sandbox" : "on the host"}` : "",
+      failed.length ? `⚠ not restarted: ${failed.join("; ")}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  /** Look whether the sandbox still runs (the TUI calls this every few seconds while sandbox mode is on). */
+  pollSandbox(): Promise<boolean> {
+    return this.sandbox.poll();
+  }
+
   /** Where an agent's tools run: in the sandbox when sandbox mode is on and it runs, else here. */
   private async toolHostFor(): Promise<ToolHost> {
     return (await this.sandbox.ensure()) === "sandbox" ? this.sandbox.toolHost() : localToolHost;
@@ -1134,7 +1343,11 @@ ${note}`
       recordHeaders: (headers) => this.usage.recordHeaders(ref.name, headers),
     };
 
-    return adapter.createSession(ctx);
+    const session = await adapter.createSession(ctx);
+
+    runtime.sandboxed = toolHost.kind === "sandbox";
+
+    return session;
   }
 
   /**

@@ -30,7 +30,7 @@ export function StateDot({ agent, iconMode, frame }: { agent: AgentSnapshot; ico
 }
 
 /** Why an agent sits in the "needs you" section. */
-export type Attention = "approve" | "error" | "new";
+export type Attention = "approve" | "error" | "paused" | "new";
 
 export type RailRow =
   | {
@@ -91,6 +91,11 @@ export function attention(a: AgentSnapshot, all: AgentSnapshot[], activeId?: str
 
   if (a.state === "error") {
     return "error";
+  }
+
+  // Waiting for a stopped sandbox: a message to it asks how to go on.
+  if (a.paused) {
+    return "paused";
   }
 
   const root = !a.parentId || !all.some((p) => p.id === a.parentId);
@@ -299,6 +304,7 @@ export function moveRailCursor(rows: RailRow[], key: string | undefined, dir: 1 
 const REASON: Record<Attention, { label: string; color: string }> = {
   approve: { label: "approve", color: theme.warn },
   error:   { label: "error", color: theme.err },
+  paused:  { label: "paused", color: theme.warn },
   new:     { label: "new", color: theme.info },
 };
 
@@ -494,6 +500,7 @@ export function AgentRail({
                 >
                   {" "}
                   <StateDot agent={a} iconMode={iconMode} frame={frame} /> {a.name}
+                  {a.sandboxed ? <Text color={theme.muted}>{ascii ? " #" : " 🔒"}</Text> : null}
                 </Text>
                 <Box flexGrow={1} />
                 <Box flexShrink={0}>

@@ -168,4 +168,10 @@ export interface AgentSnapshot {
   group?: string;
   pinned?: boolean;
   archived?: boolean;
+
+  /** Runs inside the project's sandbox. */
+  sandboxed?: boolean;
+
+  /** Has no session right now, and why (e.g. "sandbox stopped"). */
+  paused?: string;
 }
