@@ -79,7 +79,7 @@ function getClient(
     if (sandbox) {
       if (!token) {
         throw new Error(
-          "Copilot in the sandbox needs a GitHub token: run /login copilot (or set COPILOT_GITHUB_TOKEN / GH_TOKEN), then start the agent again. The Copilot CLI's own login on this machine cannot be passed into the sandbox.",
+          "Copilot in the sandbox needs a GitHub token: run /login copilot and pick “Paste a fine-grained token” (or set COPILOT_GITHUB_TOKEN), then start the agent again. A Copilot CLI or GitHub CLI login stays on this machine and cannot be passed into the sandbox.",
         );
       }
 

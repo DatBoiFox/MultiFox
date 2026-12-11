@@ -88,7 +88,7 @@ A container is **weaker isolation** than a microVM. It shares the kernel with Do
 
 ## Limits
 
-- Logins: Claude and Copilot tokens are passed into the VM by name (`-e`), so they are in the environment of the runtime there. Claude Code's own subprocesses do not get them.
+- Logins: Claude and Copilot tokens are passed into the VM by name (`-e`), so they are in the environment of the runtime there. Claude Code's own subprocesses do not get them. Claude uses a token or key saved with `/login claude`, else your Claude Code login. Copilot needs a token: a fine-grained token saved with `/login copilot`, or `COPILOT_GITHUB_TOKEN`. A `copilot login` or `gh auth login` stays on your machine and cannot be passed in.
 - Claude Code's own Bash sandbox, which keeps the login out of its commands, puts empty placeholder files in the folders it may write to while a Claude agent runs (`.env*`, `package.json`, lock files, `.npmrc`, `node_modules/.bin`, …), for the ones that don't exist yet. MultiFox removes them when the Claude session ends, but only the ones that are still empty. While the agent runs, tools on your machine can see them.
 - Folders mounted from Windows cannot hold symlinks. `npm install` inside a mounted project, `node_modules/.bin` and repos with symlinks may break inside the sandbox.
 - sbx turns on SSH-agent forwarding and opening host URLs by default. `multifox sandbox doctor` warns about both; turn them off with `sbx settings` if you don't need them.
