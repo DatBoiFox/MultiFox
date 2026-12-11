@@ -18,9 +18,13 @@ export interface AuthService {
 }
 
 export function createAuth(paths: MultiFoxPaths): AuthService {
-  const store                     = new SecretStore(paths.global.root);
-  const book                      = new AccountBook(paths.global.root);
-  const providers: AuthProvider[] = [new ClaudeAuth(), new CopilotAuth(store, book)];
+  const store = new SecretStore(paths.global.root);
+  const book  = new AccountBook(paths.global.root);
+
+  const providers: AuthProvider[] = [
+    new ClaudeAuth(undefined, undefined, undefined, store),
+    new CopilotAuth(store, book),
+  ];
 
   return { store, book, providers, get: (id) => providers.find((p) => p.id === id) };
 }

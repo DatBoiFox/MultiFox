@@ -97,6 +97,12 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const lastCtrlC     = useRef(0);
   const prevView      = useRef<View>({ kind: "home" });
 
+  /** The row that was selected in prevView, restored when a detail page closes. */
+  const prevSelected = useRef(0);
+  const selectedRef  = useRef(0);
+
+  selectedRef.current = selected;
+
   // Re-render on manager changes (throttled in the manager) and animate while agents work.
   useEffect(() => {
     const onChange = () => setTick((t) => t + 1);
@@ -209,7 +215,8 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const setView = useCallback((v: View) => {
     setViewState((cur) => {
       if (cur.kind !== "text" && cur.kind !== "help") {
-        prevView.current = cur;
+        prevView.current     = cur;
+        prevSelected.current = selectedRef.current;
       }
 
       return v;
@@ -818,6 +825,8 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       }
 
       if (view.kind === "text" || view.kind === "help") {
+        setSelected(prevSelected.current);
+
         return setViewState(prevView.current);
       }
 
@@ -1049,6 +1058,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
 
       if (view.kind === "den") {
         const r = dRows[selected];
+
+        // c connects the selected provider (sign-in or new URL/key); n, or c on "+ Connect provider", adds one.
+        if (input === "c" && r?.kind === "provider") {
+          return runCmd(`/den connect ${r.status.name}`);
+        }
 
         if (input === "c" || input === "n" || (key.return && r?.kind === "connect")) {
           return runCmd("/den add");

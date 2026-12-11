@@ -161,13 +161,23 @@ export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onC
           { keys: "r", label: "refresh", onPress: press && (() => press("r")) },
           { keys: "l", label: "live quota", onPress: press && (() => press("l")) },
           { keys: "t", label: "test", onPress: press && (() => press("t")) },
-          { keys: "c", label: "connect", onPress: press && (() => press("c")) },
+          {
+            keys:    "c",
+            label:   row?.kind !== "provider" ? "connect" : signIn(row.status.type) ? "sign in" : "reconnect",
+            onPress: press && (() => press("c")),
+          },
+          { keys: "n", label: "new", onPress: press && (() => press("n")) },
           { keys: "d", label: "remove", onPress: press && (() => press("d")) },
           { keys: "Esc", label: "back", onPress: press && (() => press("", { escape: true })) },
         ]}
       />
     </Box>
   );
+}
+
+/** Claude and Copilot connect by signing in; the rest by URL and key. */
+function signIn(type: string): boolean {
+  return type === "claude" || type === "copilot";
 }
 
 const LABEL = 18;

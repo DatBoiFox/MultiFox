@@ -1431,6 +1431,73 @@ describe("Mouse", () => {
     expect(lastFrame()).toContain("Connect provider · ollama");
   });
 
+  /** Sign-ins that never run a real CLI or touch the keychain. */
+  const fakeAuth = () => {
+    const logins: string[] = [];
+
+    manager!.auth.providers.splice(
+      0,
+      2,
+      ...(["claude", "copilot"] as const).map((id) => ({
+        id,
+        title:        id === "claude" ? "Claude" : "GitHub Copilot",
+        strategy:     "delegatedCli" as const,
+        status:       () => ({ state: "out" as const, detail: "not signed in" }),
+        login:        async () => "ok",
+        logout:       async () => "bye",
+        listAccounts: () => [],
+        methods:      async () => [{ id: "cli", label: `Official ${id} login`, detail: "official CLI" }],
+        loginWith:    async (m: string) => (logins.push(`${id}:${m}`), `Signed in to ${id}`),
+      })),
+    );
+
+    return logins;
+  };
+
+  it("c on a selected provider signs in to it without asking which provider; n asks", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const logins                      = fakeAuth();
+
+    await click("D den");
+    await wait(150);
+    await click("copilot", "GitHub login");
+    expect(strip(lastFrame()!)).toContain("c sign in");
+    stdin.write("c");
+    await wait(80);
+    expect(strip(lastFrame()!)).toContain("Sign in to GitHub Copilot");
+    expect(strip(lastFrame()!)).not.toContain("What do you want to connect?");
+    await click("Official copilot login"); // a click selects the row
+    stdin.write("\r");
+    await wait(80);
+    expect(logins).toEqual(["copilot:cli"]);
+
+    // n (or the hint) still asks which provider to add.
+    await click("n new");
+    await wait(80);
+    expect(strip(lastFrame()!)).toContain("What do you want to connect?");
+  });
+
+  it("c on another provider reconnects it with its settings as defaults", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const { saveProvider }            = await import("../src/registry/providers");
+
+    saveProvider(manager!.paths, "lab", {
+      type:         "openai-compat",
+      baseURL:      "http://localhost:9999/v1",
+      apiKey:       "${env:LAB_KEY}",
+      defaultModel: "m1",
+    });
+
+    await click("D den");
+    await wait(150);
+    await click("lab");
+    expect(strip(lastFrame()!)).toContain("c reconnect");
+    stdin.write("c");
+    await wait(80);
+    expect(strip(lastFrame()!)).toContain("Reconnect · lab");
+    expect(strip(lastFrame()!)).toContain("http://localhost:9999/v1");
+  });
+
   it("toggles the live quota probe and refreshes from the Den", async () => {
     const prev = process.env.CLAUDE_CONFIG_DIR;
 

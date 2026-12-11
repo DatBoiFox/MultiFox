@@ -54,8 +54,9 @@ Run `git pull && npm install` to update. See [Development](#development) for run
 
 Pick at least one, or start with the offline `mock` provider:
 
-- **Claude:** `/login claude` in the TUI, an existing Claude Code login, or `ANTHROPIC_API_KEY`.
-- **GitHub Copilot:** `/login copilot` in the TUI (device code), or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN`.
+- **Claude:** `/login claude` in the TUI (or `c` on Claude in the Den). It offers Claude Code's own browser login (`claude auth login`), a long-lived token from `claude setup-token`, or an Anthropic API key. An existing Claude Code login or `ANTHROPIC_API_KEY` also works.
+- **GitHub Copilot:** `/login copilot` in the TUI (or `c` on Copilot in the Den). It offers GitHub's official sign-ins: `copilot login` (MultiFox can install the Copilot CLI with npm first), `gh auth login`, or a fine-grained token with the *Copilot Requests* permission (classic `ghp_` tokens do not work with Copilot). `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` also work and take precedence.
+- Pasted tokens and keys are kept in the OS keychain (or an encrypted file), never in a config file.
 - **OpenAI, Ollama, LM Studio, OpenRouter, …:** `/den add` in the TUI or `multifox provider add` (see [Providers](#providers)).
 
 ## Quick start

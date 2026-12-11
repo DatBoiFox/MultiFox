@@ -1,5 +1,6 @@
 import type { WizardSpec, WizardStep } from "./types";
 import { describeDraft, draftAgent, draftSkill, draftTool, type Drafter } from "./draft";
+import type { ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { saveAgent } from "../registry/agents";
 import { listSkills, saveSkill } from "../registry/skills";
@@ -274,7 +275,7 @@ export function mcpWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
 interface Preset {
   /** Suggested provider name. */
   name: string;
-  type: "openai-compat" | "claude" | "copilot";
+  type: ProviderDef["type"];
   baseURL?: string;
 
   /** Env var the key is read from, or a literal placeholder key for local servers. */
@@ -318,22 +319,46 @@ export const PROVIDER_PRESETS: Record<string, Preset> = {
   custom: { name: "", type: "openai-compat" },
 };
 
-/** Connect a provider from a preset: Claude, Copilot, OpenAI, OpenRouter, local servers or any OpenAI-compatible endpoint. */
-export function connectWizard(paths: MultiFoxPaths, done: (name: string) => void, picked?: string): WizardSpec {
-  const preset = (a: Record<string, string>) =>
-    PROVIDER_PRESETS[a.preset ?? picked ?? "custom"] ?? PROVIDER_PRESETS.custom!;
+/** A provider that is already set up, to connect again with its settings as defaults. */
+export interface ExistingProvider {
+  name: string;
+  def: ProviderDef;
+  scope: string;
+}
+
+/**
+ * Connect a provider from a preset: Claude, Copilot, OpenAI, OpenRouter, local servers or any
+ * OpenAI-compatible endpoint. With `existing`, the same provider is set up again (new URL or key).
+ * Claude and Copilot sign in afterwards (the caller starts that from `done`).
+ */
+export function connectWizard(
+  paths: MultiFoxPaths,
+  done: (name: string, type: ProviderDef["type"]) => void,
+  picked?: string,
+  existing?: ExistingProvider,
+): WizardSpec {
+  const preset = (a: Record<string, string>): Preset =>
+    existing
+      ? {
+          name:    existing.name,
+          type:    existing.def.type,
+          baseURL: existing.def.baseURL,
+          model:   existing.def.defaultModel,
+          keyEnv:  PROVIDER_PRESETS[existing.name]?.keyEnv,
+        }
+      : (PROVIDER_PRESETS[a.preset ?? picked ?? "custom"] ?? PROVIDER_PRESETS.custom!);
 
   const isCompat = (a: Record<string, string>) => preset(a).type === "openai-compat";
 
   return {
-    title: picked ? `Connect provider · ${picked}` : "Connect provider",
+    title: existing ? `Reconnect · ${existing.name}` : picked ? `Connect provider · ${picked}` : "Connect provider",
     steps: [
       {
         key:     "preset",
         prompt:  "What do you want to connect?",
         options: Object.keys(PROVIDER_PRESETS),
         default: "openai",
-        when:    () => !picked,
+        when:    () => !picked && !existing,
         validate: (v) =>
           v in PROVIDER_PRESETS ? undefined : `Pick one of: ${Object.keys(PROVIDER_PRESETS).join(", ")}`,
       },
@@ -342,6 +367,7 @@ export function connectWizard(paths: MultiFoxPaths, done: (name: string) => void
         prompt:   "Name it (used in /new <name>)",
         default:  (a) => preset(a).name || undefined,
         validate: validName,
+        when:     () => !existing,
       },
       {
         key:      "baseURL",
@@ -365,37 +391,41 @@ export function connectWizard(paths: MultiFoxPaths, done: (name: string) => void
         secret:   true,
         optional: true,
         when:     (a) => isCompat(a) && !preset(a).literalKey,
-        default:  (a) => `\${env:${preset(a).keyEnv ?? `${a.name!.toUpperCase().replace(/-/g, "_")}_API_KEY`}}`,
-      },
-      {
-        key:      "apiKey",
-        prompt:   "GitHub token (blank = use the Copilot CLI login)",
-        secret:   true,
-        optional: true,
-        when:     (a) => preset(a).type === "copilot",
+        default: (a) =>
+          existing?.def.apiKey ??
+          `\${env:${preset(a).keyEnv ?? `${(a.name ?? existing?.name)!.toUpperCase().replace(/-/g, "_")}_API_KEY`}}`,
       },
       { key: "defaultModel", prompt: "Default model", optional: true, default: (a) => preset(a).model },
-      { key: "scope", prompt: "Save to", options: ["global", "project"], default: "global" },
+      {
+        key:     "scope",
+        prompt:  "Save to",
+        options: ["global", "project"],
+        default: existing?.scope === "project" ? "project" : "global",
+      },
     ],
     onDone(a) {
-      const p = preset(a);
+      const p    = preset(a);
+      const name = existing?.name ?? a.name!;
 
       const file = saveProvider(
         paths,
-        a.name!,
+        name,
         {
+          ...existing?.def,
           type:         p.type,
           baseURL:      p.type === "openai-compat" ? a.baseURL : undefined,
-          apiKey:       a.apiKey || p.literalKey || undefined,
+          apiKey:       (isCompat(a) ? a.apiKey : existing?.def.apiKey) || p.literalKey || undefined,
           defaultModel: a.defaultModel || undefined,
           ...(p.type === "openai-compat" && insecureBaseURL(a.baseURL) ? { allowHttp: true } : {}),
         },
         a.scope as "global",
       );
 
-      done(a.name!);
+      done(name, p.type);
 
-      return `Connected ${a.name} → ${file}. Start it with /new ${a.name}`;
+      return p.type === "claude" || p.type === "copilot"
+        ? `Saved ${name} → ${file}. Now choose how to sign in`
+        : `${existing ? "Updated" : "Connected"} ${name} → ${file}. Start it with /new ${name}`;
     },
   };
 }

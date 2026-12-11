@@ -14,6 +14,7 @@ import { fuzzyFilter } from "./fuzzy";
 import { askModel, type Drafter } from "./draft";
 import { handoffAgent } from "./handoff";
 import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard, toolWizard } from "./wizards";
+import { startLogin } from "./login";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
 import { describeImport, importClaudeAgents, importClaudeSkills } from "../registry/claude-import";
@@ -23,7 +24,7 @@ import { listProviders, removeProvider, resolveProviderRef } from "../registry/p
 import { initProject, setConfigValue } from "../config/loader";
 import { getAdapter } from "../providers/provider";
 import { untrustProject, trustReview, trustReviewed, formatTrustReview } from "../config/trust";
-import { AGENT_NAME_RE } from "../config/schema";
+import { AGENT_NAME_RE, type ProviderDef } from "../config/schema";
 import { modeCommand } from "./modes";
 import { workflowCommand } from "./workflows";
 import { branchCommand, rewindCommand } from "./rewind";
@@ -690,16 +691,30 @@ export const commands: Command[] = [
           throw new Error("Usage: /den live <name> on|off");
         }
 
+        const p = usage.providers().find((x) => x.name === name);
+
+        if (!p) {
+          throw new Error(`Unknown provider '${name}'`);
+        }
+
+        if (value === "on" && usage.status(p).live === "unsupported") {
+          throw new Error(`${name} has no live quota probe; its limits come from response headers`);
+        }
+
         setLiveQuota(ctx, name, value === "on");
 
         return;
       }
 
       if (sub === "show") {
-        const p = name && usage.providers().find((x) => x.name === name);
+        if (!name) {
+          throw new Error("Usage: /den show <name>");
+        }
+
+        const p = usage.providers().find((x) => x.name === name);
 
         if (!p) {
-          throw new Error(`Usage: /den show <name>`);
+          throw new Error(`Unknown provider '${name}'`);
         }
 
         ctx.ui.setView({
@@ -711,11 +726,28 @@ export const commands: Command[] = [
         return;
       }
 
+      // c on a provider in the Den: sign in again (Claude, Copilot) or change its URL / key.
+      if (sub === "connect" && name) {
+        const p = listProviders(ctx.manager.paths).find((x) => x.name === name);
+
+        if (p) {
+          await reconnect(ctx, p);
+
+          return;
+        }
+      }
+
       if (sub === "rm" || sub === "remove") {
+        const p = usage.providers().find((x) => x.name === name);
+
+        if (p?.scope === "builtin") {
+          throw new Error(`${name} is built in and cannot be removed (override it with /den add)`);
+        }
+
         usage.forget(name ?? "");
       }
 
-      manage("providers", args, ctx);
+      await manage("providers", args, ctx);
     },
   },
   {
@@ -942,9 +974,9 @@ export const commands: Command[] = [
     name:        "login",
     group:       "Manage",
     usage:       "/login [claude|copilot]",
-    description: "Sign in to a provider (Claude via the official CLI, Copilot via GitHub device code)",
+    description: "Sign in to a provider: official CLI login (claude, copilot, gh) or a pasted token",
     complete:    (ctx, i) => (i === 0 ? ctx.manager.auth.providers.map((p) => ({ value: p.id, detail: p.title })) : []),
-    pick:        (ctx) => accountsPicker(ctx, "Sign in to…", (id) => doLogin(ctx, id)),
+    pick:        (ctx) => accountsPicker(ctx, "Sign in to…", (id) => startLogin(ctx, id)),
     async run({ positional }, ctx) {
       const p = ctx.manager.auth.get(positional[0] ?? "");
 
@@ -952,7 +984,7 @@ export const commands: Command[] = [
         throw new Error(`Usage: /login <${ctx.manager.auth.providers.map((x) => x.id).join("|")}>`);
       }
 
-      await doLogin(ctx, p.id);
+      await startLogin(ctx, p.id);
     },
   },
   {
@@ -980,11 +1012,11 @@ export const commands: Command[] = [
         ctx.ui.pick({
           title: `${id}: what now?`,
           items: [
-            { value: "login", label: "Log in / re-login", detail: "start the sign-in flow again" },
+            { value: "login", label: "Sign in / change sign-in", detail: "official CLI login or a pasted token" },
             { value: "logout", label: "Log out", detail: "forget this login" },
           ],
           onSelect: (a) =>
-            void (a.value === "login" ? doLogin(ctx, id) : doLogout(ctx, id)).catch((e) =>
+            void (a.value === "login" ? startLogin(ctx, id) : doLogout(ctx, id)).catch((e) =>
               ctx.ui.notify((e as Error).message, "error"),
             ),
         }),
@@ -1259,17 +1291,7 @@ function manage(
       throw new Error(`Unknown preset '${name}'. Try: ${Object.keys(PROVIDER_PRESETS).join(", ")}`);
     }
 
-    ctx.ui.startWizard(
-      connectWizard(
-        paths,
-        (saved) => {
-          ctx.reload();
-          ctx.ui.setView({ kind: "den" });
-          void ctx.manager.usage.refresh(saved, true);
-        },
-        name,
-      ),
-    );
+    ctx.ui.startWizard(connectWizard(paths, connected(ctx), name));
 
     return;
   }
@@ -1304,6 +1326,9 @@ function manage(
   }
 
   if (sub === "rm" || sub === "remove") {
+    // Providers are global unless --scope/--global says otherwise.
+    const providerScope = what === "providers" && !flags.scope && !flags.global ? "global" : scope;
+
     const ok =
       what === "agents"
         ? removeAgent(paths, name, scope)
@@ -1313,9 +1338,9 @@ function manage(
             ? removeTool(paths, name, scope)
             : what === "mcp"
               ? removeMcp(paths, name, scope)
-              : removeProvider(paths, name, scope === "project" && !flags.scope && !flags.global ? "global" : scope);
+              : removeProvider(paths, name, providerScope);
 
-    ctx.ui.notify(ok ? `Removed ${name}` : `${name} not found in ${scope} scope`, ok ? "ok" : "warn");
+    ctx.ui.notify(ok ? `Removed ${name}` : `${name} not found in ${providerScope} scope`, ok ? "ok" : "warn");
     home();
 
     return;
@@ -1428,19 +1453,6 @@ import { helpTopics, helpTopicView } from "./help";
 
 export { listAgents, listSkills, listMcp, listProviders };
 
-async function doLogin(ctx: CommandContext, id: string): Promise<void> {
-  const p = ctx.manager.auth.get(id);
-
-  if (!p) {
-    throw new Error(`Unknown provider: ${id}`);
-  }
-
-  const result = await p.login({ say: (m) => ctx.ui.notify(m) });
-
-  ctx.ui.notify(result, "ok");
-  void ctx.manager.usage.refresh(undefined, true);
-}
-
 async function doLogout(ctx: CommandContext, id: string): Promise<void> {
   const p = ctx.manager.auth.get(id);
 
@@ -1449,6 +1461,38 @@ async function doLogout(ctx: CommandContext, id: string): Promise<void> {
   }
 
   ctx.ui.notify(await p.logout(), "ok");
+}
+
+/** After the connect wizard saved a provider: show it in the Den, and sign in to Claude or Copilot. */
+function connected(ctx: CommandContext): (name: string, type: string) => void {
+  return (saved, type) => {
+    ctx.reload();
+    ctx.ui.setView({ kind: "den" });
+    void ctx.manager.usage.refresh(saved, true);
+
+    if (type === "claude" || type === "copilot") {
+      startLogin(ctx, type, () => void ctx.manager.usage.refresh(saved, true)).catch((e) =>
+        ctx.ui.notify((e as Error).message, "error"),
+      );
+    }
+  };
+}
+
+/** Connect a provider that is already in the Den again. */
+async function reconnect(ctx: CommandContext, p: { name: string; def: ProviderDef; scope: string }): Promise<void> {
+  if (p.def.type === "claude" || p.def.type === "copilot") {
+    await startLogin(ctx, p.def.type, () => void ctx.manager.usage.refresh(p.name, true));
+
+    return;
+  }
+
+  if (p.def.type === "mock") {
+    ctx.ui.notify(`${p.name} runs offline: there is nothing to connect`);
+
+    return;
+  }
+
+  ctx.ui.startWizard(connectWizard(ctx.manager.paths, connected(ctx), undefined, p));
 }
 
 /** One entry per provider with its login state; the callback gets the provider id. */

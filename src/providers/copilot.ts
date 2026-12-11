@@ -60,7 +60,7 @@ function withHint(err: unknown): Error {
   if (/OAuth token|HMAC|auth|401|403/i.test(msg)) {
     return new Error(
       `${msg}
-Copilot needs GitHub auth: run \`npx @github/copilot\` and /login once, or set COPILOT_GITHUB_TOKEN / GH_TOKEN, or set apiKey: \${env:MY_TOKEN} on the copilot provider.`,
+Copilot needs a GitHub sign-in: run /login copilot (Copilot CLI or GitHub CLI login, or a fine-grained token with the Copilot Requests permission), or set COPILOT_GITHUB_TOKEN.`,
     );
   }
 

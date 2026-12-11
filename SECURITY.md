@@ -33,6 +33,12 @@ These are design limits, not vulnerabilities. They are listed so you can decide 
   an owner-only `secrets.key`. That protects against backups and stray copies of the folder, not against
   malware or another process running as you. On Windows the owner-only protection comes from the profile
   folder's ACL, since file modes are not enforced there. `/accounts` shows which backend is in use.
+- **Sign-in goes through the official tools.** `/login claude` runs `claude auth login`, and
+  `/login copilot` runs `copilot login` or `gh auth login`. MultiFox has no OAuth client of its own. It
+  reads Claude Code's credentials file only to show the login status and plan usage; the Claude Agent SDK and
+  the Copilot runtime find and use the logins themselves. A pasted token (`claude setup-token`, an Anthropic API key, or a fine-grained GitHub token)
+  is stored as described above and passed to the agent's runtime in its environment
+  (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, or the Copilot SDK's token option).
 - **Shell commands are matched as text.** MultiFox asks before a shell command that names a protected
   path or a path outside the working folders (absolute paths, `..`, `~`, `$HOME`, `%APPDATA%`, a bare
   `cd`), or builds a command at run time (`eval`, base64-decoded commands, globs that match a protected

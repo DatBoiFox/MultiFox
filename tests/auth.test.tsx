@@ -12,7 +12,9 @@ import { App } from "../src/tui/App";
 import { MouseProvider } from "../src/tui/Clickable";
 import { AccountBook, SecretStore, classify, EXPIRY_WARN_MS, type AuthProvider } from "../src/auth";
 import { ClaudeAuth } from "../src/auth/claude";
-import { CopilotAuth, deviceFlow } from "../src/auth/copilot";
+import { CopilotAuth, type CopilotTools } from "../src/auth/copilot";
+import { claudeCredentials, withClaudeCredentials } from "../src/providers/claude";
+import { loginPicker } from "../src/commands/login";
 import { runCommand } from "../src/commands";
 import type { CommandContext } from "../src/commands/types";
 
@@ -169,17 +171,17 @@ describe("ClaudeAuth", () => {
       JSON.stringify({ claudeAiOauth: { accessToken: "t", expiresAt, subscriptionType: "max" } }),
     );
 
-  it("reports logged out, ok, expiring and expired", () => {
+  it("reports logged out, ok, expiring and expired", async () => {
     const h = home();
     const a = new ClaudeAuth({}, h);
 
-    expect(a.status(NOW).state).toBe("out");
+    expect((await a.status(NOW)).state).toBe("out");
     creds(h, NOW + 3600_000);
-    expect(a.status(NOW)).toMatchObject({ state: "ok", detail: expect.stringContaining("Max") });
+    expect(await a.status(NOW)).toMatchObject({ state: "ok", detail: expect.stringContaining("Max") });
     creds(h, NOW + 3 * 60_000);
-    expect(a.status(NOW).state).toBe("expiring");
+    expect((await a.status(NOW)).state).toBe("expiring");
     creds(h, NOW - 1000);
-    expect(a.status(NOW).state).toBe("expired");
+    expect((await a.status(NOW)).state).toBe("expired");
   });
 
   it("delegates login to the claude CLI and checks the result", async () => {
@@ -200,72 +202,161 @@ describe("ClaudeAuth", () => {
       /exited with code 1/,
     );
   });
-});
 
-describe("Copilot device flow", () => {
-  const json = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+  it("offers the official CLI login, a setup-token token and an API key", async () => {
+    const h     = home();
+    const store = new SecretStore(h, false);
 
-  it("polls until GitHub hands out a token, backing off on slow_down", async () => {
-    const answers          = [{ error: "authorization_pending" }, { error: "slow_down" }, { access_token: "gho_abc" }];
-    const sleeps: number[] = [];
+    const ids = async (cli: boolean) =>
+      (
+        await new ClaudeAuth(
+          {},
+          h,
+          async () => 0,
+          store,
+          () => cli,
+        ).methods()
+      ).map((m) => m.id);
 
-    const fetch = vi.fn(async (url: string | URL) =>
-      String(url).includes("device/code")
-        ? json({
-            device_code:      "d",
-            user_code:        "ABCD-1234",
-            verification_uri: "https://github.com/login/device",
-            expires_in:       900,
-            interval:         5,
-          })
-        : json(answers.shift()),
-    ) as unknown as typeof globalThis.fetch;
+    expect(await ids(true)).toEqual(["cli", "token", "apiKey"]);
 
-    const said: string[] = [];
+    // Without Claude Code installed, the CLI login is not offered.
+    expect(await ids(false)).toEqual(["token", "apiKey"]);
+  });
 
-    const token = await deviceFlow(
-      { clientId: "cid", fetch, sleep: async (ms) => void sleeps.push(ms), now: () => NOW },
-      { say: (m) => said.push(m) },
+  it("keeps a pasted token or key in the secret store and checks what kind it is", async () => {
+    const h     = home();
+    const store = new SecretStore(h, false);
+
+    const a = new ClaudeAuth(
+      {},
+      h,
+      async () => 0,
+      store,
+      () => true,
     );
 
-    expect(token).toBe("gho_abc");
-    expect(said[0]).toContain("ABCD-1234");
-    expect(sleeps).toEqual([5000, 5000, 10000]);
+    expect(a.checkSecret("token", "sk-ant-api03-x")).toMatch(/API key/);
+    expect(a.checkSecret("apiKey", "sk-ant-oat01-x")).toMatch(/setup-token/);
+    expect(a.checkSecret("token", "sk-ant-oat01-x")).toBeUndefined();
+    await expect(a.loginWith("token", { say: () => undefined }, "nope")).rejects.toThrow(/sk-ant-oat/);
+
+    await a.loginWith("token", { say: () => undefined }, "sk-ant-oat01-abc");
+    expect(await store.get("claude:token")).toBe("sk-ant-oat01-abc");
+    expect(await a.status()).toMatchObject({ state: "ok", detail: expect.stringContaining("setup-token") });
+
+    // Signing in with the CLI later replaces the saved token, which would otherwise still win.
+    creds(h, Date.now() + 3600_000);
+    await expect(a.loginWith("cli", { say: () => undefined })).resolves.toContain("removed");
+    expect(await store.get("claude:token")).toBeUndefined();
+
+    await a.loginWith("apiKey", { say: () => undefined }, "sk-ant-api03-k");
+    expect(await a.logout()).toMatch(/Removed/);
+    expect(await store.get("claude:token")).toBeUndefined();
   });
 
-  it("stops on a denied login", async () => {
-    const fetch = vi.fn(async (url: string | URL) =>
-      String(url).includes("device/code")
-        ? json({ device_code: "d", user_code: "U", verification_uri: "v", expires_in: 900, interval: 1 })
-        : json({ error: "access_denied" }),
-    ) as unknown as typeof globalThis.fetch;
+  it("passes a setup-token token as CLAUDE_CODE_OAUTH_TOKEN and an API key as ANTHROPIC_API_KEY", async () => {
+    env = tempEnv();
 
-    await expect(
-      deviceFlow({ clientId: "c", fetch, sleep: async () => undefined, now: () => NOW }, { say: () => undefined }),
-    ).rejects.toThrow(/denied/);
+    expect(await claudeCredentials({ type: "claude", apiKey: "sk-ant-oat01-t" })).toEqual({
+      CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-t",
+    });
+
+    expect(await claudeCredentials({ type: "claude", apiKey: "sk-ant-api03-k" })).toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-api03-k",
+    });
+
+    // A token is not shadowed by an API key from the environment.
+    expect(withClaudeCredentials({ ANTHROPIC_API_KEY: "env", PATH: "/bin" }, { CLAUDE_CODE_OAUTH_TOKEN: "t" })).toEqual(
+      { CLAUDE_CODE_OAUTH_TOKEN: "t", PATH: "/bin" },
+    );
+  });
+});
+
+describe("CopilotAuth", () => {
+  const tools = (over: Partial<CopilotTools> = {}): CopilotTools => ({
+    copilotCli: async () => false,
+    gh:         () => false,
+    npm:        () => true,
+    ...over,
   });
 
-  it("stores the token and the account on login, removes both on logout", async () => {
+  const make = (over: Partial<CopilotTools> = {}, run = vi.fn(async () => 0), envVars = {}) => {
     env = tempEnv();
 
     const store = new SecretStore(env.home, false);
     const book  = new AccountBook(env.home);
 
-    const fetch = vi.fn(async (url: string | URL) =>
-      String(url).includes("device/code")
-        ? json({ device_code: "d", user_code: "U", verification_uri: "v", expires_in: 900, interval: 1 })
-        : json({ access_token: "gho_x" }),
-    ) as unknown as typeof globalThis.fetch;
+    return { store, book, run, auth: new CopilotAuth(store, book, envVars, tools(over), run, () => NOW) };
+  };
 
-    const auth = new CopilotAuth(store, book, { fetch, sleep: async () => undefined, now: () => NOW }, {});
+  it("offers only official sign-ins: the Copilot CLI (or installing it), the GitHub CLI and a token", async () => {
+    expect((await make({ copilotCli: async () => true }).auth.methods()).map((m) => m.id)).toEqual(["cli", "token"]);
+    expect((await make({ gh: () => true }).auth.methods()).map((m) => m.id)).toEqual(["install", "gh", "token"]);
+    expect((await make({ npm: () => false }).auth.methods()).map((m) => m.id)).toEqual(["token"]);
+  });
 
+  it("runs copilot login, gh auth login, or installs the Copilot CLI first", async () => {
+    const say = () => undefined;
+    const a   = make({ copilotCli: async () => true });
+
+    await expect(a.auth.loginWith("cli", { say })).resolves.toContain("Copilot CLI");
+    expect(a.run).toHaveBeenCalledWith("copilot", ["login"], expect.anything(), { input: undefined });
+
+    const g = make({ gh: () => true });
+
+    await g.auth.loginWith("gh", { say });
+
+    expect(g.run).toHaveBeenCalledWith("gh", expect.arrayContaining(["auth", "login", "--web"]), expect.anything(), {
+      input: "\n",
+    });
+
+    const i = make();
+
+    await i.auth.loginWith("install", { say });
+    expect(i.run.mock.calls.map((c: unknown[]) => c[0])).toEqual(["npm", "copilot"]);
+
+    const failing = make(
+      { copilotCli: async () => true },
+      vi.fn(async () => 1),
+    );
+
+    await expect(failing.auth.loginWith("cli", { say })).rejects.toThrow(/exited with code 1/);
+  });
+
+  it("re-login uses the installed CLI, and says what to do when there is none", async () => {
+    await expect(make({ gh: () => true }).auth.login({ say: () => undefined })).resolves.toContain("GitHub CLI");
+    await expect(make().auth.login({ say: () => undefined })).rejects.toThrow(/\/login copilot/);
+  });
+
+  it("refuses classic tokens and keeps a fine-grained one, which a CLI login later replaces", async () => {
+    const { auth, store } = make({ copilotCli: async () => true });
+
+    expect(auth.checkSecret("token", "ghp_abc")).toMatch(/Classic tokens/);
+    expect(auth.checkSecret("token", "hello")).toMatch(/does not look like/);
     expect((await auth.status()).state).toBe("out");
-    await auth.login({ say: () => undefined });
+    await auth.loginWith("token", { say: () => undefined }, "github_pat_abc");
+    expect(await store.get("copilot:github")).toBe("github_pat_abc");
     expect((await auth.status()).state).toBe("ok");
     expect(auth.listAccounts()).toHaveLength(1);
-    await auth.logout();
+
+    await expect(auth.loginWith("cli", { say: () => undefined })).resolves.toContain("removed");
     expect(await store.get("copilot:github")).toBeUndefined();
     expect(auth.listAccounts()).toHaveLength(0);
+  });
+
+  it("warns that an env token still takes precedence", async () => {
+    const { auth } = make(
+      {},
+      vi.fn(async () => 0),
+      { GH_TOKEN: "x" },
+    );
+
+    expect((await auth.status()).detail).toContain("GH_TOKEN");
+
+    await expect(auth.loginWith("token", { say: () => undefined }, "github_pat_x")).resolves.toContain(
+      "GH_TOKEN is set",
+    );
   });
 });
 
@@ -315,6 +406,54 @@ describe("/login /logout /accounts", () => {
     expect(logout).toHaveBeenCalled();
     expect(notes).toEqual(expect.arrayContaining(["Signed in", "Signed out"]));
     await expect(runCommand("/login nope", ctx)).rejects.toThrow(/Usage/);
+  });
+
+  it("/login lists the ways to sign in and asks for a pasted token in a masked step", async () => {
+    const m     = setup();
+    const store = new SecretStore(env!.home, false);
+    const book  = new AccountBook(env!.home);
+    const run   = vi.fn(async () => 0);
+
+    m.auth.providers[1] = new CopilotAuth(
+      store,
+      book,
+      {},
+      { copilotCli: async () => true, gh: () => false, npm: () => true },
+      run,
+    );
+
+    let picked: any;
+    let wizard: any;
+    const notes: string[] = [];
+
+    const ctx = {
+      manager: m,
+      reload() {},
+      ui: {
+        notify:      (t: string) => notes.push(t),
+        pick:        (s: unknown) => (picked = s),
+        startWizard: (s: unknown) => (wizard = s),
+      },
+    } as unknown as CommandContext;
+
+    await runCommand("/login copilot", ctx);
+    expect(picked.items.map((i: any) => i.value)).toEqual(["cli", "token"]);
+
+    await picked.onSelect({ value: "token" });
+    expect(wizard.steps[0].secret).toBe(true);
+    expect(wizard.steps[0].validate("ghp_x")).toMatch(/Classic/);
+    await wizard.onDone({ secret: "github_pat_y" });
+    expect(await store.get("copilot:github")).toBe("github_pat_y");
+
+    // Signed in now: "keep" comes first and is selected.
+    const again = await loginPicker(ctx, "copilot");
+
+    expect(again.items[0]!.value).toBe("keep");
+    expect(again.current).toBe("keep");
+    picked.onSelect({ value: "cli" });
+    await wait(20);
+    expect(run).toHaveBeenCalledWith("copilot", ["login"], expect.anything(), { input: undefined });
+    expect(notes.some((n) => n.includes("Signed in to GitHub"))).toBe(true);
   });
 
   it("opens an accounts picker listing each provider with its state", async () => {

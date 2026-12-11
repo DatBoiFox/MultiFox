@@ -4,11 +4,49 @@ import { runPortable } from "./portable";
 import { decide, denyReason, categorize, pathFromInput } from "./policy";
 import { guardAccess } from "./access";
 import { claudeKeeps, envOptions, scrubbedEnv } from "../core/env";
+import type { ProviderDef } from "../config/schema";
+import { expandSecret } from "../config/secrets";
+import { defaultSecretStore } from "../auth";
+import { CLAUDE_TOKEN_REF, isClaudeOauthToken } from "../auth/claude";
 
 type SDK = typeof import("@anthropic-ai/claude-agent-sdk");
 type SDKUserMessage = import("@anthropic-ai/claude-agent-sdk").SDKUserMessage;
 type SDKMessage = import("@anthropic-ai/claude-agent-sdk").SDKMessage;
 type Query = import("@anthropic-ai/claude-agent-sdk").Query;
+
+/**
+ * The sign-in a Claude agent uses: the provider's own apiKey, else a token or key saved with
+ * /login claude, else (nothing here) Claude Code's own login or the environment. A setup-token
+ * token goes in as CLAUDE_CODE_OAUTH_TOKEN, an API key as ANTHROPIC_API_KEY.
+ */
+export async function claudeCredentials(def: ProviderDef): Promise<Record<string, string>> {
+  const value =
+    expandSecret(def.apiKey) ||
+    (await defaultSecretStore()
+      .get(CLAUDE_TOKEN_REF)
+      .catch(() => undefined));
+
+  if (!value) {
+    return {};
+  }
+
+  return isClaudeOauthToken(value) ? { CLAUDE_CODE_OAUTH_TOKEN: value } : { ANTHROPIC_API_KEY: value };
+}
+
+/** `env` with the chosen sign-in applied, so an API key from the environment can't shadow a token. */
+export function withClaudeCredentials(
+  env: Record<string, string>,
+  creds: Record<string, string>,
+): Record<string, string> {
+  const out = { ...env, ...creds };
+
+  if (creds.CLAUDE_CODE_OAUTH_TOKEN) {
+    delete out.ANTHROPIC_API_KEY;
+    delete out.ANTHROPIC_AUTH_TOKEN;
+  }
+
+  return out;
+}
 
 /** Minimal push-based async iterable used as the SDK's streaming input. */
 class InputQueue implements AsyncIterable<SDKUserMessage> {
@@ -171,6 +209,7 @@ class ClaudeSession implements ProviderSession {
   constructor(
     private ctx: ProviderContext,
     private sdk: SDK,
+    private creds: Record<string, string> = {},
   ) {}
 
   start(): void {
@@ -216,11 +255,14 @@ class ClaudeSession implements ProviderSession {
 
         // Replaces the inherited environment: Claude's own login stays, other credentials do not
         // reach its Bash tool or MCP servers unless bash.passSecrets is on.
-        env: scrubbedEnv({
-          ...envOptions(ctx.bash),
-          keep:  claudeKeeps(),
-          extra: { CLAUDE_AGENT_SDK_CLIENT_APP: "multifox" },
-        }),
+        env: withClaudeCredentials(
+          scrubbedEnv({
+            ...envOptions(ctx.bash),
+            keep:  claudeKeeps(),
+            extra: { CLAUDE_AGENT_SDK_CLIENT_APP: "multifox" },
+          }),
+          this.creds,
+        ),
         canUseTool: async (toolName, input) => {
           const guarded = guardAccess(toolName, input, decide(toolName, ctx.permissions, ctx.toolPolicy, input), {
             cwd:            ctx.cwd,
@@ -435,7 +477,7 @@ export const claudeAdapter: ProviderAdapter = {
   async createSession(ctx) {
     const sdk = await import("@anthropic-ai/claude-agent-sdk");
 
-    return new ClaudeSession(ctx, sdk);
+    return new ClaudeSession(ctx, sdk, await claudeCredentials(ctx.def));
   },
   async listModels(def) {
     return def.models ?? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
@@ -445,8 +487,17 @@ export const claudeAdapter: ProviderAdapter = {
     let text  = "";
 
     for await (const msg of sdk.query({
-      prompt:  "Reply with exactly: fox ok",
-      options: { model: model ?? def.defaultModel, maxTurns: 1, allowedTools: [], settingSources: [] },
+      prompt: "Reply with exactly: fox ok",
+      options: {
+        model:          model ?? def.defaultModel,
+        maxTurns:       1,
+        allowedTools:   [],
+        settingSources: [],
+        env: withClaudeCredentials(
+          Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
+          await claudeCredentials(def),
+        ),
+      },
     })) {
       if (msg.type === "result") {
         text = msg.subtype === "success" ? msg.result : `error: ${msg.subtype}`;

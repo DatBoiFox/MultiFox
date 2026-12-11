@@ -243,7 +243,7 @@ MCP servers available to agents
 
 `/login [claude|copilot]`
 
-Sign in to a provider (Claude via the official CLI, Copilot via GitHub device code)
+Sign in to a provider: official CLI login (claude, copilot, gh) or a pasted token
 
 Run without an argument it opens a picker.
 
