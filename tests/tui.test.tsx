@@ -1712,8 +1712,8 @@ describe("Mouse", () => {
     expect(frame).toContain("allowlist proxy");
   });
 
-  it("asks how to go on when a message goes to an agent paused by a stopped sandbox", async () => {
-    const { lastFrame, stdin, click } = await sandboxSetup();
+  it("starts the sandbox again without asking when a message goes to a paused agent", async () => {
+    const { lastFrame, stdin } = await sandboxSetup();
 
     stdin.write("/new mock");
     await wait(30);
@@ -1724,13 +1724,11 @@ describe("Mouse", () => {
     stdin.write("hello there");
     await wait(30);
     stdin.write("\r");
-    await wait(100);
-    expect(strip(lastFrame()!)).toContain("waits for the sandbox");
-    await click("Start sandbox", "options:");
     await wait(400);
 
     const a = manager!.list()[0]!;
 
+    expect(strip(lastFrame()!)).not.toContain("waits for the sandbox");
     expect(a.paused).toBeUndefined();
     expect(manager!.sandbox.state).toBe("running");
     expect(a.transcript.some((t) => t.kind === "user" && t.text === "hello there")).toBe(true);

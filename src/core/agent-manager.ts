@@ -192,7 +192,9 @@ export class AgentManager extends EventEmitter {
     this.sandbox.on("lost", (why?: string) => {
       void this.pauseSandboxAgents().then((hit) =>
         this.notify(
-          `The sandbox was ${why ?? "stopped"}${hit.length ? `: ${hit.length} agent${hit.length === 1 ? "" : "s"} paused` : ""}. /sandbox to start it again.`,
+          hit.length
+            ? `The sandbox was ${why ?? "stopped"}: ${hit.length} agent${hit.length === 1 ? "" : "s"} paused. Your next message to ${hit.length === 1 ? "it" : "one of them"} starts the sandbox again.`
+            : `The sandbox was ${why ?? "stopped"}. It starts again when an agent needs it.`,
         ),
       );
     });
@@ -1033,7 +1035,9 @@ ${note}`
       hit.map(async (a) => {
         await a.pause(reason);
 
-        a.system(`⏸ Paused: ${reason}. The history is kept; it continues when the sandbox runs again (/sandbox).`);
+        a.system(
+          `⏸ Paused: ${reason}. The history is kept; your next message starts the sandbox again and continues here.`,
+        );
       }),
     );
 

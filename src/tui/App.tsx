@@ -464,11 +464,20 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         setScroll(0);
       };
 
-      // Waiting for a stopped sandbox: start it, or go on without it, then send.
+      // Waiting for a stopped sandbox: start it again without asking. The message waits in the
+      // agent's queue and goes out when it resumes. A failed start asks how to go on (onStartFailure).
       if (target.paused) {
         const t = target;
 
-        return ui.startWizard(pausedAgentPrompt(ctx, t, () => sendNow(t)));
+        if (!manager.sandbox.enabled) {
+          return ui.startWizard(pausedAgentPrompt(ctx, t, () => sendNow(t)));
+        }
+
+        sendNow(t);
+        notify(`Starting the sandbox for ${t.name}…`);
+        notify(await manager.startSandbox());
+
+        return;
       }
 
       const offer = topicOffer(manager, target, text, sendNow);

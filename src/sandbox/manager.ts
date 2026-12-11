@@ -202,6 +202,9 @@ export class SandboxManager extends EventEmitter {
   private stale = false;
   private noticed = false;
   private procs = new Set<SandboxProcess>();
+
+  /** The idle session that keeps an sbx sandbox from stopping by itself (see keepAwake). */
+  private keeper?: SandboxProcess;
   private tools?: SandboxToolHost;
   private readonly pid: number;
   private readonly alive: (pid: number) => boolean;
@@ -672,6 +675,7 @@ export class SandboxManager extends EventEmitter {
 
       this.startedAt = Date.now();
       this.setState("running");
+      this.keepAwake();
     } catch (err) {
       this.setState("error", (err as Error).message);
 
@@ -751,9 +755,39 @@ export class SandboxManager extends EventEmitter {
   }
 
   private async killProcs(): Promise<void> {
+    this.keeper = undefined;
+
     await Promise.all([...this.procs].map((p) => p.kill().catch(() => undefined)));
 
     this.procs.clear();
+  }
+
+  /**
+   * sbx stops a sandbox ~30 s after its last exec session ends, even while MultiFox still uses it
+   * (an agent between turns holds no session). One idle session keeps it running until MultiFox
+   * stops it. A Docker container keeps running by itself.
+   */
+  private keepAwake(): void {
+    if (this.opts.backend.kind !== "sbx" || this.keeper || !this.active) {
+      return;
+    }
+
+    try {
+      const p = this.opts.backend.spawn(this.name, ["sleep", "infinity"]);
+
+      this.keeper = p;
+      this.procs.add(p);
+
+      void p.exited.then(() => {
+        this.procs.delete(p);
+
+        if (this.keeper === p) {
+          this.keeper = undefined;
+        }
+      });
+    } catch {
+      // sbx could not be started: the poll notices when the sandbox stops
+    }
   }
 
   /** The workspaces changed: the running sandbox still has the old folders. */
@@ -819,7 +853,14 @@ export class SandboxManager extends EventEmitter {
       return false; // sbx itself did not answer: try again at the next poll
     }
 
-    if (info?.state === "running" || !this.active) {
+    if (!this.active) {
+      return false;
+    }
+
+    if (info?.state === "running") {
+      // The idle session ended (sbx was restarted, …): open a new one before sbx stops the sandbox.
+      this.keepAwake();
+
       return false;
     }
 

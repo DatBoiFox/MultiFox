@@ -61,6 +61,7 @@ class FakeBackend implements SandboxBackend {
   failCreate = 0;
   detached: string[] = [];
   killed: number[] = [];
+  spawned: string[] = [];
 
   constructor(public supportResult: SupportResult = READY) {}
 
@@ -103,7 +104,9 @@ class FakeBackend implements SandboxBackend {
     return { code: 0, stdout: "/home/agent\nx86_64\n", stderr: "" };
   }
 
-  spawn(_name: string, _argv: string[]): SandboxProcess {
+  spawn(_name: string, argv: string[]): SandboxProcess {
+    this.spawned.push(argv.join(" "));
+
     let end: (c: number | null) => void = () => undefined;
     const exited                        = new Promise<number | null>((r) => (end = r));
 
@@ -728,7 +731,9 @@ describe("SandboxManager", () => {
     await m2.sandbox.ensure();
     m2.sandbox.spawn(["sleep", "100"]);
     await m2.shutdown();
-    expect(b.killed).toEqual([42]);
+
+    // m2's process and its keep-awake session; m's process still runs.
+    expect(b.killed).toEqual([42, 42]);
     expect(await Promise.race([p.exited, Promise.resolve("running")])).toBe("running");
   });
 
@@ -910,6 +915,26 @@ describe("sandbox controls (/sandbox panel and command)", () => {
     expect(on).toMatch(/1 agent\(s\) restarted in the sandbox/);
     expect(a.sandboxed).toBe(true);
     expect(m.sandbox.state).toBe("running");
+  });
+
+  it("holds one idle session so sbx does not stop the sandbox between turns", async () => {
+    project();
+
+    const b = new FakeBackend();
+    const m = open(b, ON);
+
+    await m.sandbox.ensure();
+    expect(b.spawned.filter((x) => x === "sleep infinity")).toHaveLength(1);
+
+    // Only one, also when polled while it runs.
+    expect(await m.pollSandbox()).toBe(false);
+    expect(b.spawned.filter((x) => x === "sleep infinity")).toHaveLength(1);
+
+    await m.stopSandbox();
+    expect(b.killed).toEqual([42]);
+
+    await m.startSandbox();
+    expect(b.spawned.filter((x) => x === "sleep infinity")).toHaveLength(2);
   });
 
   it("notices a sandbox stopped from outside and pauses its agents", async () => {
