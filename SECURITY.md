@@ -55,13 +55,14 @@ The rest of the host (home folder, SSH keys, other projects, keychains) is not m
   inside the VM, but MultiFox's own process, the provider SDKs, and `multifox provider test` and the model
   list run on the host.
 - **When the sandbox is off or unavailable**, agents run on the host as described elsewhere in this file.
-  An unsupported or unready system falls back to the host with a notice, unless `sandbox.required` is set
-  in your global config. A sandbox that fails to start never falls back silently: MultiFox asks first.
-  Headless runs stop instead, unless you pass `--allow-no-sandbox`.
+  A sandbox that is not available (unsupported or unready system) or fails to start never falls back
+  silently, neither to the host nor to another backend: MultiFox shows the error and asks first, and
+  with `sandbox.required` set in your global config the host is not offered. Headless runs stop
+  instead, unless you pass `--allow-no-sandbox`.
 - **Isolation strength** is that of sbx's microVM. Escapes from it are out of scope for MultiFox, but
   reports of ways MultiFox weakens it (extra mounts, leaked variables, paths mapped wrongly) are in scope.
 
-**The Docker container backend** (`sandbox.backend: docker`, or `auto` where sbx is not ready) gives the
+**The Docker container backend** (`sandbox.backend: docker`, only when set; there is no automatic fallback from sbx) gives the
 same mounts, read-only parts and host-side checks, with weaker isolation:
 - The container shares a kernel with Docker Desktop's VM or, on Linux, with the host. A kernel or Docker
   escape reaches that. MultiFox runs it as a non-root user with no capabilities, `no-new-privileges` and a

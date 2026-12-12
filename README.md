@@ -290,7 +290,7 @@ multifox workspace ls | add <path> [--name N] [--ro] [--primary] | rm <ws> | edi
 
 ### Sandbox
 
-Sandbox mode runs what your agents execute inside a microVM, one per project, using Docker Sandboxes (`sbx`): BYOM tools, custom tools, workflow `run:` steps and stdio MCP servers, Claude Code and the Copilot runtime. The VM sees only your workspaces, with read-only ones mounted read-only. Approvals and MultiFox's own checks keep running on your machine. sbx needs Windows 11 (x64), macOS 14+ on Apple silicon, or Ubuntu 24.04+ with KVM. Elsewhere the sandbox is a hardened Docker container with an allowlist proxy for the network (weaker isolation; `sandbox.backend: auto | sbx | docker`), and without Docker MultiFox runs without a sandbox.
+Sandbox mode runs what your agents execute inside a microVM, one per project, using Docker Sandboxes (`sbx`): BYOM tools, custom tools, workflow `run:` steps and stdio MCP servers, Claude Code and the Copilot runtime. The VM sees only your workspaces, with read-only ones mounted read-only. Approvals and MultiFox's own checks keep running on your machine. sbx needs Windows 11 (x64), macOS 14+ on Apple silicon, or Ubuntu 24.04+ with KVM. Where sbx cannot run, you can choose a hardened Docker container with an allowlist proxy for the network instead (weaker isolation; `sandbox.backend: docker`). MultiFox never falls back by itself: when the sandbox is not available or fails to start, it shows the error and asks whether to continue without it.
 
 ```text
 /sandbox                  # the Sandbox panel: s start, x stop, r restart, b rebuild, d remove, o shell, m mode on/off, c check

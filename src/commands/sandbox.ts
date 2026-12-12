@@ -4,13 +4,14 @@ import { openInTerminal, terminalLaunch } from "../sandbox/terminal";
 import type { Command, CommandContext, WizardSpec } from "./types";
 
 export const RETRY = "Retry";
-export const ON_HOST = "Run without sandbox for this session";
+export const ON_HOST = "Continue without sandbox (this session)";
 export const STOP = "Stop the agent";
 
 /**
- * Asked when sandbox mode is on but the sandbox did not start. MultiFox does not fall back to the
- * host by itself: isolation was chosen, so running without it is the user's call. With
- * `sandbox.required` the host is not offered. Closing the prompt counts as "stop".
+ * Asked when sandbox mode is on but the sandbox is not available or did not start. MultiFox does
+ * not fall back by itself (not to the host, not to another backend): isolation was chosen, so
+ * running without it is the user's call. With `sandbox.required` the host is not offered. Closing
+ * the prompt counts as "stop".
  */
 export function sandboxFailurePrompt(
   reason: string,
@@ -31,8 +32,10 @@ export function sandboxFailurePrompt(
     title: "Sandbox did not start",
     steps: [
       {
-        key:      "choice",
-        prompt:   `The sandbox did not start: ${reason}`,
+        key: "choice",
+        prompt: allowHost
+          ? `The sandbox did not start: ${reason.replace(/\.$/, "")}. Continue without the sandbox?`
+          : `The sandbox did not start: ${reason}`,
         options:  options,
         default:  RETRY,
         validate: (v) => (options.includes(v) ? undefined : `Pick one of: ${options.join(", ")}`),

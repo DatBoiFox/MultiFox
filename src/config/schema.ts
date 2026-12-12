@@ -268,10 +268,10 @@ export const ConfigSchema = z.object({
       required: z.boolean().default(false),
 
       /**
-       * sbx (Docker Sandboxes microVM), docker (a plain container: weaker isolation, for systems sbx
-       * does not support), or auto: sbx when it is ready, else docker.
+       * sbx (Docker Sandboxes microVM, the default) or docker (a plain container: weaker isolation,
+       * only when set here). There is no fallback between them. The old value "auto" reads as sbx.
        */
-      backend: z.enum(["auto", "sbx", "docker"]).default("auto"),
+      backend: z.preprocess((v) => (v === "auto" ? "sbx" : v), z.enum(["sbx", "docker"]).default("sbx")),
 
       /** Container image with the tools preinstalled, instead of the default kit (sbx) or image (docker). */
       template: z.string().nullable().default(null),
@@ -303,7 +303,7 @@ export const ConfigSchema = z.object({
     .default({
       enabled:  false,
       required: false,
-      backend:  "auto",
+      backend:  "sbx",
       template: null,
       network:  { allow: [], deny: [] },
       docker:   { network: "allowlist" },

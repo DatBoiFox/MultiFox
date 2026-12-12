@@ -16,7 +16,7 @@ Approvals, the protected paths and the working-folder checks still run in MultiF
 | macOS | 14 or later, Apple silicon | `brew trust docker/tap && brew install docker/tap/sbx` |
 | Linux | Ubuntu 24.04+, x64 or arm64 | KVM (user in the `kvm` group); `apt install docker-sbx` |
 
-Then sign in once with `sbx login`. `multifox sandbox doctor` (or `/sandbox` in the TUI) checks all of this and prints the missing steps with the exact commands. On a system sbx does not support (Windows 10, Windows on arm64, Intel Macs, other Linux distributions), the sandbox is a Docker container when Docker runs there; otherwise MultiFox runs normally without a sandbox.
+Then sign in once with `sbx login`. `multifox sandbox doctor` (or `/sandbox` in the TUI) checks all of this and prints the missing steps with the exact commands. MultiFox never switches to Docker or starts Docker Desktop by itself. On a system sbx does not support (Windows 10, Windows on arm64, Intel Macs, other Linux distributions) you can choose the Docker container backend instead (`backend: docker`, see below).
 
 ## Turning it on
 
@@ -25,7 +25,7 @@ Then sign in once with `sbx login`. `multifox sandbox doctor` (or `/sandbox` in 
 sandbox:
   enabled: true
   onExit: stop          # stop (default) | remove | keep
-  backend: auto         # auto (default) | sbx | docker
+  backend: sbx          # sbx (default) | docker
   network:
     allow: []           # extra hosts for this project's sandbox
     deny: []
@@ -54,7 +54,7 @@ The same actions work as commands: `/sandbox start|stop|restart|rebuild|rm|shell
 
 When the sandbox stops (from the panel, `sbx stop` in another terminal, or a crash), MultiFox notices within about 10 seconds. The turns in progress are cancelled, and the agents show as **paused** in the rail and in `/status`, with their history kept. Sending one of them a message asks: **Start sandbox** or **Continue without sandbox** for this session. Either way your message is sent afterwards.
 
-If the sandbox fails to start, MultiFox does not fall back to your machine by itself. It asks: retry, run without sandbox for this session, or stop the agent. Headless `multifox run` stops with an error unless you pass `--allow-no-sandbox`.
+If the sandbox is not available (sbx not installed, not signed in, not supported here) or fails to start, MultiFox does not fall back by itself, neither to your machine nor to Docker. It shows the error and asks: retry, continue without sandbox for this session, or stop the agent. Headless `multifox run` stops with an error unless you pass `--allow-no-sandbox`.
 
 ## Workspace changes
 
@@ -70,9 +70,8 @@ From the shell: `multifox sandbox status | doctor | ls | start | stop [--all] | 
 
 `sandbox.backend` picks what runs the sandbox:
 
-- `auto` (default): sbx when it is ready; otherwise a Docker container when Docker is running; otherwise the setup steps of sbx (or of Docker, where sbx cannot run at all). The panel and `doctor` say which one is used and why.
-- `sbx`: only sbx. Agents run without a sandbox until sbx is set up.
-- `docker`: always a container, even where sbx would work.
+- `sbx` (default): only sbx. When it is not ready, MultiFox asks before agents run without it.
+- `docker`: always a container, even where sbx would work. Only used when you set it; MultiFox never picks it by itself. The old value `auto` now means `sbx`.
 
 A container is **weaker isolation** than a microVM. It shares the kernel with Docker Desktop's VM (Windows, macOS) or with your machine (Linux), and there is no credential proxy. The panel shows `container` instead of `microVM` and says so. MultiFox hardens it as far as plain Docker allows:
 
@@ -93,4 +92,4 @@ A container is **weaker isolation** than a microVM. It shares the kernel with Do
 - Folders mounted from Windows cannot hold symlinks. `npm install` inside a mounted project, `node_modules/.bin` and repos with symlinks may break inside the sandbox.
 - sbx turns on SSH-agent forwarding and opening host URLs by default. `multifox sandbox doctor` warns about both; turn them off with `sbx settings` if you don't need them.
 - With sbx, the network reaches whatever the global sbx policy allows, plus `sandbox.network.allow`. With the docker backend, see [above](#docker-container-backend).
-- Switching between sbx and docker (for example when `auto` finds sbx set up later) creates a new sandbox in the other backend; the old one stays until you remove it there (`sbx rm`, `docker rm -f`).
+- Switching between sbx and docker creates a new sandbox in the other backend; the old one stays until you remove it there (`sbx rm`, `docker rm -f`).

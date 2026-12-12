@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigSchema } from "../src/config/schema";
-import { AutoBackend } from "../src/sandbox/auto";
+import { ConfiguredBackend } from "../src/sandbox/configured";
 import type {
   BackendKind,
   CreateSpec,
@@ -275,74 +275,49 @@ const res = (
 });
 
 describe("backend choice (sandbox.backend)", () => {
-  it("auto: sbx when it is ready", async () => {
-    const calls: string[] = [];
+  it("defaults to sbx, and reads the old value auto as sbx", () => {
+    expect(ConfigSchema.parse({}).sandbox.backend).toBe("sbx");
+    expect(ConfigSchema.parse({ sandbox: { backend: "auto" } }).sandbox.backend).toBe("sbx");
+    expect(ConfigSchema.parse({ sandbox: { backend: "docker" } }).sandbox.backend).toBe("docker");
+  });
 
-    const a = new AutoBackend(
-      () => "auto",
+  it("never falls back to Docker when sbx is not ready", async () => {
+    for (const sbx of [res("sbx", "unsupported", { reason: "Windows 10 is not supported" }), res("sbx", "setup")]) {
+      const calls: string[] = [];
+
+      const a = new ConfiguredBackend(
+        () => "sbx",
+        stub("sbx", sbx, calls),
+        stub("docker", res("docker", "ready"), calls),
+      );
+
+      const s = await a.support();
+
+      expect(s.backend).toBe("sbx");
+      expect(s.state).toBe(sbx.state);
+      expect(a.kind).toBe("sbx");
+      await a.status("x");
+      a.spawn("x", []);
+      expect(calls).toEqual(["sbx.status", "sbx.spawn"]);
+    }
+  });
+
+  it("uses Docker only when the config names it, and follows a change", async () => {
+    const calls: string[]        = [];
+    let choice: "sbx" | "docker" = "docker";
+
+    const a = new ConfiguredBackend(
+      () => choice,
       stub("sbx", res("sbx", "ready"), calls),
       stub("docker", res("docker", "ready"), calls),
     );
 
-    expect((await a.support()).backend).toBe("sbx");
-    expect(a.kind).toBe("sbx");
-  });
-
-  it("auto: a Docker container when sbx is unsupported or not set up but Docker is ready", async () => {
-    for (const sbx of [res("sbx", "unsupported", { reason: "Windows 10 is not supported" }), res("sbx", "setup")]) {
-      const calls: string[] = [];
-      const a               = new AutoBackend(() => "auto", stub("sbx", sbx, calls), stub("docker", res("docker", "ready"), calls));
-      const s               = await a.support();
-
-      expect(s.backend).toBe("docker");
-      expect(s.state).toBe("ready");
-      expect(s.warnings[0]).toMatch(/so the sandbox is a Docker container/);
-      expect(a.kind).toBe("docker");
-      a.spawn("x", []);
-      await a.stop("x");
-      expect(calls).toEqual(["docker.spawn", "docker.stop"]);
-    }
-  });
-
-  it("auto: Docker's setup when sbx cannot run here, else sbx's setup with a hint", async () => {
-    const calls: string[] = [];
-
-    const none = new AutoBackend(
-      () => "auto",
-      stub("sbx", res("sbx", "unsupported", { reason: "Intel Macs are not supported" }), calls),
-      stub("docker", res("docker", "setup"), calls),
-    );
-
-    expect((await none.support()).steps[0]!.command).toBe("docker setup");
-
-    const both = new AutoBackend(
-      () => "auto",
-      stub("sbx", res("sbx", "setup"), calls),
-      stub("docker", res("docker", "setup"), calls),
-    );
-
-    const s = await both.support();
-
-    expect(s.backend).toBe("sbx");
-    expect(s.warnings.at(-1)).toMatch(/Or start Docker/);
-  });
-
-  it("chooses before the first call, and follows a fixed setting", async () => {
-    const calls: string[]                 = [];
-    let choice: "auto" | "sbx" | "docker" = "auto";
-
-    const a = new AutoBackend(
-      () => choice,
-      stub("sbx", res("sbx", "unsupported"), calls),
-      stub("docker", res("docker", "ready"), calls),
-    );
-
     await a.status("x");
-    expect(calls).toEqual(["docker.status"]);
+    expect(a.kind).toBe("docker");
     choice = "sbx";
     await a.list("mfox-");
     expect(a.kind).toBe("sbx");
-    expect(calls.at(-1)).toBe("sbx.list");
+    expect(calls).toEqual(["docker.status", "sbx.list"]);
   });
 });
 

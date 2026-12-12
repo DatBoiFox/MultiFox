@@ -350,7 +350,7 @@ export class SandboxManager extends EventEmitter {
       this.noticed = true;
 
       this.opts.notify(
-        `Sandbox is on in config but not available here: ${supportReason(s)}. Running without sandbox. See multifox sandbox doctor.`,
+        `Sandbox is on but not available: ${supportReason(s)}. Agents ask before they run without it. See /sandbox or multifox sandbox doctor.`,
       );
     }
   }
@@ -469,7 +469,7 @@ export class SandboxManager extends EventEmitter {
     return createHash("sha256")
       .update(
         JSON.stringify({
-          // The backend that runs it (not the setting: "auto" and "sbx" give the same sandbox).
+          // The backend that runs it (an old "auto" setting reads as sbx, so it gives the same sandbox).
           backend:  this.opts.backend.kind,
           template: c.template,
           allow:    [...c.network.allow].sort(),
@@ -567,43 +567,54 @@ export class SandboxManager extends EventEmitter {
     return this.ensureP;
   }
 
+  /**
+   * Not available (not installed, not set up, not supported here) and failed to start are handled
+   * the same way: MultiFox never falls back by itself, not to the host and not to another backend.
+   * It asks (retry, run without sandbox for this session, stop); without anyone to ask, it stops.
+   */
   private async ensureOnce(): Promise<"sandbox" | "host"> {
-    const s = await this.support();
-
-    if (s.state !== "ready") {
-      if (this.config.required) {
-        throw new Error(`sandbox.required is set, but the sandbox is not available: ${supportReason(s)}`);
-      }
-
-      this.unavailable(s);
-
-      return "host";
-    }
+    let recheck = false;
 
     for (;;) {
-      try {
-        await this.start();
+      const s        = await this.support(recheck);
+      const notReady = s.state !== "ready";
+      let reason: string;
 
-        return "sandbox";
-      } catch (err) {
-        const reason    = (err as Error).message;
-        const allowHost = !this.config.required;
-        const choice    = this.onStartFailure ? await this.onStartFailure(reason, allowHost) : "stop";
+      if (notReady) {
+        this.unavailable(s);
+        reason = `${s.backend} is not available: ${supportReason(s)}`;
+      } else {
+        try {
+          await this.start();
 
-        if (choice === "retry") {
-          continue;
+          return "sandbox";
+        } catch (err) {
+          reason = (err as Error).message;
         }
-
-        if (choice === "host" && allowHost) {
-          this.sessionMode = false;
-          this.setState("off");
-          this.opts.notify("Sandbox off for this session: agents run on the host.");
-
-          return "host";
-        }
-
-        throw new Error(`The sandbox did not start: ${reason}`);
       }
+
+      const allowHost = !this.config.required;
+      const choice    = this.onStartFailure ? await this.onStartFailure(reason, allowHost) : "stop";
+
+      if (choice === "retry") {
+        recheck = notReady;
+
+        continue;
+      }
+
+      if (choice === "host" && allowHost) {
+        this.sessionMode = false;
+        this.setState("off");
+        this.opts.notify("Sandbox off for this session: agents run without it.");
+
+        return "host";
+      }
+
+      throw new Error(
+        notReady && this.config.required
+          ? `sandbox.required is set, but the sandbox is not available: ${supportReason(s)}`
+          : `The sandbox did not start: ${reason}`,
+      );
     }
   }
 

@@ -332,7 +332,7 @@ program
   .option("--yolo", "auto-approve every tool call")
   .option("--auto-edits", "auto-approve file edits (shell still denied)")
   .option("--json", "print events as JSON lines")
-  .option("--allow-no-sandbox", "if the sandbox fails to start, run on the host instead of stopping")
+  .option("--allow-no-sandbox", "if the sandbox is not available or fails to start, run without it instead of stopping")
   .action(
     async (
       agentRef: string,
@@ -359,7 +359,8 @@ program
         () => manager.sandbox.exitFallback(),
       );
 
-      // Headless: nobody to ask, so a failed sandbox start stops the run unless --allow-no-sandbox.
+      // Headless: nobody to ask, so a sandbox that is not available or fails to start stops the run
+      // unless --allow-no-sandbox.
       manager.sandbox.onStartFailure = async (reason, allowHost) => {
         console.error(`✖ The sandbox did not start: ${reason}`);
 

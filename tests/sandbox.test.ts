@@ -575,23 +575,18 @@ describe("SandboxManager", () => {
     expect(b.calls).toContain(`allow ${m2.sandbox.name} api.test`);
   });
 
-  it("runs on the host with one notice when the sandbox is not available", async () => {
+  it("stops instead of running without the sandbox when it is not available and nobody is asked", async () => {
     for (const support of [SETUP, UNSUPPORTED]) {
       project();
 
-      const b               = new FakeBackend(support);
-      const m               = open(b, ON);
-      const notes: string[] = [];
+      const b = new FakeBackend(support);
+      const m = open(b, ON);
+      const a = await m.spawn({});
 
-      m.on("notify", (n: string) => notes.push(n));
-
-      const a1 = await m.spawn({});
-      const a2 = await m.spawn({});
-
-      expect(a1.state).not.toBe("error");
-      expect(a2.state).not.toBe("error");
+      expect(a.state).toBe("error");
+      expect(a.transcript.map((t) => t.text).join("\n")).toMatch(/The sandbox did not start: sbx is not available/);
       expect(m.sandbox.state).toBe("unavailable");
-      expect(notes.filter((n) => n.includes("not available here"))).toHaveLength(1);
+      expect(m.sandbox.enabled).toBe(true);
       expect(b.calls.filter((c) => c.startsWith("create"))).toEqual([]);
       await m.shutdown();
       managers.splice(0);
@@ -599,6 +594,44 @@ describe("SandboxManager", () => {
     }
 
     env = undefined;
+  });
+
+  it("asks when the sandbox is not available: retry checks again, host runs without it once asked", async () => {
+    project();
+
+    const b               = new FakeBackend(SETUP);
+    const m               = open(b, ON);
+    const asked: string[] = [];
+
+    m.sandbox.onStartFailure = async (reason, allowHost) => {
+      asked.push(reason);
+      expect(allowHost).toBe(true);
+      b.supportResult = READY;
+
+      return "retry";
+    };
+
+    expect((await m.spawn({})).state).not.toBe("error");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/sbx is not available: needs setup/);
+    expect(m.sandbox.state).toBe("running");
+    expect(b.calls.filter((c) => c.startsWith("create"))).toHaveLength(1);
+
+    const b2 = new FakeBackend(UNSUPPORTED);
+    const m2 = open(b2, ON);
+    let n    = 0;
+
+    m2.sandbox.onStartFailure = async () => {
+      n++;
+
+      return "host";
+    };
+
+    expect((await m2.spawn({})).state).not.toBe("error");
+    expect((await m2.spawn({})).state).not.toBe("error");
+    expect(n).toBe(1);
+    expect(m2.sandbox.enabled).toBe(false);
+    expect(b2.calls.filter((c) => c.startsWith("create"))).toEqual([]);
   });
 
   it("refuses to start agents with sandbox.required and no sandbox", async () => {

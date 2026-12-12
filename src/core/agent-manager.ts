@@ -51,7 +51,7 @@ import { listWorkflows } from "../registry/workflows";
 import { SandboxManager, type ProvisionSpec } from "../sandbox/manager";
 import { SbxBackend } from "../sandbox/sbx";
 import { DockerBackend } from "../sandbox/docker";
-import { AutoBackend } from "../sandbox/auto";
+import { ConfiguredBackend } from "../sandbox/configured";
 import type { SandboxBackend } from "../sandbox/backend";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 
@@ -173,7 +173,7 @@ export class AgentManager extends EventEmitter {
     this.sandbox = new SandboxManager({
       backend:
         opts.sandboxBackend ??
-        new AutoBackend(
+        new ConfiguredBackend(
           () => this.config.sandbox.backend,
           new SbxBackend(),
           new DockerBackend({ network: () => this.config.sandbox.docker.network }),

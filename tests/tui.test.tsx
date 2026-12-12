@@ -1834,7 +1834,7 @@ describe("Mouse", () => {
     await click("Retry");
     await wait(300);
     expect(creates).toBe(2);
-    await click("Run without sandbox for this session");
+    await click("Continue without sandbox (this session)");
     await wait(300);
     expect(manager.sandbox.enabled).toBe(false);
     expect(manager.list()[0]!.state).not.toBe("error");

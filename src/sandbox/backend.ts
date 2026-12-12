@@ -3,9 +3,9 @@ import type { Readable, Writable } from "node:stream";
 /**
  * What MultiFox needs from a sandbox implementation:
  * - `sbx` (Docker Sandboxes): one microVM per project, the stronger isolation;
- * - `docker`: a plain container per project, for hosts sbx does not support (shared kernel, no
- *   credential proxy; network through an allowlist proxy container).
- * `AutoBackend` picks one of them. Tests use a fake.
+ * - `docker`: a plain container per project, only when `sandbox.backend` says so (shared kernel,
+ *   no credential proxy; network through an allowlist proxy container).
+ * `ConfiguredBackend` uses the one the config names, with no fallback. Tests use a fake.
  */
 
 export type BackendKind = "sbx" | "docker";
