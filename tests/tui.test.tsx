@@ -565,6 +565,87 @@ describe("App", () => {
     expect(lastFrame()).toContain("/rename alpha ");
   });
 
+  it("fills in the /new form with the keys: start from, name, provider, model, purpose; sets the purpose later", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />,
+    );
+
+    await wait(50);
+
+    const answer = async (text: string) => {
+      stdin.write(text);
+      await wait(30);
+      stdin.write("\r");
+      await wait(80);
+    };
+
+    const key = async (k: string) => {
+      stdin.write(k);
+      await wait(50);
+    };
+
+    const UP    = "\u001b[A";
+    const DOWN  = "\u001b[B";
+    const CLEAR = "\u0015"; // Ctrl+U
+
+    await answer("/new");
+
+    // One form, everything filled in: name first, then provider, model and purpose.
+    expect(lastFrame()).toContain("Start from");
+    expect(lastFrame()).toMatch(/Name[\s\S]*Provider[\s\S]*Model[\s\S]*Purpose/);
+    expect(lastFrame()).toContain("more: group · mode · own worktree");
+    expect(lastFrame()).toContain("[ Save as agent ]");
+
+    // Start from reviewer: its name and purpose fill in.
+    await key(UP);
+    await key("\r"); // Enter on a list row opens its list
+    expect(lastFrame()).toContain("type to search");
+    await answer("reviewer");
+    expect(lastFrame()).toContain("Reviews changes for bugs; read-only");
+    await key(DOWN);
+    await key(CLEAR);
+    await key("bad name");
+    await key("\r");
+    expect(lastFrame()).toContain("Name: use 1-40 letters");
+    await key(CLEAR);
+    await key("auth-review");
+
+    // A provider from its list; the model follows it.
+    await key(DOWN);
+    await key("\r");
+    await answer("mock");
+    expect(lastFrame()).toContain("mock-fox-1");
+    await key(DOWN);
+    await key(DOWN);
+    await key(CLEAR);
+    await key("checks the login changes");
+    await key("\r");
+    await wait(100);
+
+    const agent = manager.find("auth-review")!;
+
+    expect(agent).toBeDefined();
+    expect(agent.providerName).toBe("mock");
+    expect(agent.spec.tools.deny).toContain("edit"); // still the reviewer template
+    expect(agent.spec.purpose).toBe("checks the login changes");
+    expect(lastFrame()).toContain("checks the login changes"); // window header and rail
+
+    await answer("/purpose watches the payment flow");
+    expect(agent.spec.purpose).toBe("watches the payment flow");
+    expect(agent.modeNote).toContain("watches the payment flow");
+    await answer('/new mock --name second --purpose "writes the docs"');
+    expect(manager.find("second")!.spec.purpose).toBe("writes the docs");
+    await answer("/purpose auth-review --clear");
+    expect(agent.spec.purpose).toBeUndefined();
+  });
+
   it("starts a mock agent with /new, shows its window, status board and reply", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
@@ -1095,6 +1176,8 @@ describe("Mouse", () => {
     stdin.write("/new mock");
     await wait(30);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(300);
     stdin.write("hello");
     await wait(30);
@@ -1149,6 +1232,8 @@ describe("Mouse", () => {
     stdin.write("/new mock");
     await wait(30);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(400);
     expect(lastFrame()).toContain("no mode");
 
@@ -1179,6 +1264,8 @@ describe("Mouse", () => {
     stdin.write("/new mock");
     await wait(30);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(400);
     expect(strip(lastFrame()!)).not.toContain("ctx ");
 
@@ -1201,6 +1288,8 @@ describe("Mouse", () => {
     stdin.write("/new mock");
     await wait(30);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(400);
 
     const agent = manager!.list()[0]!;
@@ -1235,6 +1324,8 @@ describe("Mouse", () => {
     await click("/new mock");
     expect(strip(lastFrame()!)).toMatch(/> \/new mock/);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(300);
     expect(lastFrame()).toMatch(/1\s+· mock/);
     await click("S status");
@@ -1489,6 +1580,52 @@ describe("Mouse", () => {
     expect(strip(lastFrame()!)).toContain("(2/");
   });
 
+  it("drives the /new form with clicks: lists, more, switch and Save as agent", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(60);
+    expect(strip(lastFrame()!)).toContain("New agent · mock");
+
+    // A list row opens its list; Esc goes back to the form.
+    await click("Provider");
+    expect(strip(lastFrame()!)).toContain("type to search");
+    stdin.write("\u001b");
+    await wait(60);
+    expect(strip(lastFrame()!)).toContain("New agent · mock");
+    await click("more: group");
+    expect(strip(lastFrame()!)).toContain("Own worktree");
+    await click("[ ] no");
+    expect(strip(lastFrame()!)).toContain("[x] yes");
+    await click("[x] yes");
+
+    // Name it and save it as an agent: it starts, and /new planner starts from it later.
+    await click("Name");
+    stdin.write("\u0015");
+    await wait(30);
+    stdin.write("planner");
+    await wait(50);
+    await click("[ Save as agent ]");
+    await wait(150);
+    expect(manager!.find("planner")!.providerName).toBe("mock");
+
+    const file = readFileSync(join(manager!.paths.project.agents, "planner.md"), "utf8");
+
+    expect(file).toMatch(/provider: mock/);
+    expect(file).toMatch(/model: mock-fox-1/);
+    expect(strip(lastFrame()!)).toContain("Saved as agent planner");
+    stdin.write("/new planner");
+    await wait(30);
+    stdin.write("\r");
+    await wait(60);
+    expect(strip(lastFrame()!)).toContain("New agent · from planner");
+    expect(strip(lastFrame()!)).toContain("planner-2");
+    await click("[ Cancel ]");
+    expect(strip(lastFrame()!)).not.toContain("New agent · from planner");
+  });
+
   it("drives the Den with clicks: tab, rows, details and connect presets", async () => {
     const { lastFrame, click } = await setup();
 
@@ -1640,7 +1777,14 @@ describe("Mouse", () => {
     await click("copilot", "not signed in");
     await click("[u] new agent");
     await wait(50);
-    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ agent: "copilot" }));
+
+    // The /new form, filled in for Copilot: Start runs it there.
+    expect(strip(lastFrame()!)).toContain("New agent · copilot");
+    await click("[ Start ]");
+    await wait(50);
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ provider: "copilot" }));
+    expect(strip(lastFrame()!)).toContain("not in tests"); // the error stays in the form
+    await click("[ Cancel ]");
     await click("[s] make default");
     await wait(50);
     expect(strip(lastFrame()!)).toContain("New agents start on copilot");
@@ -1793,6 +1937,8 @@ describe("Mouse", () => {
     stdin.write("/new mock");
     await wait(30);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(300);
     expect(manager!.list()[0]!.sandboxed).toBe(true);
     expect(strip(lastFrame()!)).toMatch(/mock\S* #/);
@@ -1837,6 +1983,8 @@ describe("Mouse", () => {
     stdin.write("/new mock");
     await wait(30);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(300);
     await manager!.stopSandbox();
     await wait(50);
@@ -1859,6 +2007,8 @@ describe("Mouse", () => {
     stdin.write("/new mock");
     await wait(30);
     stdin.write("\r");
+    await wait(60);
+    stdin.write("\r"); // the form: Enter starts it
     await wait(300);
     mkdirSync(join(env!.project, "..", "extra"));
     manager!.addWorkspace({ path: join(env!.project, "..", "extra") }, { session: true });
@@ -1948,6 +2098,8 @@ describe("Mouse", () => {
     r.stdin.write("/new mock");
     await wait(30);
     r.stdin.write("\r");
+    await wait(60);
+    r.stdin.write("\r"); // the form: Enter starts it
     await wait(300);
     expect(strip(r.lastFrame()!)).toContain("disk full");
     await click("Retry");

@@ -2,7 +2,9 @@ import {
   GROUP_MODES,
   type Command,
   type CommandContext,
+  type FlagSpec,
   type GroupBy,
+  type ParsedArgs,
   type ManageKind,
   type PickerSpec,
   type Suggestion,
@@ -26,6 +28,8 @@ import { getAdapter } from "../providers/provider";
 import { untrustProject, trustReview, trustReviewed, formatTrustReview } from "../config/trust";
 import { AGENT_NAME_RE, type ProviderDef } from "../config/schema";
 import { modeCommand } from "./modes";
+import { listModes } from "../registry/modes";
+import { newAgentForm } from "./new-agent";
 import { workflowCommand } from "./workflows";
 import { branchCommand, rewindCommand } from "./rewind";
 import { addDirCommand, dirsCommand, removeDirCommand, workspaceCommand } from "./workspace";
@@ -36,6 +40,7 @@ import { formatReset } from "../usage/resets";
 
 const VALUE_FLAGS = [
   "name",
+  "purpose",
   "model",
   "provider",
   "workspace",
@@ -126,6 +131,118 @@ const launchArg: Command["complete"] = (ctx, i, partial) => {
 
   return [...templates, ...providerSuggestions(ctx)];
 };
+
+/** The provider `/new <ref> [--provider p]` will start on, for offering its models after --model. */
+function launchProvider(ctx: CommandContext, args: ParsedArgs): string {
+  const m   = ctx.manager;
+  const ref = args.positional[0];
+
+  if (typeof args.flags.provider === "string") {
+    return m.canonicalRef(args.flags.provider) ?? args.flags.provider;
+  }
+
+  const name = ref ? (m.canonicalRef(ref) ?? ref) : undefined;
+  const def  = name ? m.agentDef(name) : undefined;
+
+  if (def) {
+    return def.provider ?? m.config.defaultProvider;
+  }
+
+  return name && resolveProviderRef(m.paths, name) ? name.split(":")[0]! : m.config.defaultProvider;
+}
+
+/** Flags of /new and /delegate, with the values worth offering. */
+/** The first word of `/new <ref>` names a provider (`claude`, `ollama:qwen3`) rather than an agent. */
+const refIsProvider = (ctx: CommandContext, args: ParsedArgs) => {
+  const ref  = args.positional[0];
+  const name = ref ? (ctx.manager.canonicalRef(ref) ?? ref) : undefined;
+
+  return Boolean(name && !ctx.manager.agentDef(name) && resolveProviderRef(ctx.manager.paths, name));
+};
+
+/**
+ * Flags of /new and /delegate, with the values worth offering, in the order they are usually
+ * given: what it is called, where it runs (provider, then that provider's models), what it is for.
+ */
+const launchFlags = (more: FlagSpec[] = []): FlagSpec[] => [
+  {
+    name:   "name",
+    detail: "what to call the agent",
+    value:  true,
+    values: (ctx, args) => {
+      const ref   = args.positional[0];
+      const base  = (ref && (ctx.manager.canonicalRef(ref) ?? ref).split(":")[0]) || "agent";
+      const taken = new Set(ctx.manager.list().map((a) => a.name));
+      let free    = base;
+
+      for (let i = 2; taken.has(free); i++) {
+        free = `${base}-${i}`;
+      }
+
+      return [{ value: free, detail: "or type any name (letters, digits, - and _)" }];
+    },
+  },
+  {
+    name:   "provider",
+    detail: "provider to run on (the agent's own when left out)",
+    value:  true,
+
+    // `/new claude` has its provider already.
+    when:   (ctx, args) => !refIsProvider(ctx, args),
+    values: (ctx) => ctx.manager.models.providerNames().map((value) => ({ value })),
+  },
+  {
+    name:   "model",
+    detail: "model of that provider",
+    value:  true,
+
+    // `/new ollama:qwen3` has its model already.
+    when: (ctx, args) => !(refIsProvider(ctx, args) && args.positional[0]!.includes(":")),
+    values: (ctx, args) => {
+      const provider = launchProvider(ctx, args);
+      const catalog  = ctx.manager.models;
+
+      const mine = (refs: string[]) =>
+        refs.filter((r) => r.startsWith(`${provider}/`)).map((r) => r.slice(provider.length + 1));
+
+      const favs    = mine(catalog.favorites());
+      const recents = mine(catalog.recents());
+
+      const aliases = Object.entries(ctx.manager.config.aliases).map(([value, to]) => ({
+        value,
+        detail: `alias for ${to}`,
+        group:  "Aliases",
+      }));
+
+      return [
+        ...[...new Set([...favs, ...recents, ...catalog.modelsOf(provider)])].map((value) => ({
+          value,
+          group: favs.includes(value) ? "★ Favorites" : recents.includes(value) ? "Recent" : provider,
+        })),
+        ...aliases,
+      ];
+    },
+  },
+  { name: "purpose", detail: "what the agent is for, shown in the rail (quote it)", value: true },
+  ...more,
+  {
+    name:   "mode",
+    detail: "mode to start in",
+    value:  true,
+    values: (ctx) => listModes(ctx.manager.paths).map((d) => ({ value: d.name, detail: d.description })),
+  },
+  { name: "worktree", detail: "work in its own git worktree" },
+];
+
+const NEW_FLAGS = launchFlags([
+  {
+    name:   "group",
+    detail: "rail group",
+    value:  true,
+    values: (ctx) =>
+      [...new Set(ctx.manager.list().flatMap((a) => (a.group ? [a.group] : [])))].map((value) => ({ value })),
+  },
+]);
 
 /** `/agents`, `/skills`, `/mcp`: the subcommand, then the entry it works on. */
 const manageArg =
@@ -267,7 +384,7 @@ const agentPicker =
       .filter(keep)
       .map((a) => ({
         value:  a.name,
-        detail: `${a.providerName}:${a.model} · ${a.state}`,
+        detail: `${a.spec.purpose ? `${a.spec.purpose} · ` : ""}${a.providerName}:${a.model} · ${a.state}`,
         group:  a.archived ? "Archived" : "Agents",
       })),
     current:  ctx.manager.get(ctx.ui.activeAgentId() ?? "")?.name,
@@ -281,13 +398,28 @@ export const commands: Command[] = [
     aliases: ["n", "spawn"],
     group:   "Agents & windows",
     usage:
-      "/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--group g] [--mode m] [--worktree] [prompt]",
-    description: "Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-coder fix the tests)",
-    complete:    launchArg,
+      "/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--purpose text] [--group g] [--mode m] [--worktree] [prompt]",
+    description:
+      "Start an agent in a new window. /new or /new lead opens a form (name, provider, model, purpose; Save as agent keeps it); with a message or --flags it starts at once",
+    complete: launchArg,
+    flags:    NEW_FLAGS,
     async run({ positional, flags, rest }, ctx) {
+      if (!rest.trim()) {
+        return ctx.ui.form(newAgentForm(ctx));
+      }
+
       const ref    = positional[0];
       const prompt = ref ? stripFlags(textAfter(rest, 1), VALUE_FLAGS) : "";
       const group  = typeof flags.group === "string" ? flags.group : undefined;
+
+      // `/new lead` alone: the form, filled in for lead, so it can be named first (Enter starts it).
+      if (ref && !prompt && !Object.keys(flags).length) {
+        if (!ctx.manager.canonicalRef(ref)) {
+          throw new Error(`No agent or provider named '${ref}'. See /agents and /den`);
+        }
+
+        return ctx.ui.form(newAgentForm(ctx, { ref }));
+      }
 
       if (group !== undefined && !AGENT_NAME_RE.test(group)) {
         throw new Error(`Invalid group '${group}': use 1-40 letters, digits, - and _`);
@@ -296,6 +428,7 @@ export const commands: Command[] = [
       const agent = await ctx.manager.spawn({
         agent:       ref,
         name:        typeof flags.name === "string" ? flags.name : undefined,
+        purpose:     typeof flags.purpose === "string" ? flags.purpose : undefined,
         provider:    typeof flags.provider === "string" ? flags.provider : undefined,
         model:       typeof flags.model === "string" ? flags.model : undefined,
         workspace:   flags.worktree ? "worktree" : typeof flags.workspace === "string" ? flags.workspace : undefined,
@@ -427,6 +560,44 @@ export const commands: Command[] = [
       agent.name = name;
       agent.organize({});
       ctx.ui.notify(`Renamed ${old} to ${name}`, "ok");
+    },
+  },
+  {
+    name:        "purpose",
+    group:       "Agents & windows",
+    usage:       "/purpose [agent] <text> | /purpose [agent] --clear",
+    description: "Say what an agent is for; shown in the rail and its window, and told to the agent",
+    complete:    agentArg(0),
+    run({ positional, flags, rest }, ctx) {
+      // Only an exact agent name counts as the target, so a purpose may start with any word.
+      const named = (n?: string) => ctx.manager.list().some((a) => a.name === n);
+      const ref   = (positional.length > 1 || flags.clear) && named(positional[0]) ? positional[0] : undefined;
+
+      const text = stripFlags(ref ? textAfter(rest, 1) : rest, VALUE_FLAGS)
+        .trim()
+        .replace(/^(["'])(.*)\1$/, "$2");
+
+      const agent = active(ctx, ref);
+
+      if (flags.clear) {
+        agent.setPurpose(undefined);
+        ctx.ui.notify(`Cleared the purpose of ${agent.name}`, "ok");
+
+        return;
+      }
+
+      if (!text) {
+        if (!agent.spec.purpose) {
+          throw new Error("Usage: /purpose [agent] <text> (e.g. /purpose reviews the auth changes)");
+        }
+
+        ctx.ui.notify(`${agent.name}: ${agent.spec.purpose}`);
+
+        return;
+      }
+
+      agent.setPurpose(text);
+      ctx.ui.notify(`${agent.name}: ${agent.spec.purpose}`, "ok");
     },
   },
   {
@@ -1527,21 +1698,39 @@ export function completeArgs(input: string, ctx: CommandContext): Suggestion[] {
   const rest    = m[2]!;
   const tokens  = tokenize(rest);
   const partial = !rest || /\s$/.test(rest) ? "" : (tokens.pop() ?? "");
+  const flagOf  = (t: string | undefined) => cmd.flags?.find((f) => t === `--${f.name}`);
+  const last    = flagOf(tokens.at(-1));
 
-  if (partial.startsWith("-")) {
-    return [];
-  }
+  // Positional arguments only: flags and the values that follow them are left out.
+  const prev = tokens.filter(
+    (t, i) =>
+      !t.startsWith("-") && !(VALUE_FLAGS.includes(tokens[i - 1]?.slice(2) ?? "") && tokens[i - 1]!.startsWith("--")),
+  );
 
-  const prev = tokens.filter((t) => !t.startsWith("-"));
+  const used  = new Set(tokens.filter((t) => t.startsWith("--")).map((t) => t.slice(2).split("=")[0]));
+  const typed = parseArgs(tokens.join(" "), VALUE_FLAGS);
+
+  const flagItems = () =>
+    (cmd.flags ?? [])
+      .filter((f) => !used.has(f.name) && (f.when?.(ctx, typed) ?? true))
+      .map((f) => ({ value: `--${f.name}`, detail: f.detail }));
+
   let found: Suggestion[];
 
   try {
-    found = cmd.complete(ctx, prev.length, partial, prev);
+    if (last?.value) {
+      // The value of a flag: `/new claude --model █`.
+      found = last.values?.(ctx, typed) ?? [];
+    } else if (partial.startsWith("-")) {
+      found = flagItems();
+    } else {
+      found = cmd.complete(ctx, prev.length, partial, prev);
+    }
   } catch {
     return [];
   }
 
-  return fuzzyFilter(found, partial, (x) => [
+  return fuzzyFilter(found, partial.replace(/^--?/, ""), (x) => [
     [x.value, 2],
     [x.label ?? "", 1],
     [x.detail ?? "", 0.2],

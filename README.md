@@ -71,11 +71,14 @@ multifox              # opens the interactive TUI
 Inside the TUI:
 
 ```
-/new lead                      a lead agent that delegates to helpers
+/new                           a form: start from, name, provider, model, purpose (Save as agent keeps it)
+/new lead                      the form filled in for a lead agent (Enter starts it)
+/new lead fix the tests        starts at once with a first message
 /new copilot                   one agent per provider
 /new ollama:qwen3-coder        any BYOM provider:model
 /new coder --worktree          a helper in its own git worktree
 /new mock                      offline demo agent (no API key)
+/new reviewer --name auth-review --provider copilot --purpose "checks the login changes"
 ```
 
 Anything you type without a leading `/` goes to the agent in the current window.
@@ -107,7 +110,7 @@ multifox provider test lmstudio
 
 Claude and Copilot show a **Sign-in** line: green when you are signed in, with how (Claude Code login, a saved token, `gh`, the Copilot CLI or an env token). `c` signs in, or changes the sign-in, and `o` logs out. `u` starts an agent on the selected provider and `s` makes it the default for new agents (marked ★).
 
-**Choosing a provider and model:** `/new copilot` or `/new ollama:qwen3-coder` starts an agent on a provider. `/model` (or a click on the model chip under the prompt) switches the open agent to any model of any provider; switching provider carries the conversation over. `/model <provider/model> --default` sets what new agents start with, and an agent file can pin its own `provider:` and `model:`.
+**Choosing a provider and model:** `/new copilot` or `/new ollama:qwen3-coder` starts an agent on a provider. `/model` (or a click on the model chip under the prompt) switches the open agent to any model of any provider; switching provider carries the conversation over. `/model <provider/model> --default` sets what new agents start with, and an agent file can pin its own `provider:` and `model:`. Each agent can also carry a name and a purpose (`--name`, `--purpose`, or `/rename` and `/purpose` later): the purpose shows next to the name in the rail and in the window header, and the agent is told it.
 
 What each card shows:
 

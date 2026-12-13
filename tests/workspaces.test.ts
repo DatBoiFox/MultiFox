@@ -318,6 +318,7 @@ describe("/workspace", () => {
         activeAgentId: () => undefined,
         notify:        (msg) => seen.notes.push(msg),
         startWizard:   (w) => seen.wizards.push(w),
+        form:          () => undefined,
         pick:          () => undefined,
         groupBy:       () => undefined,
         setDisplay:    () => undefined,

@@ -7,7 +7,7 @@ import { AgentManager } from "../src/core/agent-manager";
 import { completeArgs, runCommand } from "../src/commands";
 import { completeMention } from "../src/commands/mentions";
 import { fuzzyFilter } from "../src/commands/fuzzy";
-import type { CommandContext, PickerSpec } from "../src/commands/types";
+import type { CommandContext, FormSpec, PickerSpec } from "../src/commands/types";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
@@ -31,6 +31,7 @@ async function setup() {
 
   const picked: PickerSpec[] = [];
   const opened: string[]     = [];
+  const forms: FormSpec[]    = [];
 
   const ctx: CommandContext = {
     manager,
@@ -42,6 +43,7 @@ async function setup() {
       activeAgentId: () => manager!.list()[0]!.id,
       notify:        () => undefined,
       startWizard:   () => undefined,
+      form:          (spec) => void forms.push(spec),
       pick:          (spec) => void picked.push(spec),
       groupBy:       () => undefined,
       setDisplay:    () => undefined,
@@ -49,7 +51,7 @@ async function setup() {
     },
   };
 
-  return { ctx, picked, opened };
+  return { ctx, picked, opened, forms };
 }
 
 describe("fuzzyFilter", () => {
@@ -98,8 +100,59 @@ describe("completeArgs", () => {
     expect(completeArgs("/den live mock ", ctx).map((s) => s.value)).toEqual(["on", "off"]);
     expect(completeArgs("/den add ", ctx)).toEqual([]);
     expect(completeArgs("/new --worktree ol", ctx).map((s) => s.value)).toContain("ollama");
-    expect(completeArgs("/new --", ctx)).toEqual([]);
+    expect(completeArgs("/den --", ctx)).toEqual([]); // a command without flags offers none
     expect(completeArgs("/groupby st", ctx).map((s) => s.value)).toEqual(["state"]);
+  });
+
+  it("offers /new's flags and their values: name, model of the chosen provider, provider", async () => {
+    const { ctx } = await setup();
+    const values  = (line: string) => completeArgs(line, ctx).map((s) => s.value);
+
+    // Only once a dash is typed (the form is the usual way), in the order: name, provider, model, purpose.
+    expect(values("/new lead ")).toEqual([]);
+    expect(values("/new lead --").slice(0, 4)).toEqual(["--name", "--provider", "--model", "--purpose"]);
+    expect(values("/new lead --").slice(4)).toEqual(["--group", "--mode", "--worktree"]);
+
+    // A provider as the first word has its provider, and with provider:model its model too.
+    expect(values("/new Mock --").slice(0, 3)).toEqual(["--name", "--model", "--purpose"]);
+    expect(values("/new mock:mock-fox-1 --").slice(0, 2)).toEqual(["--name", "--purpose"]);
+    expect(values("/new lead --na")[0]).toBe("--name");
+
+    // Used flags are not offered again, and a flag's value does not count as an argument.
+    expect(values("/new lead --name boss ")).not.toContain("--name");
+    expect(values("/new lead --name boss --")).toContain("--model");
+
+    // A free name based on the agent; "mock" is taken by nothing, "alpha" style names are.
+    expect(values("/new mock --name ")).toEqual(["mock"]);
+
+    // Models of the provider the agent will run on: the ref, or --provider when given.
+    expect(values("/new mock --model ")).toContain("mock-fox-1");
+    expect(values("/new lead --provider mock --model ")).toContain("mock-fox-1");
+    expect(values("/new lead --provider ")).toContain("mock");
+
+    // A prompt being typed gets no flag list.
+    expect(values("/new lead fix the ")).toEqual([]);
+  });
+
+  it("starts agents and providers whatever the case they are typed in", async () => {
+    const { ctx, opened, forms } = await setup();
+
+    // Alone, /new and /new <agent|provider> open the form (filled in); unknown names are refused.
+    await runCommand("/new", ctx);
+    await runCommand("/new LEAD", ctx);
+    await runCommand("/new mock", ctx);
+    expect(forms.map((f) => f.title)).toEqual(["New agent", "New agent · from lead", "New agent · mock"]);
+    expect(forms[1]!.values).toMatchObject({ name: "lead", purpose: expect.stringContaining("Orchestrator") });
+    expect(forms[2]!.values).toMatchObject({ provider: "mock", model: "mock-fox-1" });
+    await expect(runCommand("/new nobody", ctx)).rejects.toThrow(/No agent or provider named 'nobody'/);
+    expect(opened).toEqual([]);
+
+    await runCommand("/new Mock --name Boss --model mock-fox-1", ctx);
+    await runCommand("/new SCOUT --provider MOCK --name looker", ctx);
+    expect(opened).toEqual(["Boss", "looker"]);
+    expect(manager!.find("Boss")!.providerName).toBe("mock");
+    expect(manager!.find("looker")!.providerName).toBe("mock");
+    expect(manager!.find("looker")!.spec.tools.deny).toContain("edit"); // the scout template
   });
 
   it("offers provider:model once there is a colon", async () => {

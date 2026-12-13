@@ -25,6 +25,9 @@ export interface WorkspaceSpec {
 export interface AgentSpec {
   name: string;
 
+  /** What the agent is for, in a few words (shown in the rail and window header, and told to the agent). */
+  purpose?: string;
+
   /** Provider reference: "claude" | "copilot" | "openai-compat:<name>" | "mock" */
   provider: string;
   model?: string;
@@ -131,6 +134,9 @@ export interface PortableTool {
 export interface AgentSnapshot {
   id: string;
   name: string;
+
+  /** What the agent is for (/new --purpose, /purpose, or its template's description). */
+  purpose?: string;
   icon?: string;
   role: AgentRole;
   provider: string;

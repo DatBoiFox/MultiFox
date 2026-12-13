@@ -202,7 +202,8 @@ export function SessionView({
           {s.progress !== undefined ? ` · ${progressBar(s.progress, 8, iconMode === "ascii")} ${s.progress}%` : ""}
         </Text>
       </Box>
-      <Text color={theme.muted}>
+      <Text color={theme.muted} wrap="truncate">
+        {s.purpose ? <Text italic>{s.purpose} · </Text> : null}
         {agent.worktree ? `⎇ ${agent.worktree.branch} · ` : ""}
         {shortPath(s.cwd, width - 30)}
         {s.task ? ` · task: ${s.task.slice(0, 40)}` : ""}

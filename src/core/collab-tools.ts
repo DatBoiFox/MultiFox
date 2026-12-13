@@ -61,16 +61,17 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
 
   const tools: PortableTool[] = [
     {
-      name:        "list_agents",
-      description: "List the other agents in this MultiFox session (name, role, provider, state, current task).",
-      shape:       {},
+      name: "list_agents",
+      description:
+        "List the other agents in this MultiFox session (name, role, provider, state, purpose, current task).",
+      shape: {},
       async handler() {
         const rows = manager
           .list()
           .filter((a) => a.id !== self.id)
           .map(
             (a) =>
-              `- ${a.name} [${a.spec.role}] ${a.providerName}:${a.model} state=${a.state}${a.task ? ` task="${a.task}"` : ""}`,
+              `- ${a.name} [${a.spec.role}] ${a.providerName}:${a.model} state=${a.state}${a.spec.purpose ? ` purpose="${a.spec.purpose}"` : ""}${a.task ? ` task="${a.task}"` : ""}`,
           );
 
         return rows.join("\n") || "No other agents are running.";

@@ -168,6 +168,19 @@ export class AgentRuntime extends EventEmitter {
     this.emit("update");
   }
 
+  /** Change what the agent is for; the agent hears about it before its next prompt. */
+  setPurpose(purpose: string | undefined): void {
+    this.spec.purpose = purpose?.trim().slice(0, 200) || undefined;
+
+    const note = this.spec.purpose
+      ? `[MultiFox: the user set your purpose: ${this.spec.purpose}]`
+      : "[MultiFox: the user cleared your purpose]";
+
+    this.modeNote = this.modeNote ? `${this.modeNote}\n\n${note}` : note;
+    this.saveMeta();
+    this.emit("update");
+  }
+
   /**
    * Permission level in force: the mode's when it sets one, else the agent's own; never above the
    * ceiling, nor above the sender of a message that started the current turn.
@@ -526,6 +539,7 @@ export class AgentRuntime extends EventEmitter {
     return {
       id:                this.id,
       name:              this.name,
+      purpose:           this.spec.purpose,
       icon:              this.spec.icon,
       role:              this.spec.role,
       provider:          this.providerName,

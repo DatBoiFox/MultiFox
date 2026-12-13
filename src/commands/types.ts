@@ -68,6 +68,49 @@ export interface WizardStep {
   secret?: boolean;
 }
 
+/** One row of a form: typed text, a value picked from a list, or an on/off switch. */
+export interface FormField {
+  key: string;
+  label: string;
+  kind: "text" | "choice" | "toggle";
+
+  /** Shown in the empty field. */
+  placeholder?: string;
+
+  /** Listed under "more" until it is opened. */
+  advanced?: boolean;
+
+  /** For `choice`: the entries of the list that Enter or a click opens. Any other text can be typed too. */
+  choices?(values: Record<string, string>): Suggestion[];
+}
+
+export interface FormButton {
+  label: string;
+
+  /** Does the work; an error keeps the form open and shows the message. A string is shown as a notice. */
+  run(values: Record<string, string>): Promise<string | void> | string | void;
+}
+
+/**
+ * Several questions on one screen, all with an answer filled in: arrows move between rows, Enter
+ * on a text row presses the first button, and every row and button can be clicked.
+ */
+export interface FormSpec {
+  title: string;
+  fields: FormField[];
+  values: Record<string, string>;
+
+  /**
+   * After the user changed `key`: the values to use instead (e.g. a new provider resets the model).
+   * `touched` holds the fields the user changed, which should be left alone.
+   */
+  onChange?(key: string, values: Record<string, string>, touched: Set<string>): Record<string, string>;
+
+  /** Checked before every button; a message keeps the form open. */
+  validate?(values: Record<string, string>): string | undefined;
+  buttons: FormButton[];
+}
+
 export interface WizardSpec {
   title: string;
   steps: WizardStep[];
@@ -85,6 +128,9 @@ export interface UiController {
   activeAgentId(): string | undefined;
   notify(message: string, level?: "info" | "ok" | "warn" | "error"): void;
   startWizard(spec: WizardSpec): void;
+
+  /** Show a form over the window (see FormSpec). */
+  form(spec: FormSpec): void;
 
   /** Open a fuzzy-searchable list over the window. */
   pick(spec: PickerSpec): void;
@@ -111,6 +157,21 @@ export interface ParsedArgs {
   rest: string;
 }
 
+/** A `--flag` a command takes, offered when the user types `-` (and its values after it). */
+export interface FlagSpec {
+  name: string;
+  detail: string;
+
+  /** Takes a value (`--name x`); without this it is a switch (`--worktree`). */
+  value?: boolean;
+
+  /** Offer the flag only when this holds for what is typed so far (e.g. no --provider after `/new claude`). */
+  when?(ctx: CommandContext, args: ParsedArgs): boolean;
+
+  /** Values to offer after the flag; `args` holds what is typed so far. */
+  values?(ctx: CommandContext, args: ParsedArgs): Suggestion[];
+}
+
 export interface Command {
   name: string;
   aliases?: string[];
@@ -124,6 +185,9 @@ export interface Command {
    * arguments only (flags are skipped); `prev` holds the ones before it.
    */
   complete?(ctx: CommandContext, argIndex: number, partial: string, prev: string[]): Suggestion[];
+
+  /** Flags offered by completion (see completeArgs). */
+  flags?: FlagSpec[];
 
   /** Run without any argument: open a picker instead of running `run`. */
   pick?(ctx: CommandContext): PickerSpec | Promise<PickerSpec>;

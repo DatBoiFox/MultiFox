@@ -6,6 +6,7 @@ import {
   type CommandContext,
   type GroupBy,
   type PickerSpec,
+  type FormSpec,
   type UiController,
   type DisplaySettings,
   type View,
@@ -20,6 +21,7 @@ import { AgentRail, RAIL_WIDTH, railRows, moveRailCursor, archivedIds, type Agen
 import { SessionView, toLines, transcriptRows } from "./SessionView";
 import { Switcher, switcherMatches, previewWidth } from "./Switcher";
 import { Picker } from "./Picker";
+import { Form, formRows } from "./Form";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
@@ -103,6 +105,18 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
 
   // Ctrl+K switcher: its own query, so a half-typed message survives it.
   const [switcher, setSwitcher] = useState<{ query: LineState; selected: number }>();
+
+  // Form over the window (/new): values, the fields the user changed, focus and the text cursor.
+  const [form, setForm] = useState<{
+    spec: FormSpec;
+    values: Record<string, string>;
+    touched: Set<string>;
+    focus: number;
+    cursor: number;
+    more: boolean;
+    error?: string;
+    busy?: boolean;
+  }>();
 
   // Picker opened by a command run without its argument (/model, /open, …).
   const [picker, setPicker] = useState<{ spec: PickerSpec; query: LineState; selected: number }>();
@@ -289,6 +303,31 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         wizardRef.current = { spec, index: 0, answers: {} };
         setWizard(wizardRef.current);
         setLine(emptyLine);
+      },
+      form: (spec) => {
+        setSwitcher(undefined);
+        setPicker(undefined);
+        setRailFocus(false);
+        setLine(emptyLine);
+
+        // The focus starts on the name, so it can be typed over at once.
+        const rows = formRows(spec, false);
+
+        const focus = Math.max(
+          0,
+          rows.findIndex((r) => r.kind === "field" && r.field.key === "name"),
+        );
+
+        const key = rows[focus]?.kind === "field" ? rows[focus].field.key : "";
+
+        setForm({
+          spec,
+          values:  { ...spec.values },
+          touched: new Set(),
+          focus,
+          cursor: (spec.values[key] ?? "").length,
+          more:   false,
+        });
       },
       pick: (spec) => {
         setSwitcher(undefined);
@@ -754,6 +793,162 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     void Promise.resolve(picker.spec.onSelect(item)).catch((e) => notify((e as Error).message, "error"));
   };
 
+  // ── Form (/new) ─────────────────────────────────────────────────────
+  const fRows = form ? formRows(form.spec, form.more) : [];
+
+  /** Focus a row; a text field gets its cursor at the end. */
+  const focusForm = (i: number) =>
+    setForm((f) => {
+      if (!f) {
+        return f;
+      }
+
+      const rows = formRows(f.spec, f.more);
+      const at   = Math.max(0, Math.min(rows.length - 1, i));
+      const row  = rows[at];
+
+      return {
+        ...f,
+        focus:  at,
+        cursor: row?.kind === "field" ? (f.values[row.field.key] ?? "").length : 0,
+      };
+    });
+
+  /** Set a field as the user did: it counts as touched, and the form may adjust others (provider → model). */
+  const setFormValue = (key: string, value: string, cursor = value.length) =>
+    setForm((f) => {
+      if (!f) {
+        return f;
+      }
+
+      const touched = new Set(f.touched).add(key);
+      const raw     = { ...f.values, [key]: value };
+
+      return {
+        ...f,
+        touched,
+        cursor,
+        error:  undefined,
+        values: f.spec.onChange ? f.spec.onChange(key, raw, touched) : raw,
+      };
+    });
+
+  const pressFormButton = (index: number) => {
+    if (!form || form.busy) {
+      return;
+    }
+
+    const problem = form.spec.validate?.(form.values);
+
+    if (problem) {
+      return setForm({ ...form, error: problem });
+    }
+
+    setForm({ ...form, busy: true, error: undefined });
+
+    Promise.resolve(form.spec.buttons[index]!.run(form.values)).then(
+      (msg) => {
+        setForm(undefined);
+
+        if (msg) {
+          notify(msg, "ok");
+        }
+      },
+      (e: Error) => setForm((f) => f && { ...f, busy: false, error: e.message }),
+    );
+  };
+
+  /** Enter (or a click) on a row: open a list, flip a switch, show more, or press the button. */
+  const activateForm = (i: number) => {
+    const row = fRows[i];
+
+    if (!form || !row) {
+      return;
+    }
+
+    if (row.kind === "button") {
+      return pressFormButton(row.index);
+    }
+
+    if (row.kind === "more") {
+      return setForm({ ...form, more: true, focus: i });
+    }
+
+    const field = row.field;
+
+    setForm({ ...form, focus: i, cursor: (form.values[field.key] ?? "").length });
+
+    if (field.kind === "toggle") {
+      return setFormValue(field.key, form.values[field.key] ? "" : "on");
+    }
+
+    if (field.kind === "text") {
+      return pressFormButton(0);
+    }
+
+    ui.pick({
+      title:    field.label,
+      items:    field.choices?.(form.values) ?? [],
+      current:  form.values[field.key],
+      empty:    "Nothing to choose from: type the value in the field instead",
+      onSelect: (item) => setFormValue(field.key, item.value),
+    });
+  };
+
+  const cancelForm = () => {
+    setForm(undefined);
+    notify("Cancelled", "warn");
+  };
+
+  const formKey = (input: string, key: Key) => {
+    if (!form) {
+      return;
+    }
+
+    const row = fRows[form.focus];
+
+    if (key.escape) {
+      return cancelForm();
+    }
+
+    if (key.upArrow || key.downArrow || key.tab) {
+      const back = key.upArrow || (key.tab && key.shift);
+
+      return focusForm((form.focus + (back ? -1 : 1) + fRows.length) % fRows.length);
+    }
+
+    if (row?.kind === "button" && (key.leftArrow || key.rightArrow)) {
+      const next = form.focus + (key.leftArrow ? -1 : 1);
+
+      return fRows[next]?.kind === "button" ? focusForm(next) : undefined;
+    }
+
+    if (key.return || (input === " " && row?.kind !== "field")) {
+      return activateForm(form.focus);
+    }
+
+    if (row?.kind !== "field") {
+      return;
+    }
+
+    if (row.field.kind === "toggle") {
+      return input === " " ? activateForm(form.focus) : undefined;
+    }
+
+    const value = form.values[row.field.key] ?? "";
+    const next  = editLine({ value, cursor: Math.min(form.cursor, value.length) }, input, key);
+
+    if (!next) {
+      return;
+    }
+
+    if (next.value === value) {
+      return setForm({ ...form, cursor: next.cursor });
+    }
+
+    setFormValue(row.field.key, next.value, next.cursor);
+  };
+
   // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
   const handleKey = (input: string, key: Key, clicked = false) => {
     // Global shortcuts
@@ -769,6 +964,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       lastCtrlC.current = Date.now();
 
       return notify("Press Ctrl+C again to quit (all agents will be stopped)", "warn");
+    }
+
+    // The form has the keys while it is open (a list it opened comes first).
+    if (form && !picker) {
+      return formKey(input, key);
     }
 
     // Tab completes the highlighted /command suggestion; otherwise it cycles home → agents → views.
@@ -1567,6 +1767,25 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     );
   }
 
+  if (form) {
+    body = (
+      <Form
+        spec={form.spec}
+        values={form.values}
+        more={form.more}
+        focus={form.focus}
+        cursor={form.cursor}
+        error={form.error}
+        busy={form.busy}
+        width={contentWidth - 2}
+        height={mainHeight}
+        onFocus={focusForm}
+        onActivate={activateForm}
+        onCancel={cancelForm}
+      />
+    );
+  }
+
   if (picker) {
     body = (
       <Picker
@@ -1585,21 +1804,23 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     );
   }
 
-  const placeholder = wizard
-    ? (wDefault ?? "")
-    : picker
-      ? "type to search"
-      : switcher
-        ? "find an agent by name, provider, task or state"
-        : railKeys && !inputActive
-          ? "agents: ↑/↓ select · Enter open · p pin · z archive · g group · Esc to type"
-          : listView && !inputActive
-            ? "press / to type a command"
-            : activeAgent
-              ? activeAgent.pendingPermission
-                ? "y / n / a to answer the approval, or type a message"
-                : `message ${activeAgent.name}… (/ for commands)`
-              : "message the default agent, or /new, /status, /help";
+  const placeholder = form
+    ? "fill in the form above · Esc to cancel"
+    : wizard
+      ? (wDefault ?? "")
+      : picker
+        ? "type to search"
+        : switcher
+          ? "find an agent by name, provider, task or state"
+          : railKeys && !inputActive
+            ? "agents: ↑/↓ select · Enter open · p pin · z archive · g group · Esc to type"
+            : listView && !inputActive
+              ? "press / to type a command"
+              : activeAgent
+                ? activeAgent.pendingPermission
+                  ? "y / n / a to answer the approval, or type a message"
+                  : `message ${activeAgent.name}… (/ for commands)`
+                : "message the default agent, or /new, /status, /help";
 
   return (
     <Box flexDirection="column" width={columns}>

@@ -59,11 +59,14 @@ import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 export const SANDBOX_STOPPED = "sandbox stopped";
 
 export interface SpawnOptions {
-  /** Agent template name, or a provider ref like "claude", "ollama:llama3.3". */
+  /** Agent template name, or a provider ref like "claude", "ollama:llama3.3"; "" = no template, not even the default. */
   agent?: string;
   provider?: string;
   model?: string;
   name?: string;
+
+  /** What the agent is for; defaults to its template's description. */
+  purpose?: string;
   workspace?: "shared" | "worktree" | string;
   parentId?: string;
   role?: AgentRole;
@@ -834,6 +837,33 @@ ${note}`
     return getAgent(this.paths, name);
   }
 
+  /**
+   * An agent template or provider ref as it is spelled on disk, whatever the case it was typed in
+   * ("Claude" → "claude", "Ollama:Qwen3" → "ollama:Qwen3"); undefined when nothing matches.
+   */
+  canonicalRef(ref: string): string | undefined {
+    if (getAgent(this.paths, ref) || resolveProviderRef(this.paths, ref)) {
+      return ref;
+    }
+
+    const def = this.agentDefs().find((d) => lower(d.name) === lower(ref));
+
+    if (def) {
+      return def.name;
+    }
+
+    const [head, ...model] = ref.split(":");
+    const provider         = this.models.providerNames().find((p) => lower(p) === lower(head!));
+
+    if (!provider) {
+      return undefined;
+    }
+
+    const fixed = [provider, ...model].join(":");
+
+    return resolveProviderRef(this.paths, fixed) ? fixed : undefined;
+  }
+
   /** Find by id, exact name, or unique name prefix. */
   find(ref: string): AgentRuntime | undefined {
     const byId = this.agents.get(ref);
@@ -875,7 +905,13 @@ ${note}`
       throw new Error(`Invalid agent name '${opts.name}': use 1-40 letters, digits, - and _`);
     }
 
-    const spec      = this.resolveSpec(opts);
+    const spec    = this.resolveSpec(opts);
+    const purpose = opts.purpose?.trim();
+
+    if (purpose) {
+      spec.purpose = purpose.slice(0, 200);
+    }
+
     const startMode = this.startMode(opts.mode, spec.mode);
 
     // --model may be an alias, `provider/model` or a bare model name; a mode's model applies when none was asked for.
@@ -1727,20 +1763,23 @@ ${mode.prompt}`
     let providerFromRef: string | undefined;
 
     if (opts.agent) {
-      def = getAgent(this.paths, opts.agent);
+      const ref = this.canonicalRef(opts.agent) ?? opts.agent;
+
+      def = getAgent(this.paths, ref);
 
       if (!def) {
-        if (resolveProviderRef(this.paths, opts.agent)) {
-          providerFromRef = opts.agent;
+        if (resolveProviderRef(this.paths, ref)) {
+          providerFromRef = ref;
         } else {
           throw new Error(`No agent or provider named '${opts.agent}'. See /agents and /den.`);
         }
       }
-    } else if (this.config.defaultAgent) {
+    } else if (this.config.defaultAgent && opts.agent !== "") {
       def = getAgent(this.paths, this.config.defaultAgent);
     }
 
-    const provider = opts.provider ?? providerFromRef ?? def?.provider ?? this.config.defaultProvider;
+    const asked    = opts.provider ? (this.canonicalRef(opts.provider) ?? opts.provider) : undefined;
+    const provider = asked ?? providerFromRef ?? def?.provider ?? this.config.defaultProvider;
 
     const baseName =
       def?.name ??
@@ -1758,7 +1797,8 @@ ${mode.prompt}`
           : { mode: opts.workspace as "shared" | "worktree" };
 
     return {
-      name: baseName,
+      name:    baseName,
+      purpose: def?.description,
       provider,
       model:        def?.model,
       icon:         def?.icon,
@@ -1862,6 +1902,7 @@ ${mode.prompt}`
         ? ""
         : "Keep your context small: when you finish a task-board item or a distinct subtask, or when told your context is over 60% full, call context_reset with a summary of the goal, decisions, files changed and what is left. Do not reset in the middle of a subtask.",
       `You are agent '${agent.name}'.`,
+      agent.spec.purpose ? `Your purpose: ${agent.spec.purpose}` : "",
       role,
       this.liveState(agent),
       this.workDirsNote(agent, show),

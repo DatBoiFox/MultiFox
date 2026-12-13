@@ -501,6 +501,7 @@ export function AgentRail({
                   {" "}
                   <StateDot agent={a} iconMode={iconMode} frame={frame} /> {a.name}
                   {a.sandboxed ? <Text color={theme.muted}>{ascii ? " #" : " 🔒"}</Text> : null}
+                  {a.purpose ? <Text color={theme.muted}> · {a.purpose}</Text> : null}
                 </Text>
                 <Box flexGrow={1} />
                 <Box flexShrink={0}>

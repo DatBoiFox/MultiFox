@@ -7,9 +7,9 @@ Type these in the prompt. Anything without a leading `/` goes to the agent in th
 
 ### /new
 
-`/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--group g] [--mode m] [--worktree] [prompt]`
+`/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--purpose text] [--group g] [--mode m] [--worktree] [prompt]`
 
-Start an agent in a new window (e.g. /new lead, /new copilot, /new ollama:qwen3-coder fix the tests) Aliases: `/n`, `/spawn`.
+Start an agent in a new window. /new or /new lead opens a form (name, provider, model, purpose; Save as agent keeps it); with a message or --flags it starts at once Aliases: `/n`, `/spawn`.
 
 ### /clear
 
@@ -48,6 +48,12 @@ Leave an agent's window. The agent keeps running (see the rail or /status); use 
 `/rename [agent] <new-name>`
 
 Rename an agent (the active one if none is given)
+
+### /purpose
+
+`/purpose [agent] <text> | /purpose [agent] --clear`
+
+Say what an agent is for; shown in the rail and its window, and told to the agent
 
 ### /group
 
