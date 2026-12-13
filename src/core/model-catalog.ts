@@ -92,6 +92,9 @@ export function describeModel(m: ModelInfo): string {
     .join(" · ");
 }
 
+/** How long the model list waits for a provider whose runtime has to start first. */
+const RUNTIME_LIST_TIMEOUT_MS: Record<string, number> = { claude: 20_000, copilot: 30_000 };
+
 /**
  * Every model the configured providers offer (their configured lists plus what their
  * APIs return), with metadata, favorites and recents. Favorites and recents live in
@@ -237,6 +240,9 @@ export class ModelCatalog {
   // ── Refreshing ──────────────────────────────────────────────────────
   /** Ask providers for their model lists (best effort; a slow or failing one is skipped). */
   async refresh(provider?: string, timeoutMs = 3000): Promise<void> {
+    // Claude and Copilot list models through their runtimes, which take a while to start.
+    const wait = (type: string) => Math.max(timeoutMs, RUNTIME_LIST_TIMEOUT_MS[type] ?? 0);
+
     const defs = listProviders(this.host.paths).filter((p) => !provider || p.name === provider);
 
     await Promise.all(
@@ -250,7 +256,7 @@ export class ModelCatalog {
 
           const models = await Promise.race([
             adapter.listModels(p.def),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), timeoutMs).unref()),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), wait(p.def.type)).unref()),
           ]);
 
           // A model id with control or escape characters is not a real id: drop it rather than show it.

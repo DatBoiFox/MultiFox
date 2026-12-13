@@ -18,7 +18,7 @@ export const KEY_HELP: KeyHelp[] = [
   { keys: "Ctrl+D", what: "den (providers)" },
   { keys: "Esc", what: "interrupt the agent, or go back" },
   { keys: "PgUp / PgDn", what: "scroll" },
-  { keys: "Ctrl+O", what: "show or hide thinking" },
+  { keys: "Ctrl+O", what: "thinking: collapsed → expanded → hidden (/thinking for progress notes)" },
   { keys: "y / n / a", what: "answer an approval (with an empty input)" },
   { keys: "Ctrl+C twice", what: "quit and stop all agents" },
   {

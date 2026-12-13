@@ -55,7 +55,7 @@ Run `git pull && npm install` to update. See [Development](#development) for run
 Pick at least one, or start with the offline `mock` provider:
 
 - **Claude:** `/login claude` in the TUI (or `c` on Claude in the Den). It offers Claude Code's own browser login (`claude auth login`), a long-lived token from `claude setup-token`, or an Anthropic API key. An existing Claude Code login or `ANTHROPIC_API_KEY` also works.
-- **GitHub Copilot:** `/login copilot` in the TUI (or `c` on Copilot in the Den). It offers GitHub's official sign-ins: `copilot login` (MultiFox can install the Copilot CLI with npm first), `gh auth login`, or a fine-grained token with the *Copilot Requests* permission (classic `ghp_` tokens do not work with Copilot). `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` also work and take precedence.
+- **GitHub Copilot:** `/login copilot` in the TUI (or `c` on Copilot in the Den). It offers GitHub's official sign-ins: `copilot login` (MultiFox can install the Copilot CLI with npm first), `gh auth login`, or a fine-grained token with the *Copilot Requests* permission (classic `ghp_` tokens do not work with Copilot). `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` also work: they win over a CLI login, while a token saved with `/login` wins over them.
 - Pasted tokens and keys are kept in the OS keychain (or an encrypted file), never in a config file.
 - **OpenAI, Ollama, LM Studio, OpenRouter, …:** `/den add` in the TUI or `multifox provider add` (see [Providers](#providers)).
 
@@ -103,14 +103,18 @@ multifox provider test lmstudio
 
 ### The Den: providers dashboard
 
-`/den` (or `/providers`, `Ctrl+D`, or the `D den` tab) opens the Den. It lists every provider with its health, plan, usage limits and reset times, models and what this session spent on it. From there you can connect new providers (`c`, or `/den add [claude|copilot|openai|openrouter|ollama|lmstudio|azure|custom]`), test (`t`), refresh (`r`) and remove (`d`) them. The wizard masks typed keys, but `${env:VAR}` references are still the recommended way to store them.
+`/den` (or `/providers`, `Ctrl+D`, or the `D den` tab) opens the Den. It lists every provider with its health, plan, usage limits and reset times, models and what this session spent on it. From there you can connect new providers (`n`, or `/den add [claude|copilot|openai|openrouter|ollama|lmstudio|azure|custom]`), test (`t`), refresh (`r`) and remove (`d`) them. The wizard masks typed keys, but `${env:VAR}` references are still the recommended way to store them.
+
+Claude and Copilot show a **Sign-in** line: green when you are signed in, with how (Claude Code login, a saved token, `gh`, the Copilot CLI or an env token). `c` signs in, or changes the sign-in, and `o` logs out. `u` starts an agent on the selected provider and `s` makes it the default for new agents (marked ★).
+
+**Choosing a provider and model:** `/new copilot` or `/new ollama:qwen3-coder` starts an agent on a provider. `/model` (or a click on the model chip under the prompt) switches the open agent to any model of any provider; switching provider carries the conversation over. `/model <provider/model> --default` sets what new agents start with, and an agent file can pin its own `provider:` and `model:`.
 
 What each card shows:
 
 | Provider | Shown by default | With live quota (`l`, opt-in) |
 |---|---|---|
 | `claude` | Auth mode and plan from the Claude Code login | 5-hour session and weekly limits and extra-usage credits |
-| `copilot` | Where the GitHub token comes from | Plan and premium-request quota with reset date |
+| `copilot` | Whether you are signed in, and with which login | Plan and premium-request quota with reset date (GitHub may not report it for fine-grained tokens) |
 | OpenAI and other BYOM endpoints | Reachability, latency, models, plus per-minute rate limits taken from the headers of real requests | — |
 | OpenRouter | Credit limit, remaining balance and spend (official `/api/v1/key`) | — |
 | Ollama | Installed models, and loaded models with VRAM use and unload time | — |
@@ -135,9 +139,11 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 | `Ctrl+S` / `Ctrl+T` / `Ctrl+D` | status board / task board + locks + message bus / Den (providers) |
 | `Esc` | interrupt the agent in the window, or go back |
 | `PgUp` / `PgDn` | scroll the transcript |
-| `Ctrl+O` | show or hide thinking |
+| `Ctrl+O` | thinking: collapsed → expanded → hidden (saved; `/thinking` also turns progress notes on or off) |
 | `y` / `n` / `a` | approve / deny / always-allow a pending tool call |
 | `Ctrl+C` ×2 | quit and stop all agents |
+
+**Thinking and progress.** Agents show the model's thinking (`∴`), the tools they run, and progress notes from the provider: API retries, context compaction, subagents starting and finishing. What the agent is doing right now (for example "Finding files" or "Bash · 12s") is shown in the status line. `/thinking` (or its picker) chooses whether thinking is `collapsed` to one line (the default), `expanded` or `hidden`, and `/thinking progress off` hides the progress notes. Warnings, such as Copilot using a different model than the one you picked, always show. Settings are saved in `display` in the global config, and hiding only affects what is shown: turn a setting back on and earlier lines come back too.
 
 **Agents rail.** Agents are not tabs: a sidebar lists every agent grouped by team (each lead followed by its helpers), and that is where you switch between them. Agents that wait for an approval, hit an error or have replies you haven't read are pinned under *Needs you*. A team whose helpers are all quiet folds itself up and opens again when one of them gets busy. It opens once there are agents and the terminal has room for it (86+ columns); `Ctrl+B` hides it again. `Ctrl+G` walks through the *Needs you* agents one by one, and `Ctrl+K` finds any agent by typing part of its name, provider, task, group or state (`err`, `busy`, `approve`, `pinned`, `archived` work too).
 

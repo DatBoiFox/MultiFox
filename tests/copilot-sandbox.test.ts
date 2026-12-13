@@ -15,7 +15,7 @@ import type { ExecOptions, SandboxProcess } from "../src/sandbox/backend";
 import type { ProviderContext } from "../src/providers/provider";
 
 const clientOptions: any[] = [];
-const sessions: Array<{ how: "create" | "resume"; id?: string; cfg: any }> = [];
+const sessions: Array<{ how: "create" | "resume"; id?: string; cfg: any; listener?: (e: unknown) => void }> = [];
 
 vi.mock("@github/copilot-sdk", () => ({
   defineTool:        (name: string, cfg: object) => ({ name, ...cfg }),
@@ -32,9 +32,16 @@ vi.mock("@github/copilot-sdk", () => ({
     }
 
     async createSession(cfg: object) {
-      sessions.push({ how: "create", cfg });
+      const entry: (typeof sessions)[number] = { how: "create", cfg };
 
-      return { sessionId: `s${sessions.length}`, on: () => () => {}, send: async () => {}, disconnect: async () => {} };
+      sessions.push(entry);
+
+      return {
+        sessionId:  `s${sessions.length}`,
+        on:         (fn: (e: unknown) => void) => ((entry.listener = fn), () => {}),
+        send:       async () => {},
+        disconnect: async () => {},
+      };
     }
 
     async resumeSession(id: string, cfg: object) {
@@ -312,5 +319,113 @@ describe("Copilot on the host", () => {
     );
 
     expect(clientOptions[0].connection).toEqual({ kind: "stdio", path: "C:/tools/copilot.exe" });
+  });
+
+  it("marks MultiFox's tools as overriding Copilot built-ins of the same name", async () => {
+    const tool = { name: "list_agents", description: "List agents", shape: {}, handler: async () => "fox" };
+
+    await open(ctx({ tools: [tool] }));
+
+    expect(sessions[0]!.cfg.tools).toHaveLength(1);
+    expect(sessions[0]!.cfg.tools[0]).toMatchObject({ name: "list_agents", overridesBuiltInTool: true });
+  });
+});
+
+describe("Copilot replies", () => {
+  async function play(events: Array<{ type: string; data?: object }>) {
+    const emitted: any[]    = [];
+    const notices: string[] = [];
+
+    await open(ctx({ emit: (e) => emitted.push(e), notice: (m) => notices.push(m) }));
+    await vi.waitFor(() => expect(sessions[0]!.listener).toBeDefined());
+
+    for (const e of events) {
+      sessions[0]!.listener!({ data: {}, ...e });
+    }
+
+    return {
+      texts:    emitted.filter((e) => e.type === "text").map((e) => e.text),
+      thinking: emitted.filter((e) => e.type === "thinking").map((e) => e.text),
+      details:  emitted.filter((e) => e.type === "status").map((e) => e.detail),
+      progress: emitted.filter((e) => e.type === "progress").map((e) => e.text),
+      notices,
+    };
+  }
+
+  it("asks the runtime to stream", async () => {
+    await open(ctx({}));
+
+    expect(sessions[0]!.cfg.streaming).toBe(true);
+  });
+
+  it("shows a message the runtime did not stream", async () => {
+    const { texts } = await play([{ type: "assistant.message", data: { content: "I am Claude." } }]);
+
+    expect(texts).toEqual(["I am Claude."]);
+  });
+
+  it("does not repeat a streamed message", async () => {
+    const { texts } = await play([
+      { type: "assistant.message_delta", data: { deltaContent: "I am " } },
+      { type: "assistant.message_delta", data: { deltaContent: "Claude." } },
+      { type: "assistant.message", data: { content: "I am Claude." } },
+      { type: "assistant.message", data: { content: "Done." } },
+    ]);
+
+    expect(texts).toEqual(["I am ", "Claude.", "Done."]);
+  });
+
+  it("warns when Copilot swaps an unavailable model", async () => {
+    const { notices } = await play([
+      {
+        type: "session.model_change",
+        data: { cause: "model_unavailable", previousModel: "gemini-3.8-flash", newModel: "claude-sonnet-5.5" },
+      },
+      { type: "session.model_change", data: { cause: "user", previousModel: "a", newModel: "b" } },
+    ]);
+
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("gemini-3.8-flash");
+    expect(notices[0]).toContain("claude-sonnet-5.5");
+  });
+
+  it("shows reasoning once, streamed or whole", async () => {
+    const { thinking } = await play([
+      { type: "assistant.reasoning_delta", data: { deltaContent: "Try 7. " } },
+      { type: "assistant.reasoning", data: { content: "Try 7. " } },
+      { type: "assistant.reasoning", data: { content: "Whole block." } },
+      { type: "assistant.message", data: { content: "Done.", reasoningText: "Try 7. Whole block." } },
+      { type: "assistant.message", data: { content: "Next.", reasoningText: "Only in the message." } },
+    ]);
+
+    expect(thinking).toEqual(["Try 7. ", "Whole block.", "Only in the message."]);
+  });
+
+  it("shows what the agent is doing, warnings, compaction and subagents", async () => {
+    const { details, notices, progress } = await play([
+      { type: "assistant.intent", data: { intent: "Exploring the codebase" } },
+      { type: "tool.execution_progress", data: { toolCallId: "t", progressMessage: "Running npm test" } },
+      { type: "session.warning", data: { warningType: "quota", message: "90% of premium requests used" } },
+      { type: "session.info", data: { infoType: "model_unavailable", message: "duplicate of model_change" } },
+      { type: "session.info", data: { infoType: "mcp", message: "MCP server ready" } },
+      { type: "session.compaction_start", data: {} },
+      { type: "session.compaction_complete", data: {} },
+      {
+        type: "subagent.started",
+        data: { agentName: "explore", agentDisplayName: "Explore", agentDescription: "Find tests" },
+      },
+      { type: "subagent.failed", data: { agentName: "explore", agentDisplayName: "Explore", error: "timeout" } },
+      { type: "model.call_failure", data: { errorMessage: "503 Service Unavailable" } },
+    ]);
+
+    expect(details).toEqual(["Exploring the codebase", "Running npm test", "compacting context"]);
+
+    expect(notices).toEqual([
+      "⚠ 90% of premium requests used",
+      "⚠ Subagent Explore failed: timeout",
+      "⚠ Model call failed: 503 Service Unavailable",
+    ]);
+
+    expect(progress).toEqual(["MCP server ready", "Context compacted", "⤷ Subagent Explore started: Find tests"]);
   });
 });

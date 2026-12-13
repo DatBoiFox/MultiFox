@@ -16,6 +16,7 @@ import { execArgs } from "../src/sandbox/sbx";
 import { toGuest, toHost } from "../src/sandbox/paths";
 import type { ExecOptions, SandboxProcess } from "../src/sandbox/backend";
 import type { ProviderContext } from "../src/providers/provider";
+import { claudeAdapter } from "../src/providers/claude";
 
 const claudeQueries: Array<{ options: any }> = [];
 
@@ -30,9 +31,22 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: (args: { options: any }) => {
     claudeQueries.push(args);
 
-    return { async *[Symbol.asyncIterator]() {}, close() {}, interrupt: async () => {} };
+    return {
+      async *[Symbol.asyncIterator]() {
+        yield* replay;
+      },
+      close() {},
+      interrupt:       async () => {},
+      supportedModels: async () => supportedModels(),
+    };
   },
 }));
+
+/** Messages the mocked Claude Code sends for a turn. */
+let replay: unknown[] = [];
+
+/** What the mocked Claude Code answers to supportedModels(). */
+let supportedModels: () => Promise<Array<{ value: string; resolvedModel?: string }>> = async () => [];
 
 let env: ReturnType<typeof tempEnv> | undefined;
 
@@ -415,5 +429,140 @@ describe("Claude's sandbox placeholders", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Claude model list", () => {
+  it("lists the models Claude Code offers this account, aliases as the model they stand for", async () => {
+    supportedModels = async () => [
+      { value: "default" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-5-5" },
+      { value: "claude-fable-5-2" },
+      { value: "opus", resolvedModel: "claude-opus-5-5" },
+      { value: "claude-opus-5-5" },
+    ];
+
+    expect(await claudeAdapter.listModels!({ type: "claude", apiKey: "sk-ant-api-list-1" })).toEqual([
+      "claude-sonnet-5-5",
+      "claude-fable-5-2",
+      "claude-opus-5-5",
+    ]);
+  });
+
+  it("keeps the configured list first and falls back to it when Claude Code cannot answer", async () => {
+    supportedModels = async () => [{ value: "claude-haiku-5-5" }];
+
+    expect(
+      await claudeAdapter.listModels!({ type: "claude", apiKey: "sk-ant-api-list-2", models: ["claude-x"] }),
+    ).toEqual(["claude-x", "claude-haiku-5-5"]);
+
+    supportedModels = async () => {
+      throw new Error("not signed in");
+    };
+
+    expect(
+      await claudeAdapter.listModels!({ type: "claude", apiKey: "sk-ant-api-list-3", models: ["claude-x"] }),
+    ).toEqual(["claude-x"]);
+  });
+});
+
+describe("Claude progress in the transcript", () => {
+  afterEach(() => {
+    replay = [];
+  });
+
+  async function play(messages: unknown[]) {
+    const events: any[]     = [];
+    const notices: string[] = [];
+
+    env    = tempEnv();
+    replay = messages;
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "token-for-tests-0001");
+
+    const session = await claudeAdapter.createSession({
+      agentId:           "a1",
+      agentName:         "coder",
+      providerName:      "claude",
+      def:               { type: "claude" } as ProviderContext["def"],
+      cwd:               env.project,
+      projectTrusted:    false,
+      systemPrompt:      "",
+      mcpServers:        {},
+      tools:             [],
+      permissions:       "yolo",
+      toolPolicy:        {},
+      maxTurns:          5,
+      bash:              { timeoutMs: 5000 },
+      requestPermission: async () => true,
+      checkWrite:        () => ({ ok: true }),
+      emit:              (e) => events.push(e),
+      notice:            (m) => notices.push(m),
+    });
+
+    await session.send("hi");
+    await session.close();
+
+    return { events, notices, options: claudeQueries.at(-1)!.options };
+  }
+
+  const delta = (d: object) => ({
+    type:               "stream_event",
+    parent_tool_use_id: null,
+    event:              { type: "content_block_delta", delta: d },
+  });
+
+  it("asks Claude Code for thinking summaries and shows them, skipping empty thinking", async () => {
+    const { events, options } = await play([
+      delta({ type: "thinking_delta", thinking: "" }),
+      delta({ type: "thinking_delta", thinking: "Check divisors." }),
+      delta({ type: "text_delta", text: "Prime." }),
+    ]);
+
+    expect(options.extraArgs).toEqual({ "thinking-display": "summarized" });
+    expect(events.filter((e) => e.type === "thinking").map((e) => e.text)).toEqual(["Check divisors."]);
+    expect(events.filter((e) => e.type === "text").map((e) => e.text)).toEqual(["Prime."]);
+  });
+
+  it("shows retries, compaction, warnings, fallbacks and subagents", async () => {
+    const sys = (o: object) => ({ type: "system", session_id: "s1", ...o });
+
+    const { notices, events } = await play([
+      sys({ subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 2000, error_status: 529 }),
+      sys({ subtype: "status", status: "compacting" }),
+      sys({
+        subtype:          "compact_boundary",
+        compact_metadata: { trigger: "auto", pre_tokens: 150000, post_tokens: 20000 },
+      }),
+      sys({ subtype: "informational", level: "warning", content: "Usage limit at 90%" }),
+      sys({ subtype: "informational", level: "info", content: "quiet" }),
+      sys({ subtype: "model_refusal_fallback", original_model: "a", fallback_model: "b", content: "Switched to b" }),
+      sys({ subtype: "task_started", task_id: "t1", description: "Explore the repo" }),
+      sys({ subtype: "task_progress", task_id: "t1", description: "Explore the repo", summary: "Reading src" }),
+      sys({ subtype: "task_notification", task_id: "t1", status: "completed", summary: "Found it" }),
+      sys({ subtype: "task_started", task_id: "t2", description: "hidden", skip_transcript: true }),
+      {
+        type:                 "tool_progress",
+        tool_use_id:          "x",
+        tool_name:            "Bash",
+        parent_tool_use_id:   null,
+        elapsed_time_seconds: 12,
+      },
+    ]);
+
+    // Warnings always show; the rest are progress notes the user can hide.
+    expect(notices).toEqual(["⚠ Usage limit at 90%", "Switched to b"]);
+
+    expect(events.filter((e) => e.type === "progress").map((e) => e.text)).toEqual([
+      "↻ Claude API error 529, retrying in 2s (attempt 1/10)",
+      "Context compacted (auto): 150000 → 20000 tokens",
+      "⤷ Subagent started: Explore the repo",
+      "⤶ Subagent completed: Found it",
+    ]);
+
+    const details = events.filter((e) => e.type === "status").map((e) => e.detail);
+
+    expect(details).toContain("compacting context");
+    expect(details).toContain("subagent: Reading src");
+    expect(details).toContain("Bash · 12s");
   });
 });

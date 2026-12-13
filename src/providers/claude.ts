@@ -324,6 +324,10 @@ class ClaudeSession implements ProviderSession {
         hooks:           routeThroughCanUseTool,
         ...(ctx.effort ? { effort: ctx.effort } : {}),
 
+        // Newer models send empty thinking unless asked for a summary. Only the display changes:
+        // whether and how much Claude thinks stays its own (and the model's) default.
+        extraArgs: { "thinking-display": "summarized" },
+
         // In the sandbox the guest's own `claude` runs; a host executable path means nothing there.
         pathToClaudeCodeExecutable: ctx.sandbox
           ? undefined
@@ -406,6 +410,80 @@ class ClaudeSession implements ProviderSession {
     }
   }
 
+  /** Claude Code's own progress notes: retries, compaction, warnings, model fallbacks, subagents. */
+  private progress(msg: SDKMessage): void {
+    const { ctx } = this;
+    const m       = msg as { subtype?: string } & Record<string, any>;
+
+    const progress = (text: string) => ctx.emit({ type: "progress", text });
+
+    // Claude Code keeps these out of its own transcript too.
+    if (m.skip_transcript) {
+      return;
+    }
+
+    switch (m.subtype) {
+      case "api_retry":
+        progress(
+          `↻ Claude API ${m.error_status ? `error ${m.error_status}` : "error"}, retrying in ${Math.round((m.retry_delay_ms ?? 0) / 1000)}s (attempt ${m.attempt}/${m.max_retries})`,
+        );
+
+        break;
+      case "status":
+        if (m.status === "compacting") {
+          ctx.emit({ type: "status", state: "thinking", detail: "compacting context" });
+        }
+
+        if (m.compact_result === "failed") {
+          ctx.notice?.(`⚠ Compacting the context failed${m.compact_error ? `: ${m.compact_error}` : ""}`);
+        }
+
+        break;
+      case "compact_boundary": {
+        const c = m.compact_metadata ?? {};
+
+        progress(
+          `Context compacted (${c.trigger ?? "auto"}): ${c.pre_tokens ?? "?"}${c.post_tokens ? ` → ${c.post_tokens}` : ""} tokens`,
+        );
+
+        break;
+      }
+      case "informational":
+        if (m.level === "warning") {
+          ctx.notice?.(`⚠ ${m.content}`);
+        } else if (m.level === "notice") {
+          progress(m.content);
+        }
+
+        break;
+      case "model_refusal_fallback":
+        ctx.notice?.(m.content || `⚠ ${m.original_model} declined; answering with ${m.fallback_model}`);
+        break;
+      case "notification":
+        if (m.priority === "high" || m.priority === "immediate") {
+          ctx.notice?.(m.text);
+        }
+
+        break;
+      case "task_started":
+        progress(`⤷ Subagent started: ${m.description ?? m.task_type ?? m.task_id}`);
+        break;
+      case "task_progress":
+        ctx.emit({
+          type:   "status",
+          state:  "tool",
+          detail: `subagent: ${m.summary ?? m.description}${m.last_tool_name ? ` · ${m.last_tool_name}` : ""}`,
+        });
+
+        break;
+      case "task_notification":
+        progress(`⤶ Subagent ${m.status ?? "finished"}${m.summary ? `: ${m.summary}` : ""}`);
+        break;
+      default:
+        break;
+    }
+  }
+
   private handle(msg: SDKMessage): void {
     const { ctx } = this;
 
@@ -413,6 +491,17 @@ class ClaudeSession implements ProviderSession {
       case "system":
         if ("session_id" in msg) {
           this.sessionId = msg.session_id;
+        }
+
+        this.progress(msg);
+        break;
+      case "tool_progress":
+        if (!msg.parent_tool_use_id && !msg.heartbeat && msg.elapsed_time_seconds >= 5) {
+          ctx.emit({
+            type:   "status",
+            state:  "tool",
+            detail: `${msg.tool_name.replace(/^mcp__\w+?__/, "")} · ${Math.round(msg.elapsed_time_seconds)}s`,
+          });
         }
 
         break;
@@ -426,7 +515,7 @@ class ClaudeSession implements ProviderSession {
         if (ev.type === "content_block_delta") {
           if (ev.delta.type === "text_delta") {
             ctx.emit({ type: "text", text: ev.delta.text, delta: true });
-          } else if (ev.delta.type === "thinking_delta") {
+          } else if (ev.delta.type === "thinking_delta" && ev.delta.thinking) {
             ctx.emit({ type: "thinking", text: ev.delta.thinking });
           }
         } else if (ev.type === "message_start") {
@@ -571,6 +660,55 @@ class ClaudeSession implements ProviderSession {
   }
 }
 
+/** Claude Code's model list is asked again after this long (each ask starts Claude Code). */
+const MODEL_CACHE_MS = 10 * 60_000;
+const modelCache     = new Map<string, { at: number; models: string[] }>();
+
+/**
+ * The models this account can use, as Claude Code lists them (`supportedModels()`). Aliases such
+ * as `sonnet` are shown as the model they stand for; `default` is left out.
+ */
+async function claudeCodeModels(def: ProviderDef): Promise<string[]> {
+  const sdk   = await import("@anthropic-ai/claude-agent-sdk");
+  let release = () => {};
+  const held  = new Promise<void>((r) => (release = r));
+
+  // No prompt is ever sent: the session only starts so it can be asked for its models.
+  const idle = (async function* () {
+    await held;
+  })() as AsyncIterable<never>;
+
+  const q = sdk.query({
+    prompt: idle,
+    options: {
+      maxTurns:       1,
+      allowedTools:   [],
+      settingSources: [],
+      env: withClaudeCredentials(
+        Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
+        await claudeCredentials(def),
+      ),
+    },
+  });
+
+  try {
+    const listed = await q.supportedModels();
+
+    const ids = listed
+      .map((m) => (m.value.startsWith("claude-") ? m.value : m.resolvedModel))
+      .filter((id): id is string => !!id && id.startsWith("claude-"));
+
+    if (!ids.length) {
+      throw new Error("Claude Code listed no models");
+    }
+
+    return [...new Set([...(def.models ?? []), ...ids])];
+  } finally {
+    release();
+    q.close();
+  }
+}
+
 export const claudeAdapter: ProviderAdapter = {
   type: "claude",
   async createSession(ctx) {
@@ -579,7 +717,22 @@ export const claudeAdapter: ProviderAdapter = {
     return new ClaudeSession(ctx, sdk, await claudeCredentials(ctx.def));
   },
   async listModels(def) {
-    return def.models ?? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+    const key    = JSON.stringify([def.apiKey ?? "", def.models ?? []]);
+    const cached = modelCache.get(key);
+
+    if (cached && Date.now() - cached.at < MODEL_CACHE_MS) {
+      return cached.models;
+    }
+
+    try {
+      const models = await claudeCodeModels(def);
+
+      modelCache.set(key, { at: Date.now(), models });
+
+      return models;
+    } catch {
+      return def.models ?? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+    }
   },
   async test(def, model) {
     const sdk = await import("@anthropic-ai/claude-agent-sdk");

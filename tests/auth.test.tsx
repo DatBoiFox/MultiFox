@@ -12,7 +12,7 @@ import { App } from "../src/tui/App";
 import { MouseProvider } from "../src/tui/Clickable";
 import { AccountBook, SecretStore, classify, EXPIRY_WARN_MS, type AuthProvider } from "../src/auth";
 import { ClaudeAuth } from "../src/auth/claude";
-import { CopilotAuth, type CopilotTools } from "../src/auth/copilot";
+import { CopilotAuth, readCopilotCliUser, type CopilotTools } from "../src/auth/copilot";
 import { claudeCredentials, withClaudeCredentials } from "../src/providers/claude";
 import { loginPicker } from "../src/commands/login";
 import { runCommand } from "../src/commands";
@@ -345,18 +345,58 @@ describe("CopilotAuth", () => {
     expect(auth.listAccounts()).toHaveLength(0);
   });
 
-  it("warns that an env token still takes precedence", async () => {
+  it("uses a saved token before an env token, and an env token before a CLI login", async () => {
     const { auth } = make(
-      {},
+      { copilotCli: async () => true },
       vi.fn(async () => 0),
       { GH_TOKEN: "x" },
     );
 
     expect((await auth.status()).detail).toContain("GH_TOKEN");
+    await expect(auth.loginWith("token", { say: () => undefined }, "github_pat_x")).resolves.not.toContain("GH_TOKEN");
+    expect(await auth.credential()).toMatchObject({ token: "github_pat_x", source: expect.stringContaining("saved") });
+    await expect(auth.loginWith("cli", { say: () => undefined })).resolves.toContain("GH_TOKEN is set");
+    expect(await auth.credential()).toMatchObject({ token: "x", source: "token from GH_TOKEN" });
+  });
 
-    await expect(auth.loginWith("token", { say: () => undefined }, "github_pat_x")).resolves.toContain(
-      "GH_TOKEN is set",
+  it("sees a GitHub CLI or Copilot CLI login as signed in", async () => {
+    const ghToken = vi.fn(async () => "gho_abc");
+    const gh      = make({ ghToken });
+
+    expect(await gh.auth.status()).toEqual({ state: "ok", detail: "GitHub CLI login (gh)" });
+    expect((await gh.auth.credential()).token).toBe("gho_abc");
+    await gh.auth.status();
+    expect(ghToken).toHaveBeenCalledTimes(1); // asked once a minute at most
+
+    const cli = make({ copilotCliUser: () => "octocat" });
+
+    expect(await cli.auth.status()).toEqual({ state: "ok", detail: "Copilot CLI login (octocat)" });
+    expect((await cli.auth.credential()).token).toBeUndefined();
+    expect((await make().auth.status()).state).toBe("out");
+  });
+
+  it("logs out of a saved token, and says how to sign out of a CLI login", async () => {
+    const a = make({ ghToken: async () => "gho_abc" });
+
+    await a.auth.loginWith("token", { say: () => undefined }, "github_pat_x");
+    await expect(a.auth.logout()).resolves.toMatch(/Removed .* now use the GitHub CLI login/);
+    await expect(a.auth.logout()).rejects.toThrow(/gh auth logout/);
+    await expect(make({ copilotCliUser: () => "" }).auth.logout()).rejects.toThrow(/copilot logout/);
+    await expect(make().auth.logout()).resolves.toBe("Not signed in to Copilot");
+  });
+
+  it("reads the Copilot CLI's signed-in user from its config file", () => {
+    env = tempEnv();
+    mkdirSync(join(env.home, ".copilot"), { recursive: true });
+    expect(readCopilotCliUser({}, env.home)).toBeUndefined();
+
+    writeFileSync(
+      join(env.home, ".copilot", "config.json"),
+      JSON.stringify({ last_logged_in_user: { host: "https://github.com", login: "octocat" } }),
     );
+
+    expect(readCopilotCliUser({}, env.home)).toBe("octocat");
+    expect(readCopilotCliUser({ COPILOT_HOME: join(env.home, "nope") }, env.home)).toBeUndefined();
   });
 });
 

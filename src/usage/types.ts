@@ -1,4 +1,5 @@
 import type { ProviderDef } from "../config/schema";
+import type { AuthStatus } from "../auth/types";
 
 /** ok = connected, warn = needs attention, error = failing, unknown = can't tell without a call, checking = probe running. */
 export type ProbeState = "ok" | "warn" | "error" | "unknown" | "checking";
@@ -39,9 +40,18 @@ export interface ProviderStatus {
   liveSource?: string;
   error?: string;
   fetchedAt?: number;
+
+  /** Providers you sign in to (Claude, Copilot): whether you are signed in and how. */
+  signIn?: AuthStatus;
 }
 
-export type ProbeResult = Partial<Omit<ProviderStatus, "name" | "type" | "scope" | "live">>;
+export type ProbeResult = Partial<Omit<ProviderStatus, "name" | "type" | "scope" | "live" | "signIn">>;
+
+/** The sign-in an agent of this provider would use, and its token when MultiFox can read it. */
+export interface SignIn {
+  status: AuthStatus;
+  token?: string;
+}
 
 export interface ProbeOptions {
   /** The user opted in to the live quota probe for this provider. */
@@ -49,6 +59,9 @@ export interface ProbeOptions {
   fetch: typeof fetch;
   env: NodeJS.ProcessEnv;
   home: string;
+
+  /** Sign-in of a provider you sign in to (Claude, Copilot). */
+  signIn?: SignIn;
 
   /** Last rate-limit headers seen on real traffic for this provider. */
   headers?: Record<string, string>;

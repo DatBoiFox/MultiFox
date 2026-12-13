@@ -25,6 +25,7 @@ import {
 import { pruneToolResults } from "../core/prune";
 import { ContextStore, recallTool } from "../core/context-store";
 import { join } from "node:path";
+import { ThinkTagSplitter } from "./think-tags";
 
 function client(def: ProviderDef): OpenAI {
   return new OpenAI({
@@ -151,6 +152,18 @@ ${mcpCatalog(mcpTools)}`,
 
       let text    = "";
       const calls = new Map<number, { id: string; name: string; args: string }>();
+      const think = new ThinkTagSplitter();
+
+      const emitParts = (parts: ReturnType<ThinkTagSplitter["push"]>) => {
+        for (const p of parts) {
+          if (p.kind === "thinking") {
+            ctx.emit({ type: "thinking", text: p.text });
+          } else {
+            text += p.text;
+            ctx.emit({ type: "text", text: p.text, delta: true });
+          }
+        }
+      };
 
       try {
         for await (const chunk of stream) {
@@ -183,8 +196,7 @@ ${mcpCatalog(mcpTools)}`,
           }
 
           if (delta.content) {
-            text += delta.content;
-            ctx.emit({ type: "text", text: delta.content, delta: true });
+            emitParts(think.push(delta.content));
           }
 
           for (const tc of delta.tool_calls ?? []) {
@@ -205,6 +217,8 @@ ${mcpCatalog(mcpTools)}`,
             calls.set(tc.index, cur);
           }
         }
+
+        emitParts(think.flush());
       } catch (err) {
         if (this.abort.signal.aborted) {
           ctx.emit({ type: "turn_done", result: "(interrupted)" });

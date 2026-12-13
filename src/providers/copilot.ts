@@ -252,6 +252,15 @@ class CopilotAgentSession implements ProviderSession {
   private unsubscribe?: () => void;
   private turnDone?: { resolve: () => void; reject: (e: Error) => void };
   private lastText = "";
+
+  /** Deltas arrived for the current message, so its final text is already on screen. */
+  private streamed = false;
+
+  /**
+   * Reasoning shown this turn. Copilot repeats a block up to three times (deltas, inside the
+   * finished message, then whole), in no fixed order, so a whole block already shown is skipped.
+   */
+  private shownReasoning = "";
   private toolNames = new Map<string, string>();
 
   constructor(
@@ -290,7 +299,10 @@ class CopilotAgentSession implements ProviderSession {
       workingDirectory: cwd,
       ...(extra.length ? { additionalDirectories: extra } : {}),
       systemMessage: { mode: "append", content: ctx.systemPrompt },
-      mcpServers:    mcp as never,
+
+      // Without it the runtime sends only the finished message, no deltas.
+      streaming:  true,
+      mcpServers: mcp as never,
       ...copilotRepoOptions(ctx.projectTrusted),
       tools: ctx.tools.map((t) =>
         sdk.defineTool(t.name, {
@@ -300,7 +312,10 @@ class CopilotAgentSession implements ProviderSession {
           // The SDK's own permission prompt is skipped for all of them; custom tools (YAML shell,
           // scripts) go through MultiFox's policy in gatedHandler instead.
           skipPermission: true,
-          handler:        gatedHandler(ctx, t),
+
+          // Newer Copilot runtimes have built-ins with the same names and fail the whole turn on a clash, so this replaces them.
+          overridesBuiltInTool: true,
+          handler:              gatedHandler(ctx, t),
         }),
       ),
       onPermissionRequest: async (request) => {
@@ -385,19 +400,104 @@ class CopilotAgentSession implements ProviderSession {
         break;
       case "assistant.message_delta":
         if (!d.parentToolCallId && d.deltaContent) {
+          this.streamed = true;
           ctx.emit({ type: "text", text: d.deltaContent, delta: true });
         }
 
         break;
       case "assistant.reasoning_delta":
-        if (d.deltaContent) {
+        if (!d.parentToolCallId && d.deltaContent) {
+          this.shownReasoning += d.deltaContent;
           ctx.emit({ type: "thinking", text: d.deltaContent });
         }
 
         break;
+      case "assistant.reasoning":
+        if (!d.parentToolCallId) {
+          this.showReasoning(d.content);
+        }
+
+        break;
+      case "assistant.intent":
+        if (d.intent) {
+          ctx.emit({ type: "status", state: "thinking", detail: d.intent });
+        }
+
+        break;
+      case "tool.execution_progress":
+        if (d.progressMessage) {
+          ctx.emit({ type: "status", state: "tool", detail: d.progressMessage });
+        }
+
+        break;
+      case "session.warning":
+        if (d.message) {
+          ctx.notice?.(`⚠ ${d.message}`);
+        }
+
+        break;
+      case "session.info":
+        // model_unavailable comes with session.model_change, which says it more plainly.
+        if (d.message && d.infoType !== "model_unavailable") {
+          ctx.emit({ type: "progress", text: d.message });
+        }
+
+        break;
+      case "session.compaction_start":
+        ctx.emit({ type: "status", state: "thinking", detail: "compacting context" });
+        break;
+      case "session.compaction_complete":
+        if (d.error || d.failureReason) {
+          ctx.notice?.(`⚠ Compacting the context failed: ${d.error ?? d.failureReason}`);
+        } else {
+          ctx.emit({ type: "progress", text: "Context compacted" });
+        }
+
+        break;
+      case "subagent.started":
+        ctx.emit({
+          type: "progress",
+          text: `⤷ Subagent ${d.agentDisplayName ?? d.agentName} started${d.agentDescription ? `: ${d.agentDescription}` : ""}`,
+        });
+
+        break;
+      case "subagent.completed":
+        ctx.emit({
+          type: "progress",
+          text: `⤶ Subagent ${d.agentDisplayName ?? d.agentName} ${d.cancelled ? "cancelled" : "finished"}`,
+        });
+
+        break;
+      case "subagent.failed":
+        ctx.notice?.(`⚠ Subagent ${d.agentDisplayName ?? d.agentName} failed: ${d.error}`);
+        break;
+      case "model.call_failure":
+        // Otherwise a failed call that the runtime retries looks like a silent pause.
+        ctx.notice?.(`⚠ Model call failed${d.errorMessage ? `: ${d.errorMessage}` : ""}`);
+        break;
       case "assistant.message":
         if (!d.parentToolCallId && d.content) {
           this.lastText = d.content;
+
+          this.showReasoning(d.reasoningText);
+
+          // A runtime that did not stream this message: show it whole.
+          if (!this.streamed) {
+            ctx.emit({ type: "text", text: d.content });
+          }
+        }
+
+        if (!d.parentToolCallId) {
+          this.streamed = false;
+        }
+
+        break;
+      case "session.model_change":
+        // The runtime swaps an unavailable model for its default without failing the turn.
+        if (d.cause === "model_unavailable" && d.newModel) {
+          ctx.notice?.(
+            `⚠ Copilot cannot use ${d.previousModel ?? "the chosen model"} with this sign-in; it is answering with ${d.newModel} instead. Pick another model with /model.`,
+          );
         }
 
         break;
@@ -445,6 +545,15 @@ class CopilotAgentSession implements ProviderSession {
     }
   }
 
+  private showReasoning(text: unknown): void {
+    if (typeof text !== "string" || !text.trim() || this.shownReasoning.includes(text)) {
+      return;
+    }
+
+    this.shownReasoning += text;
+    this.ctx.emit({ type: "thinking", text });
+  }
+
   private finish(err?: Error): void {
     const t = this.turnDone;
 
@@ -466,7 +575,9 @@ class CopilotAgentSession implements ProviderSession {
       throw withHint(e);
     });
 
-    this.lastText = "";
+    this.lastText       = "";
+    this.streamed       = false;
+    this.shownReasoning = "";
 
     const done = new Promise<void>((resolve, reject) => (this.turnDone = { resolve, reject }));
 

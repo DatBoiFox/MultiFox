@@ -64,6 +64,9 @@ export type AgentEvent =
   /** Size of the conversation the model saw on its latest call (what the context meter shows). */
   | { type: "context"; tokens: number }
   | { type: "error"; message: string }
+
+  /** A provider progress note (a retry, compaction, a subagent); hidden when display.progress is off. */
+  | { type: "progress"; text: string }
   | { type: "turn_done"; result?: string };
 
 /** A line in the agent's transcript (what the session window renders). */

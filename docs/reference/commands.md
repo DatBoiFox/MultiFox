@@ -63,6 +63,14 @@ Group the agents rail by team, state, provider, group or worktree (g in the rail
 
 Run without an argument it opens a picker.
 
+### /thinking
+
+`/thinking [collapsed|expanded|hidden] | /thinking progress <on|off>`
+
+Show model thinking and progress notes (retries, compaction, subagents) or hide them; saved globally
+
+Run without an argument it opens a picker.
+
 ### /pin
 
 `/pin [agent]`
@@ -211,7 +219,7 @@ Commit and merge an agent's worktree branch into the main branch
 
 ### /den
 
-`/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | rm <name>]`
+`/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | default <name> | logout <name> | rm <name>]`
 
 Providers dashboard: connected models, usage limits and resets; connect Claude, Copilot, OpenAI, OpenRouter, Ollama or any BYOM Aliases: `/providers`, `/provider`.
 

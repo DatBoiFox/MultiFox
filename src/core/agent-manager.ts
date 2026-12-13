@@ -165,7 +165,23 @@ export class AgentManager extends EventEmitter {
 
     this.board.on("change", () => this.changed());
     this.locks.on("change", () => this.changed());
-    this.usage = new UsageService({ paths: () => this.paths, config: () => this.config });
+
+    this.usage = new UsageService({
+      paths:  () => this.paths,
+      config: () => this.config,
+      signIn: async (type) => {
+        const p = this.auth?.get(type);
+
+        if (!p) {
+          return undefined;
+        }
+
+        const [status, cred] = await Promise.all([p.status(), p.credential?.()]);
+
+        return { status, token: cred?.token };
+      },
+    });
+
     this.usage.on("change", () => this.changed());
     this.models = new ModelCatalog(this);
     this.auth   = createAuth(paths);

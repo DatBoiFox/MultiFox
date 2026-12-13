@@ -453,6 +453,9 @@ export class AgentRuntime extends EventEmitter {
         this.contextTokens = ev.tokens;
         this.emit("update");
         break;
+      case "progress":
+        this.record({ ts: Date.now(), kind: "system", text: ev.text, meta: { progress: true } });
+        break;
       case "error":
         // The session was ended on purpose (paused): its last words are not the agent's error.
         if (this.paused) {

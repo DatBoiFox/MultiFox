@@ -18,6 +18,9 @@ export interface DenViewProps {
   rows: DenRow[];
   selected: number;
   snapshots: AgentSnapshot[];
+
+  /** Provider new agents start on. */
+  defaultProvider?: string;
   width: number;
   ascii: boolean;
 
@@ -77,7 +80,17 @@ function sessionUsage(snapshots: AgentSnapshot[], provider: string) {
 }
 
 /** The Den: every provider with its health, limits and resets, plus a way to connect more. */
-export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onConnect, press }: DenViewProps) {
+export function DenView({
+  rows,
+  selected,
+  snapshots,
+  defaultProvider,
+  width,
+  ascii,
+  onSelect,
+  onConnect,
+  press,
+}: DenViewProps) {
   const providers   = rows.flatMap((r) => (r.kind === "provider" ? [r.status] : []));
   const ok          = providers.filter((p) => p.state === "ok").length;
   const attention   = providers.filter((p) => p.state === "warn" || p.state === "error").length;
@@ -88,6 +101,8 @@ export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onC
   const listWidth   = wide ? 34 : inner;
   const detailWidth = wide ? inner - listWidth - 1 : inner;
   const row         = rows[selected];
+  const status      = row?.kind === "provider" ? row.status : undefined;
+  const signedIn    = !!status && signsIn(status.type) && !!status.signIn && status.signIn.state !== "out";
 
   return (
     <Box flexDirection="column">
@@ -101,6 +116,7 @@ export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onC
         </Text>
         {attention ? <Text color={theme.warn}>{attention} need attention</Text> : null}
         <Text color={theme.muted}> · {checking ? "checking…" : `refreshed ${formatAgo(lastFetch)}`}</Text>
+        {defaultProvider ? <Text color={theme.muted}> · default {defaultProvider}</Text> : null}
       </Text>
       <Box flexDirection={wide ? "row" : "column"}>
         <Box
@@ -120,7 +136,7 @@ export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onC
               {r.kind === "provider" ? (
                 <Text inverse={i === selected} wrap="truncate">
                   <Text color={STATE_COLOR[r.status.state]}>{dot(r.status.state, ascii)}</Text>{" "}
-                  <Text bold>{fit(r.status.name, 13)}</Text>{" "}
+                  <Text bold>{fit(r.status.name + (r.status.name === defaultProvider ? " ★" : ""), 13)}</Text>{" "}
                   <Text color={theme.muted}>
                     {fit(
                       r.status.state === "checking" && !r.status.headline ? "checking…" : (r.status.headline ?? ""),
@@ -141,6 +157,7 @@ export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onC
             <ProviderDetail
               status={row.status}
               usage={sessionUsage(snapshots, row.status.name)}
+              isDefault={row.status.name === defaultProvider}
               width={detailWidth - 4}
               ascii={ascii}
               press={press}
@@ -163,10 +180,17 @@ export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onC
           { keys: "t", label: "test", onPress: press && (() => press("t")) },
           {
             keys:    "c",
-            label:   row?.kind !== "provider" ? "connect" : signIn(row.status.type) ? "sign in" : "reconnect",
+            label:   !status ? "connect" : !signsIn(status.type) ? "reconnect" : signedIn ? "change sign-in" : "sign in",
             onPress: press && (() => press("c")),
           },
-          { keys: "n", label: "new", onPress: press && (() => press("n")) },
+          ...(signedIn ? [{ keys: "o", label: "log out", onPress: press && (() => press("o")) }] : []),
+          ...(status
+            ? [
+                { keys: "u", label: "new agent", onPress: press && (() => press("u")) },
+                { keys: "s", label: "make default", onPress: press && (() => press("s")) },
+              ]
+            : []),
+          { keys: "n", label: "add provider", onPress: press && (() => press("n")) },
           { keys: "d", label: "remove", onPress: press && (() => press("d")) },
           { keys: "Esc", label: "back", onPress: press && (() => press("", { escape: true })) },
         ]}
@@ -176,7 +200,7 @@ export function DenView({ rows, selected, snapshots, width, ascii, onSelect, onC
 }
 
 /** Claude and Copilot connect by signing in; the rest by URL and key. */
-function signIn(type: string): boolean {
+export function signsIn(type: string): boolean {
   return type === "claude" || type === "copilot";
 }
 
@@ -223,15 +247,19 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
+const SIGN_IN_COLOR = { ok: theme.ok, expiring: theme.warn, expired: theme.err, out: theme.warn } as const;
+
 function ProviderDetail({
   status: s,
   usage,
+  isDefault,
   width,
   ascii,
   press,
 }: {
   status: ProviderStatus;
   usage: ReturnType<typeof sessionUsage>;
+  isDefault: boolean;
   width: number;
   ascii: boolean;
   press?: Press;
@@ -251,6 +279,21 @@ function ProviderDetail({
           {s.plan ? ` · ${s.plan}` : ""} · {s.scope}
         </Text>
       </Text>
+      {s.signIn ? (
+        <Clickable onClick={press && (() => press("c"))}>
+          <Text wrap="truncate">
+            <Text color={theme.muted}>{fit("Sign-in", LABEL)}</Text>
+            <Text color={SIGN_IN_COLOR[s.signIn.state]}>
+              {dot(s.signIn.state === "ok" ? "ok" : s.signIn.state === "expired" ? "error" : "warn", ascii)}{" "}
+              {s.signIn.state === "out" ? "not signed in" : s.signIn.state === "expired" ? "expired" : "signed in"}
+            </Text>
+            <Text color={theme.muted}>
+              {s.signIn.state === "out" ? "" : ` · ${s.signIn.detail}`} · <Text color={theme.accent}>[c]</Text>{" "}
+              {s.signIn.state === "out" ? "sign in" : "change"}
+            </Text>
+          </Text>
+        </Clickable>
+      ) : null}
       {s.error ? (
         <Text color={theme.err} wrap="truncate">
           {s.error}
@@ -275,14 +318,44 @@ function ProviderDetail({
             {usage.live !== usage.agents ? ` (${usage.live} running)` : ""}
           </Text>
         ) : (
-          <Text color={theme.muted}>no agents yet · /new {s.name}</Text>
+          <Text color={theme.muted}>no agents yet</Text>
         )}
       </Fact>
-      {s.facts.map(([k, v]) => (
-        <Fact key={k} label={k}>
-          <Text>{v}</Text>
-        </Fact>
-      ))}
+      <Box overflow="hidden" height={1}>
+        <Box flexShrink={0}>
+          <Text color={theme.muted}>{fit("Use", LABEL)}</Text>
+        </Box>
+        <Clickable flexShrink={0} onClick={press && (() => press("u"))}>
+          <Text>
+            <Text color={theme.accent}>[u]</Text> new agent
+          </Text>
+        </Clickable>
+        <Box flexShrink={0}>
+          <Text color={theme.muted}> · </Text>
+        </Box>
+        {isDefault ? (
+          <Box flexShrink={0}>
+            <Text color={theme.ok}>★ default for new agents</Text>
+          </Box>
+        ) : (
+          <Clickable flexShrink={0} onClick={press && (() => press("s"))}>
+            <Text>
+              <Text color={theme.accent}>[s]</Text> make default
+            </Text>
+          </Clickable>
+        )}
+        <Text color={theme.muted} wrap="truncate">
+          {" "}
+          · /model switches an agent
+        </Text>
+      </Box>
+      {s.facts
+        .filter(([k]) => !s.signIn || (k !== "Auth" && k !== "Fix"))
+        .map(([k, v]) => (
+          <Fact key={k} label={k}>
+            <Text>{v}</Text>
+          </Fact>
+        ))}
       {s.models?.length ? (
         <Fact label={`Models (${s.models.length})`}>
           <Text>

@@ -92,6 +92,12 @@ async function runLogin(
 
     ctx.ui.notify(result, "ok");
     void ctx.manager.usage.refresh(undefined, true);
+
+    // The provider can list its models now (Copilot only can once signed in).
+    for (const p of ctx.manager.usage.providers().filter((x) => x.def.type === id)) {
+      void ctx.manager.models.refresh(p.name);
+    }
+
     after?.();
   } catch (e) {
     ctx.ui.notify((e as Error).message, "error");

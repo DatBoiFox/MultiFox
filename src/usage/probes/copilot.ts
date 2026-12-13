@@ -4,7 +4,7 @@ import type { ProviderDef } from "../../config/schema";
 import { expandSecret } from "../../config/secrets";
 import type { Meter, ProbeOptions, ProbeResult } from "../types";
 import { parseReset } from "../resets";
-import { describeError, getJson } from "./http";
+import { HttpError, describeError, getJson } from "./http";
 
 /** GitHub token the Copilot adapter would use, and where it came from. Files are only read. */
 export function copilotToken(
@@ -116,21 +116,48 @@ export function parseCopilotUser(
   return { plan, meters, facts };
 }
 
+/** Whether GitHub turned the quota request down because of the token (401/403/404). */
+const refused = (err: unknown) => err instanceof HttpError && [401, 403, 404].includes(err.status);
+
 export async function probeCopilot(def: ProviderDef, o: ProbeOptions): Promise<ProbeResult> {
-  const { token, source }              = copilotToken(def, o.env, o.home);
+  const explicit = expandSecret(def.apiKey);
+
+  // With a sign-in from MultiFox, use the login a Copilot agent uses; editor logins only help the quota probe.
+  const found = copilotToken(def, o.env, o.home);
+
+  const token =
+    explicit ||
+    o.signIn?.token ||
+    (o.signIn ? (found.source.startsWith("editor") ? found.token : undefined) : found.token);
+
+  const source = explicit ? "provider apiKey" : (o.signIn?.status.detail ?? found.source);
+  const out = !explicit && o.signIn?.status.state === "out";
   const facts: Array<[string, string]> = [["Auth", source]];
 
+  if (out) {
+    facts.push(["Fix", "press c to sign in (Copilot CLI, GitHub CLI or a fine-grained token)"]);
+
+    return { state: "warn", headline: "not signed in", facts };
+  }
+
+  const signedIn = !!o.signIn || !!explicit;
+
   if (!o.live) {
-    return { state: "unknown", headline: "GitHub login", facts };
+    return { state: signedIn ? "ok" : "unknown", headline: signedIn ? "signed in" : "GitHub login", facts };
   }
 
   if (!token) {
     return {
-      state:    "unknown",
-      headline: "CLI login",
+      state:    signedIn ? "ok" : "unknown",
+      headline: signedIn ? "signed in" : "CLI login",
       facts,
       meters: [
-        { label: "Live quota", note: "needs a GitHub token (COPILOT_GITHUB_TOKEN / GH_TOKEN) or an editor login" },
+        {
+          label: "Live quota",
+          note: signedIn
+            ? "the Copilot CLI keeps its token in the system keychain: sign in with gh or paste a token to see quota"
+            : "needs a GitHub token (COPILOT_GITHUB_TOKEN / GH_TOKEN) or an editor login",
+        },
       ],
     };
   }
@@ -157,6 +184,23 @@ export async function probeCopilot(def: ProviderDef, o: ProbeOptions): Promise<P
         : [{ label: "Live quota", note: "no quota reported — is the subscription active?" }],
     };
   } catch (err) {
+    // Signed in, but GitHub keeps the quota from this kind of token: agents still work.
+    if (signedIn && refused(err)) {
+      return {
+        state:    "ok",
+        headline: "signed in",
+        facts,
+        meters: [
+          {
+            label: "Live quota",
+            note: token.startsWith("github_pat_")
+              ? "GitHub does not report quota for fine-grained tokens (agents still work). Sign in with gh or the Copilot CLI to see it"
+              : `GitHub did not report quota for this login (${describeError(err)})`,
+          },
+        ],
+      };
+    }
+
     return { state: "warn", headline: "GitHub login", facts, error: `Live quota: ${describeError(err)}` };
   }
 }

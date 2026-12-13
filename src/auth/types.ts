@@ -22,6 +22,12 @@ export interface Account {
   createdAt: number;
 }
 
+/** The login an agent of this provider would use: its token when MultiFox can read it, and where it is from. */
+export interface Credential {
+  token?: string;
+  source: string;
+}
+
 export interface LoginHooks {
   /** Tell the user something while the login runs (verification URL, code to type…). */
   say(message: string): void;
@@ -52,6 +58,9 @@ export interface AuthProvider {
   logout(): Promise<string>;
   refresh?(): Promise<void>;
   listAccounts(): Account[];
+
+  /** The login an agent would use (for the Den's live quota probe). */
+  credential?(): Promise<Credential>;
 
   /** The sign-in methods that work on this machine. Without it, /login runs `login` directly. */
   methods?(): Promise<LoginMethod[]>;

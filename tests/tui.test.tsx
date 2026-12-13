@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach, beforeAll, vi } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import { TabBar } from "../src/tui/TabBar";
 import { AgentRail, railRows, moveRailCursor } from "../src/tui/AgentRail";
 import { fuzzyScore, switcherMatches } from "../src/tui/Switcher";
 import type { AgentSnapshot } from "../src/core/types";
+import { toLines, type TranscriptOptions } from "../src/tui/SessionView";
 
 const snap = (over: Partial<AgentSnapshot> & { id: string }): AgentSnapshot => ({
   name:         over.id,
@@ -994,6 +995,26 @@ describe("App", () => {
 describe("Mouse", () => {
   const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
+  /** Claude and Copilot sign-ins with a fixed status; they never run a CLI or touch the keychain. */
+  const stubSignIn = (state: "ok" | "out", logout = vi.fn(async () => "Signed out")) => {
+    manager!.auth.providers.splice(
+      0,
+      2,
+      ...(["claude", "copilot"] as const).map((id) => ({
+        id,
+        title:      id === "claude" ? "Claude" : "GitHub Copilot",
+        strategy:   "delegatedCli" as const,
+        status:     () => ({ state, detail: state === "ok" ? "token saved in MultiFox (keychain)" : "not signed in" }),
+        credential: async () => ({ source: state === "ok" ? "token saved in MultiFox (keychain)" : "not signed in" }),
+        login:      async () => "ok",
+        logout,
+        listAccounts: () => [],
+      })),
+    );
+
+    return logout;
+  };
+
   const setup = async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
@@ -1001,6 +1022,11 @@ describe("Mouse", () => {
     const { config, paths } = loadConfig(env.project, { icons: "ascii" });
 
     manager = new AgentManager(config, paths, env.project);
+
+    // Signed out of Claude and Copilot, whatever this machine is signed in to, and no real model
+    // listing: Copilot would find a token in the system keychain and grow the picker mid-test.
+    stubSignIn("out");
+    manager.models.refresh = async () => undefined;
 
     const events = new EventEmitter();
 
@@ -1061,6 +1087,60 @@ describe("Mouse", () => {
     await click("import .claude");
     await wait(100);
     expect(lastFrame()).toContain("Imported 1 agents: doc-writer");
+  });
+
+  it("cycles the thinking display with Ctrl+O and saves it", async () => {
+    const { lastFrame, stdin } = await setup();
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(300);
+    stdin.write("hello");
+    await wait(30);
+    stdin.write("\r");
+    await vi.waitFor(() => expect(strip(lastFrame()!)).toContain("thinking… ("), { timeout: 3000 });
+
+    const saved = () => readFileSync(manager!.paths.global.config, "utf8");
+
+    stdin.write("\u000f"); // Ctrl+O: expanded
+    await wait(80);
+    expect(strip(lastFrame()!)).toContain("Planning how to handle: hello");
+    expect(saved()).toMatch(/thinking: expanded/);
+
+    stdin.write("\u000f"); // hidden
+    await wait(80);
+    expect(strip(lastFrame()!)).not.toContain("Planning how to handle");
+    expect(strip(lastFrame()!)).not.toContain("thinking… (");
+    expect(saved()).toMatch(/thinking: hidden/);
+
+    stdin.write("\u000f"); // back to collapsed
+    await wait(80);
+    expect(strip(lastFrame()!)).toContain("thinking… (");
+  });
+
+  it("sets the thinking display and progress notes from the /thinking picker", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/thinking");
+    await wait(30);
+    stdin.write("\r");
+    await wait(500); // the picker's rows register after it mounts
+    expect(lastFrame()).toContain("What the session window shows");
+    await click("Thinking: expanded");
+    await click("Thinking: expanded");
+    await wait(100);
+    expect(manager!.config.display.thinking).toBe("expanded");
+
+    stdin.write("/thinking");
+    await wait(30);
+    stdin.write("\r");
+    await wait(500);
+    await click("Progress notes: on");
+    await click("Progress notes: on");
+    await wait(100);
+    expect(manager!.config.display.progress).toBe(false);
+    expect(readFileSync(manager!.paths.global.config, "utf8")).toMatch(/progress: false/);
   });
 
   it("sets the mode from the footer chip and the picker, and cycles it with Shift+Tab", async () => {
@@ -1416,11 +1496,11 @@ describe("Mouse", () => {
     expect(lastFrame()).toContain("Den · Providers");
     await wait(150); // let the provider checks finish
     // A click selects a provider row and the detail pane follows it.
-    await click("copilot", "GitHub login");
+    await click("copilot", "not signed in");
     expect(strip(lastFrame()!)).toContain("copilot · copilot · builtin");
 
     // A double click opens the details page, like Enter.
-    await click("copilot", "GitHub login");
+    await click("copilot", "not signed in");
     expect(lastFrame()).toContain("Den · copilot");
     await click("Esc", "to close");
     expect(lastFrame()).toContain("Den · Providers");
@@ -1461,8 +1541,9 @@ describe("Mouse", () => {
 
     await click("D den");
     await wait(150);
-    await click("copilot", "GitHub login");
+    await click("copilot", "not signed in");
     expect(strip(lastFrame()!)).toContain("c sign in");
+    expect(strip(lastFrame()!)).not.toContain("o log out");
     stdin.write("c");
     await wait(80);
     expect(strip(lastFrame()!)).toContain("Sign in to GitHub Copilot");
@@ -1473,7 +1554,7 @@ describe("Mouse", () => {
     expect(logins).toEqual(["copilot:cli"]);
 
     // n (or the hint) still asks which provider to add.
-    await click("n new");
+    await click("n add provider");
     await wait(80);
     expect(strip(lastFrame()!)).toContain("What do you want to connect?");
   });
@@ -1526,6 +1607,44 @@ describe("Mouse", () => {
         process.env.CLAUDE_CONFIG_DIR = prev;
       }
     }
+  });
+
+  it("shows a signed-in provider in green with change sign-in and log out, and logs out after a yes", async () => {
+    const { lastFrame, click } = await setup();
+    const logout               = stubSignIn("ok");
+
+    await click("D den");
+    await click("r refresh");
+    await wait(150);
+    await click("copilot", "signed in");
+
+    const frame = strip(lastFrame()!);
+
+    expect(frame).toMatch(/Sign-in\s+\* signed in · token saved in MultiFox/);
+    expect(frame).toContain("c change sign-in");
+    expect(frame).not.toContain("c sign in");
+    await click("o log out");
+    await wait(80);
+    expect(strip(lastFrame()!)).toContain("Log out of GitHub Copilot");
+    await click("yes", "no");
+    await wait(80);
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts an agent on the selected provider or makes it the default from the Den", async () => {
+    const { lastFrame, click } = await setup();
+    const spawn                = vi.spyOn(manager!, "spawn").mockRejectedValue(new Error("not in tests"));
+
+    await click("D den");
+    await wait(150);
+    await click("copilot", "not signed in");
+    await click("[u] new agent");
+    await wait(50);
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ agent: "copilot" }));
+    await click("[s] make default");
+    await wait(50);
+    expect(strip(lastFrame()!)).toContain("New agents start on copilot");
+    expect(readFileSync(join(env!.home, "config.yaml"), "utf8")).toMatch(/defaultProvider: copilot/);
   });
 
   it("manages workspaces from the panel: select, rw/ro, primary, edit, add and remove", async () => {
@@ -1838,5 +1957,44 @@ describe("Mouse", () => {
     await wait(300);
     expect(manager.sandbox.enabled).toBe(false);
     expect(manager.list()[0]!.state).not.toBe("error");
+  });
+});
+
+describe("Thinking and progress display", () => {
+  const entries = [
+    { ts: 1, kind: "thinking" as const, text: "Try 7." },
+    { ts: 2, kind: "system" as const, text: "Context compacted", meta: { progress: true } },
+    { ts: 3, kind: "system" as const, text: "MCP server failed" },
+    { ts: 4, kind: "assistant" as const, text: "Prime." },
+  ];
+
+  const text = (o: Partial<TranscriptOptions>) =>
+    toLines(entries, 80, { thinking: "collapsed", progress: true, nameOf: (id) => id, ...o })
+      .map((l) => l.text)
+      .join("\n");
+
+  it("collapses, expands or hides thinking", () => {
+    expect(text({})).toContain("thinking… (6 chars");
+    expect(text({ thinking: "expanded" })).toContain("∴ Try 7.");
+    expect(text({ thinking: "hidden" })).not.toMatch(/Try 7|thinking…/);
+  });
+
+  it("hides progress notes but keeps other notes", () => {
+    expect(text({})).toContain("Context compacted");
+    expect(text({ progress: false })).not.toContain("Context compacted");
+    expect(text({ progress: false })).toContain("MCP server failed");
+    expect(text({ progress: false })).toContain("Prime.");
+  });
+
+  it("records provider progress events as progress notes", async () => {
+    env = tempEnv();
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+    const m                 = new AgentManager(config, paths, env.project);
+    const agent             = await m.spawn({ agent: "mock", name: "alpha" });
+
+    agent.handleEvent({ type: "progress", text: "↻ retrying" });
+    expect(agent.transcript.at(-1)).toMatchObject({ kind: "system", text: "↻ retrying", meta: { progress: true } });
+    await m.shutdown();
   });
 });

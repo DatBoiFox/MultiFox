@@ -14,6 +14,8 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `icons` | "auto" \| "emoji" \| "ascii" | `"auto"` |  |
 | `mouse` | boolean | `true` |  |
 | `theme` | string | `"fox"` |  |
+| `display.thinking` | "collapsed" \| "expanded" \| "hidden" | `"collapsed"` |  |
+| `display.progress` | boolean | `true` |  |
 | `aliases` | map of string | `{}` |  |
 | `modelInfo` | map of object | `{}` |  |
 | `nudges.topicShift` | boolean | `true` |  |

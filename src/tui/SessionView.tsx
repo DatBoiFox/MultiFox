@@ -64,12 +64,19 @@ function summarize(input: unknown, max: number): string {
   return sanitizeTerminal(s, { keepSgr: false }).replace(/\s+/g, " ").slice(0, max);
 }
 
+export type ThinkingDisplay = "collapsed" | "expanded" | "hidden";
+
+export interface TranscriptOptions {
+  /** Model thinking: one line, the full text, or nothing. */
+  thinking: ThinkingDisplay;
+
+  /** Provider progress notes (retries, compaction, subagents). */
+  progress: boolean;
+  nameOf: (id: string) => string;
+}
+
 /** Turn transcript entries into display lines. */
-export function toLines(
-  entries: TranscriptEntry[],
-  width: number,
-  opts: { showThinking: boolean; nameOf: (id: string) => string },
-): Line[] {
+export function toLines(entries: TranscriptEntry[], width: number, opts: TranscriptOptions): Line[] {
   const lines: Line[] = [];
 
   const push = (text: string, style: Omit<Line, "text"> = {}, prefix = "", indent = "") => {
@@ -91,9 +98,9 @@ export function toLines(
         push(e.text, {}, "", "");
         break;
       case "thinking":
-        if (opts.showThinking) {
+        if (opts.thinking === "expanded") {
           push(e.text, { dim: true }, "∴ ", "  ");
-        } else {
+        } else if (opts.thinking === "collapsed") {
           push(`thinking… (${e.text.length} chars, Ctrl+O to show)`, { dim: true }, "∴ ");
         }
 
@@ -116,7 +123,10 @@ export function toLines(
         break;
       }
       case "system":
-        push(e.text, { color: theme.muted }, "", "");
+        if (opts.progress || !e.meta?.progress) {
+          push(e.text, { color: theme.muted }, "", "");
+        }
+
         break;
       case "error":
         push(e.text, { color: theme.err }, "✖ ", "  ");
@@ -137,7 +147,8 @@ export interface SessionViewProps {
   width: number;
   height: number;
   scroll: number;
-  showThinking: boolean;
+  thinking: ThinkingDisplay;
+  progress: boolean;
   iconMode: IconMode;
   frame: number;
   nameOf: (id: string) => string;
@@ -152,7 +163,8 @@ export function SessionView({
   width,
   height,
   scroll,
-  showThinking,
+  thinking,
+  progress,
   iconMode,
   frame,
   nameOf,
@@ -160,7 +172,7 @@ export function SessionView({
   onApprove,
 }: SessionViewProps) {
   const s          = agent.snapshot();
-  const lines      = given ?? toLines(agent.transcript, width - 2, { showThinking, nameOf });
+  const lines      = given ?? toLines(agent.transcript, width - 2, { thinking, progress, nameOf });
   const bodyHeight = transcriptRows(height, Boolean(s.pendingPermission));
   const maxScroll  = Math.max(0, lines.length - bodyHeight);
   const offset     = Math.min(scroll, maxScroll);

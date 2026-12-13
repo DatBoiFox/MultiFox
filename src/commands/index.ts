@@ -58,6 +58,27 @@ function active(ctx: CommandContext, ref?: string) {
   return agent;
 }
 
+const THINKING_MODES = ["collapsed", "expanded", "hidden"] as const;
+
+/** /thinking <mode> or /thinking progress <on|off>. */
+function applyDisplay(ctx: CommandContext, args: string[]): void {
+  const [first, second] = args;
+
+  if (first === "progress" && (second === "on" || second === "off")) {
+    ctx.ui.setDisplay({ progress: second === "on" });
+
+    return ctx.ui.notify(`Progress notes ${second} (saved)`, "ok");
+  }
+
+  if (THINKING_MODES.includes(first as never) && !second) {
+    ctx.ui.setDisplay({ thinking: first as (typeof THINKING_MODES)[number] });
+
+    return ctx.ui.notify(`Thinking: ${first} (saved)`, "ok");
+  }
+
+  throw new Error("Usage: /thinking [collapsed|expanded|hidden] | /thinking progress <on|off>");
+}
+
 const scopeOf = (flags: Record<string, string | true>) =>
   flags.global || flags.scope === "global" ? "global" : "project";
 
@@ -169,6 +190,24 @@ function modelItems(ctx: CommandContext): Suggestion[] {
   return [...pinned(favs, "★ Favorites"), ...pinned(recents, "Recent"), ...listed.map((m) => row(m, m.provider))];
 }
 
+/**
+ * A row for each provider that has no models to show yet (Copilot until its runtime lists them),
+ * so it does not look missing. Its value ends in "/" and picking it only explains.
+ */
+function pendingProviders(ctx: CommandContext, loading: boolean): Suggestion[] {
+  const catalog = ctx.manager.models;
+
+  return ctx.manager.usage
+    .providers()
+    .filter((p) => !catalog.modelsOf(p.name).length)
+    .map((p) => ({
+      value:  `${p.name}/`,
+      label:  `${p.name}/…`,
+      detail: loading ? "loading models…" : "no models listed: sign in from /den, then open /model again",
+      group:  p.name,
+    }));
+}
+
 function modelPicker(ctx: CommandContext): PickerSpec {
   const catalog = ctx.manager.models;
   const id      = ctx.ui.activeAgentId();
@@ -178,15 +217,23 @@ function modelPicker(ctx: CommandContext): PickerSpec {
 
   return {
     title: agent ? `Switch model · ${agent.name}` : "Default model for new agents",
-    items: modelItems(ctx),
+    items: [...modelItems(ctx), ...pendingProviders(ctx, true)],
     current,
     empty: "No models known yet. Connect a provider with /den add",
     reload: async () => {
       await catalog.refresh();
 
-      return modelItems(ctx);
+      return [...modelItems(ctx), ...pendingProviders(ctx, false)];
     },
-    onSelect: (item) => chooseModel(ctx, item.value),
+    onSelect: (item) => {
+      if (item.value.endsWith("/")) {
+        ctx.ui.notify(`${item.value.slice(0, -1)} has no models listed yet: ${item.detail}`, "warn");
+
+        return;
+      }
+
+      return chooseModel(ctx, item.value);
+    },
     actions: [
       {
         ctrl:  "f",
@@ -437,6 +484,45 @@ export const commands: Command[] = [
     },
   },
   {
+    name:        "thinking",
+    group:       "Agents & windows",
+    usage:       "/thinking [collapsed|expanded|hidden] | /thinking progress <on|off>",
+    description: "Show model thinking and progress notes (retries, compaction, subagents) or hide them; saved globally",
+    complete(_ctx, argIndex, _partial, prev) {
+      if (argIndex === 0) {
+        return [...THINKING_MODES, "progress"].map((value) => ({ value }));
+      }
+
+      return argIndex === 1 && prev[0] === "progress" ? [{ value: "on" }, { value: "off" }] : [];
+    },
+    pick: (ctx) => {
+      const d = ctx.manager.config.display ?? { thinking: "collapsed", progress: true };
+
+      return {
+        title:   "What the session window shows",
+        current: `thinking:${d.thinking}`,
+        items: [
+          { value: "thinking:collapsed", label: "Thinking: collapsed", detail: "one line per thought; Ctrl+O cycles" },
+          { value: "thinking:expanded", label: "Thinking: expanded", detail: "the model's full thinking text" },
+          { value: "thinking:hidden", label: "Thinking: hidden", detail: "no thinking lines at all" },
+          {
+            value:  `progress:${d.progress ? "off" : "on"}`,
+            label:  `Progress notes: ${d.progress ? "on → turn off" : "off → turn on"}`,
+            detail: "retries, compaction, subagents (warnings always show)",
+          },
+        ],
+        onSelect: (item) => {
+          const [key, value] = item.value.split(":") as [string, string];
+
+          applyDisplay(ctx, key === "progress" ? ["progress", value] : [value]);
+        },
+      };
+    },
+    run({ positional }, ctx) {
+      applyDisplay(ctx, positional);
+    },
+  },
+  {
     name:        "pin",
     group:       "Agents & windows",
     usage:       "/pin [agent]",
@@ -659,13 +745,14 @@ export const commands: Command[] = [
     name:    "den",
     aliases: ["providers", "provider"],
     group:   "Manage",
-    usage:   "/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | rm <name>]",
+    usage:
+      "/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | default <name> | logout <name> | rm <name>]",
     description:
       "Providers dashboard: connected models, usage limits and resets; connect Claude, Copilot, OpenAI, OpenRouter, Ollama or any BYOM",
     complete: (ctx, i, _partial, prev) =>
       i === 0
-        ? ["add", "test", "refresh", "live", "show", "rm"].map((value) => ({ value }))
-        : i === 1 && ["test", "refresh", "live", "show", "rm"].includes(prev[0] ?? "")
+        ? ["add", "test", "refresh", "live", "show", "default", "logout", "rm"].map((value) => ({ value }))
+        : i === 1 && ["test", "refresh", "live", "show", "default", "logout", "rm"].includes(prev[0] ?? "")
           ? providerSuggestions(ctx)
           : i === 2 && prev[0] === "live"
             ? [{ value: "on" }, { value: "off" }]
@@ -734,6 +821,63 @@ export const commands: Command[] = [
           kind:  "text",
           title: `Den · ${p.name}`,
           text:  describeProvider(usage.status(p), YAML.stringify({ [p.name]: p.def })),
+        });
+
+        return;
+      }
+
+      // s in the Den: new agents start on this provider, with its own default model.
+      if (sub === "default") {
+        const ref = name ? resolveProviderRef(ctx.manager.paths, name) : undefined;
+
+        if (!ref) {
+          throw new Error("Usage: /den default <name>");
+        }
+
+        setConfigValue(ctx.manager.paths, "defaultProvider", ref.name, "global");
+        setConfigValue(ctx.manager.paths, "defaultModel", undefined, "global");
+        ctx.reload();
+        ctx.ui.notify(`New agents start on ${ref.name}${ref.def.defaultModel ? `/${ref.def.defaultModel}` : ""}`, "ok");
+
+        return;
+      }
+
+      // o in the Den: sign out of Claude or Copilot, after a yes.
+      if (sub === "logout") {
+        const p    = name ? usage.providers().find((x) => x.name === name) : undefined;
+        const auth = p && ctx.manager.auth.get(p.def.type);
+
+        if (!p || !auth) {
+          throw new Error("Usage: /den logout <name> (Claude or Copilot providers)");
+        }
+
+        const status = await auth.status();
+
+        if (status.state === "out") {
+          throw new Error(`Not signed in to ${auth.title}`);
+        }
+
+        ctx.ui.startWizard({
+          title: `Log out of ${auth.title}`,
+          steps: [
+            {
+              key:     "ok",
+              prompt:  `Log out of ${auth.title} (${status.detail})? Agents that are running keep going`,
+              options: ["yes", "no"],
+              default: "no",
+            },
+          ],
+          onDone: async (a) => {
+            if (a.ok !== "yes") {
+              return "Cancelled";
+            }
+
+            try {
+              await doLogout(ctx, auth.id);
+            } finally {
+              void usage.refresh(undefined, true);
+            }
+          },
         });
 
         return;

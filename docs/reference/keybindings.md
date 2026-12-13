@@ -16,7 +16,7 @@
 | `Ctrl+D` | den (providers) |
 | `Esc` | interrupt the agent, or go back |
 | `PgUp / PgDn` | scroll |
-| `Ctrl+O` | show or hide thinking |
+| `Ctrl+O` | thinking: collapsed → expanded → hidden (/thinking for progress notes) |
 | `y / n / a` | answer an approval (with an empty input) |
 | `Ctrl+C twice` | quit and stop all agents |
 | `Mouse` | click tabs, rows, buttons and key hints; double click opens a row; wheel scrolls; Shift+drag selects text; --no-mouse turns it off |

@@ -134,6 +134,9 @@ export function parseClaudeUsage(json: unknown, now = Date.now()): { meters: Met
   return { meters, facts };
 }
 
+/** ClaudeAuth's detail for a pasted token, a saved key or an env token; anything else is the Claude Code login. */
+const fromClaudeCode = (detail: string) => !/^(long-lived token|API key|token \()/.test(detail);
+
 export async function probeClaude(def: ProviderDef, o: ProbeOptions): Promise<ProbeResult> {
   const facts: Array<[string, string]> = [];
   const models = def.models ?? [];
@@ -148,9 +151,30 @@ export async function probeClaude(def: ProviderDef, o: ProbeOptions): Promise<Pr
     return { state: "ok", headline: "API key", plan: "API", facts, models };
   }
 
+  // A token or API key saved with /login (or CLAUDE_CODE_OAUTH_TOKEN) wins over the Claude Code login.
+  const signIn = o.signIn?.status;
+
+  if (signIn && signIn.state !== "out" && !fromClaudeCode(signIn.detail)) {
+    const key = /API key/.test(signIn.detail);
+
+    facts.push(["Auth", signIn.detail]);
+
+    return {
+      state:    "ok",
+      headline: key ? "API key" : "token",
+      plan:     key ? "API" : undefined,
+      facts,
+      models,
+      meters:
+        o.live && !key
+          ? [{ label: "Live quota", note: "needs the Claude Code browser login (claude auth login)" }]
+          : undefined,
+    };
+  }
+
   if (!creds?.accessToken) {
     facts.push(["Auth", "not logged in"]);
-    facts.push(["Fix", "run /login claude, or set ANTHROPIC_API_KEY"]);
+    facts.push(["Fix", "press c to sign in, or set ANTHROPIC_API_KEY"]);
 
     return { state: "warn", headline: "not logged in", facts, models };
   }

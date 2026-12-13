@@ -7,6 +7,7 @@ import {
   type GroupBy,
   type PickerSpec,
   type UiController,
+  type DisplaySettings,
   type View,
   type WizardSpec,
 } from "../commands/types";
@@ -24,7 +25,7 @@ import { HomeView, TasksView, HelpView, TextView } from "./Panels";
 import { ManagerView, managerRows } from "./Manager";
 import { WorkspacesView } from "./Workspaces";
 import { confirmRemove, workspaceEditor } from "../commands/workspace";
-import { DenView, denRows } from "./DenView";
+import { DenView, denRows, signsIn } from "./DenView";
 import { PromptLine, editLine, emptyLine, type LineState, type PromptSuggestion } from "./PromptLine";
 import { theme, contextChip } from "./theme";
 import { topicOffer, phaseOffer } from "../commands/handoff";
@@ -38,6 +39,10 @@ import { loadRailState, saveRailState } from "./rail-state";
 import { pausedAgentPrompt, rebuildNowPrompt, sandboxFailurePrompt } from "../commands/sandbox";
 import { SandboxBadge, SandboxView } from "./SandboxPanel";
 import { copyToClipboard } from "./clipboard";
+import { setConfigValue } from "../config/loader";
+
+/** Ctrl+O cycles the thinking display. */
+const NEXT_THINKING = { collapsed: "expanded", expanded: "hidden", hidden: "collapsed" } as const;
 
 export interface AppProps {
   manager: AgentManager;
@@ -67,19 +72,23 @@ const BUSY_STATES = new Set(["thinking", "tool", "starting"]);
 const NO_KEY = {} as Key;
 
 export function App({ manager, version, iconMode, reload, onExit, watchAuth }: AppProps) {
-  const { exit }                        = useApp();
-  const { columns, rows }               = useWindowSize();
-  const [, setTick]                     = useState(0);
-  const [frame, setFrame]               = useState(0);
-  const [view, setViewState]            = useState<View>({ kind: "home" });
-  const [line, setLine]                 = useState<LineState>(emptyLine);
-  const [notice, setNotice]             = useState<Notice>();
-  const [authAlert, setAuthAlert]       = useState<{ provider: string; text: string }>();
-  const [scroll, setScroll]             = useState(0);
-  const [selected, setSelected]         = useState(0);
-  const [showThinking, setShowThinking] = useState(false);
-  const [wizard, setWizard]             = useState<WizardState>();
-  const wizardRef                       = useRef<WizardState>(undefined);
+  const { exit }                  = useApp();
+  const { columns, rows }         = useWindowSize();
+  const [, setTick]               = useState(0);
+  const [frame, setFrame]         = useState(0);
+  const [view, setViewState]      = useState<View>({ kind: "home" });
+  const [line, setLine]           = useState<LineState>(emptyLine);
+  const [notice, setNotice]       = useState<Notice>();
+  const [authAlert, setAuthAlert] = useState<{ provider: string; text: string }>();
+  const [scroll, setScroll]       = useState(0);
+  const [selected, setSelected]   = useState(0);
+
+  const [display, setDisplayState] = useState<DisplaySettings>(
+    () => manager.config.display ?? { thinking: "collapsed", progress: true },
+  );
+
+  const [wizard, setWizard] = useState<WizardState>();
+  const wizardRef           = useRef<WizardState>(undefined);
 
   wizardRef.current = wizard;
 
@@ -302,7 +311,20 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         );
       },
       groupBy: (mode) => setGroupBy(mode),
-      exit:    () => quit(),
+      setDisplay: (patch) => {
+        setDisplayState((d) => {
+          const next = { ...d, ...patch };
+
+          manager.config.display = next;
+
+          return next;
+        });
+
+        for (const [k, v] of Object.entries(patch)) {
+          setConfigValue(manager.paths, `display.${k}`, v, "global");
+        }
+      },
+      exit: () => quit(),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [manager],
@@ -792,7 +814,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     }
 
     if (key.ctrl && input === "o") {
-      return setShowThinking((s) => !s);
+      const next = NEXT_THINKING[display.thinking];
+
+      ui.setDisplay({ thinking: next });
+
+      return notify(`Thinking: ${next} (saved; /thinking for more)`);
     }
 
     if (key.ctrl && input === "k") {
@@ -1225,6 +1251,25 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
           return runCmd(`/den test ${s.name}`);
         }
 
+        if (input === "u") {
+          return runCmd(`/new ${s.name}`);
+        }
+
+        if (input === "s") {
+          return runCmd(`/den default ${s.name}`);
+        }
+
+        if (input === "o") {
+          if (!signsIn(s.type) || !s.signIn || s.signIn.state === "out") {
+            return notify(
+              signsIn(s.type) ? `Not signed in to ${s.name}` : `${s.name} has no sign-in; d removes it`,
+              "warn",
+            );
+          }
+
+          return runCmd(`/den logout ${s.name}`);
+        }
+
         if (input === "l") {
           if (s.live === "unsupported") {
             return notify(`${s.name} has no live quota probe; its limits come from response headers`, "warn");
@@ -1362,7 +1407,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   // (and comes back when scrolling up), handing its rows to the transcript.
   const sessionLines =
     view.kind === "session" && activeAgent
-      ? toLines(activeAgent.transcript, contentWidth - 2, { showThinking, nameOf })
+      ? toLines(activeAgent.transcript, contentWidth - 2, { ...display, nameOf })
       : undefined;
 
   const bannerScrolled =
@@ -1393,7 +1438,8 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
           width={contentWidth}
           height={mainHeight}
           scroll={scroll}
-          showThinking={showThinking}
+          thinking={display.thinking}
+          progress={display.progress}
           lines={sessionLines}
           iconMode={iconMode}
           frame={frame}
@@ -1427,6 +1473,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
           rows={dRows}
           selected={selected}
           snapshots={snapshots}
+          defaultProvider={manager.config.defaultProvider}
           width={contentWidth}
           ascii={iconMode === "ascii"}
           onSelect={selectRow(dRows.length)}
@@ -1502,7 +1549,13 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         selected={sSelected}
         query={switcher.query.value}
         preview={
-          sel && pw ? toLines(manager.get(sel.agent.id)?.transcript ?? [], pw, { showThinking: false, nameOf }) : []
+          sel && pw
+            ? toLines(manager.get(sel.agent.id)?.transcript ?? [], pw, {
+                thinking: "collapsed",
+                progress: display.progress,
+                nameOf,
+              })
+            : []
         }
         width={contentWidth - 2}
         height={mainHeight}

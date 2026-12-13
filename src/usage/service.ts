@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import type { Config, ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { listProviders, type ScopedProvider } from "../registry/providers";
-import type { ProbeOptions, ProbeResult, ProviderStatus } from "./types";
+import type { ProbeOptions, ProbeResult, ProviderStatus, SignIn } from "./types";
 import { cleanLabel } from "../core/sanitize";
 import { metersFromHeaders, pickRateLimitHeaders } from "./headers";
 import { probeClaude } from "./probes/claude";
@@ -25,6 +25,9 @@ export interface UsageServiceOptions {
   fetch?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   home?: string;
+
+  /** The sign-in for an adapter type you sign in to (claude, copilot); undefined for the rest. */
+  signIn?: (type: ProviderDef["type"]) => Promise<SignIn | undefined>;
 }
 
 /**
@@ -165,9 +168,11 @@ export class UsageService extends EventEmitter {
     const task = (async () => {
       const now = Date.now();
       let res: ProbeResult;
+      const signIn = await this.opts.signIn?.(p.def.type).catch(() => undefined);
 
       try {
         res = await probe(p.def, {
+          signIn,
           live:    this.liveEnabled(p.name),
           fetch:   this.opts.fetch ?? fetch,
           env:     this.opts.env ?? process.env,
@@ -184,6 +189,11 @@ export class UsageService extends EventEmitter {
         res = { ...res, state: "unknown", headline: res.headline === "no key" ? "not set up" : res.headline };
       }
 
+      // Nor is a built-in Claude or Copilot you never signed in to.
+      if (p.scope === "builtin" && signIn?.status.state === "out" && res.state === "warn") {
+        res = { ...res, state: "unknown" };
+      }
+
       this.cache.set(p.name, {
         name:   p.name,
         type:   p.def.type,
@@ -192,6 +202,7 @@ export class UsageService extends EventEmitter {
         meters: [],
         facts:  [],
         ...res,
+        signIn:    signIn?.status,
         state:     res.state ?? "ok",
         models:    res.models ?? p.def.models,
         fetchedAt: now,

@@ -157,6 +157,17 @@ export const ConfigSchema = z.object({
   mouse: z.boolean().default(true),
   theme: z.string().default("fox"),
 
+  /** What the session window shows besides the answer. Change with /thinking or Ctrl+O. */
+  display: z
+    .object({
+      /** Model thinking: a one-line "thinking…" (collapsed), the full text (expanded), or nothing (hidden). */
+      thinking: z.enum(["collapsed", "expanded", "hidden"]).default("collapsed"),
+
+      /** Provider progress notes: retries, compaction, subagents. Warnings always show. */
+      progress: z.boolean().default(true),
+    })
+    .default({ thinking: "collapsed", progress: true }),
+
   /** Short names for models, e.g. `fast: claude/haiku`. Used by /model, --model and /new --model. */
   aliases: z.record(z.string(), z.string()).default({}),
 

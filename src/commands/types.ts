@@ -1,4 +1,7 @@
 import type { AgentManager } from "../core/agent-manager";
+import type { Config } from "../config/schema";
+
+export type DisplaySettings = Config["display"];
 
 export type ManageKind = "agents" | "skills" | "tools" | "mcp" | "providers";
 
@@ -88,6 +91,9 @@ export interface UiController {
 
   /** Change how the agents rail groups agents. */
   groupBy(mode: GroupBy): void;
+
+  /** Change what the session window shows (thinking, progress notes); saved to the global config. */
+  setDisplay(patch: Partial<DisplaySettings>): void;
   exit(): void;
 }
 

@@ -266,6 +266,96 @@ describe("Copilot probe", () => {
   });
 });
 
+describe("Sign-in in the Den probes", () => {
+  const signedIn = (detail: string, token?: string) => ({ status: { state: "ok" as const, detail }, token });
+  const out      = { status: { state: "out" as const, detail: "not signed in" } };
+
+  it("shows Copilot as signed in without live quota, and as not signed in when it is not", async () => {
+    const f = fakeFetch({});
+
+    const ok = await probeCopilot(
+      { type: "copilot" },
+      opts({ fetch: f.fetch, signIn: signedIn("GitHub CLI login (gh)") }),
+    );
+
+    expect(ok).toMatchObject({ state: "ok", headline: "signed in", facts: [["Auth", "GitHub CLI login (gh)"]] });
+
+    const no = await probeCopilot({ type: "copilot" }, opts({ fetch: f.fetch, signIn: out }));
+
+    expect(no).toMatchObject({ state: "warn", headline: "not signed in" });
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("asks for live quota with the token the agents use (a token saved with /login)", async () => {
+    const f = fakeFetch({ copilot_internal: { copilot_plan: "business", quota_snapshots: {} } });
+
+    const res = await probeCopilot(
+      { type: "copilot" },
+      opts({ live: true, fetch: f.fetch, signIn: signedIn("token saved in MultiFox (keychain)", "github_pat_saved") }),
+    );
+
+    expect((f.calls[0]!.init!.headers as Record<string, string>).Authorization).toBe("token github_pat_saved");
+    expect(res.headline).toBe("Business");
+  });
+
+  it("stays signed in when GitHub keeps the quota from a fine-grained token", async () => {
+    const f = fakeFetch({ copilot_internal: () => new Response("{}", { status: 403 }) });
+
+    const res = await probeCopilot(
+      { type: "copilot" },
+      opts({ live: true, fetch: f.fetch, signIn: signedIn("token saved in MultiFox (keychain)", "github_pat_saved") }),
+    );
+
+    expect(res.state).toBe("ok");
+    expect(res.error).toBeUndefined();
+    expect(res.meters![0]!.note).toMatch(/fine-grained tokens/);
+  });
+
+  it("explains that a Copilot CLI login keeps its token to itself", async () => {
+    const res = await probeCopilot(
+      { type: "copilot" },
+      opts({ live: true, signIn: signedIn("Copilot CLI login (octocat)") }),
+    );
+
+    expect(res.state).toBe("ok");
+    expect(res.meters![0]!.note).toMatch(/keychain/);
+  });
+
+  it("shows Claude signed in with a saved token even without a Claude Code login", async () => {
+    const res = await probeClaude(
+      { type: "claude" },
+      opts({ env: { CLAUDE_CONFIG_DIR: "/nowhere" }, signIn: signedIn("long-lived token (claude setup-token)") }),
+    );
+
+    expect(res).toMatchObject({
+      state:    "ok",
+      headline: "token",
+      facts:    [["Auth", "long-lived token (claude setup-token)"]],
+    });
+  });
+
+  it("does not flag a built-in provider you never signed in to", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, {});
+
+    const usage = new UsageService({
+      paths:  () => paths,
+      config: () => config,
+      fetch:  fakeFetch({}).fetch,
+      env:    {},
+      signIn: async (type) => (type === "copilot" ? out : undefined),
+    });
+
+    await usage.refresh("copilot", true);
+
+    const s = usage.list().find((x) => x.name === "copilot")!;
+
+    expect(s).toMatchObject({ state: "unknown", headline: "not signed in", signIn: { state: "out" } });
+  });
+});
+
 describe("OpenAI-compatible probes", () => {
   it("detects the endpoint kind", () => {
     expect(compatKind({ type: "openai-compat", baseURL: "https://api.openai.com/v1" })).toBe("openai");

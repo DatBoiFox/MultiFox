@@ -320,6 +320,7 @@ describe("/workspace", () => {
         startWizard:   (w) => seen.wizards.push(w),
         pick:          () => undefined,
         groupBy:       () => undefined,
+        setDisplay:    () => undefined,
         exit:          () => undefined,
       },
     };

@@ -44,6 +44,7 @@ async function setup() {
       startWizard:   () => undefined,
       pick:          (spec) => void picked.push(spec),
       groupBy:       () => undefined,
+      setDisplay:    () => undefined,
       exit:          () => undefined,
     },
   };
@@ -131,6 +132,18 @@ describe("pickers", () => {
     expect(picked[2]!.items.map((i) => i.value)).toContain("provider");
     await runCommand("/unarchive", ctx);
     expect(picked[3]!.items).toEqual([]);
+  });
+
+  it("/model shows a provider without models as loading, and picking it only explains", async () => {
+    const { ctx, picked } = await setup();
+
+    await runCommand("/model", ctx);
+
+    const copilot = picked[0]!.items.find((i) => i.value === "copilot/")!;
+
+    expect(copilot).toMatchObject({ label: "copilot/…", detail: "loading models…", group: "copilot" });
+    await picked[0]!.onSelect(copilot);
+    expect(ctx.manager.list()[0]!.providerName).toBe("mock");
   });
 
   it("are skipped when an argument is given", async () => {
