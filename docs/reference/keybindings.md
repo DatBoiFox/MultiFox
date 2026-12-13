@@ -6,7 +6,7 @@
 | `Tab / Shift+Tab` | cycle agents and views (in an agent window Shift+Tab cycles the mode, see /mode) |
 | `Alt+0..9` | jump to an agent by its rail number (0 = home) |
 | `Ctrl+N` | new agent |
-| `Ctrl+W` | leave the window (the agent keeps running) |
+| `Ctrl+W` | leave the window when the input is empty (the agent keeps running), else delete a word |
 | `Ctrl+B` | focus the agents rail (p pin, r rename, z archive, g group by) |
 | `Ctrl+K` | find an agent |
 | `Ctrl+G` | jump to the next agent that needs you |
@@ -16,6 +16,8 @@
 | `Ctrl+D` | den (providers) |
 | `Esc` | interrupt the agent, or go back |
 | `PgUp / PgDn` | scroll |
+| `Ctrl+Backspace / Ctrl+Delete` | delete the word left / right of the cursor (Alt+Backspace works too) |
+| `Ctrl+Left / Ctrl+Right` | move the cursor by words |
 | `Ctrl+O` | thinking: collapsed → expanded → hidden (/thinking for progress notes) |
 | `y / n / a` | answer an approval (with an empty input) |
 | `Ctrl+C twice` | quit and stop all agents |

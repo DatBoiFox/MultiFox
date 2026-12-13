@@ -90,6 +90,14 @@ export interface MouseStdin {
   events: EventEmitter;
 }
 
+/**
+ * Ctrl+Backspace sends BS (0x08) where plain Backspace sends DEL (0x7f), but Ink reports both as a
+ * bare `backspace`. Turn BS into ESC DEL (Alt+Backspace) so the prompt can delete a word.
+ */
+export function remapKeys(text: string): string {
+  return text.replace(/(?<!\x1b)\x08/g, "\x1b\x7f");
+}
+
 /** Wraps a TTY stdin, strips mouse reports from it and emits them as events. */
 export function createMouseStdin(real: NodeJS.ReadStream): MouseStdin {
   const events = new EventEmitter();
@@ -115,7 +123,7 @@ export function createMouseStdin(real: NodeJS.ReadStream): MouseStdin {
     }
 
     carry = parsed.carry;
-    push(parsed.rest);
+    push(remapKeys(parsed.rest));
 
     for (const e of parsed.events) {
       events.emit("mouse", e);

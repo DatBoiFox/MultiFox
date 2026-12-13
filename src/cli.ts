@@ -223,7 +223,9 @@ program.action(async () => {
     `startup v${VERSION} · mouse ${useMouse ? "on" : "off"} (flag ${opts.mouse !== false}, config ${loaded.config.mouse}, stdin tty ${Boolean(process.stdin.isTTY)}, stdout tty ${Boolean(process.stdout.isTTY)}) · alt screen ${altScreen}`,
   );
 
-  const mouseInput = useMouse ? mouse.createMouseStdin(process.stdin) : undefined;
+  // The wrapper also remaps keys (see remapKeys), so it is used without the mouse too.
+  const keyInput   = process.stdin.isTTY ? mouse.createMouseStdin(process.stdin) : undefined;
+  const mouseInput = useMouse ? keyInput : undefined;
 
   const appEl = React.createElement(App, {
     manager,
@@ -242,9 +244,8 @@ program.action(async () => {
     exitOnCtrlC:     false,
     alternateScreen: altScreen,
     maxFps:          20,
-    ...(mouseInput
-      ? { stdin: mouseInput.stdin, stdout: altScreen ? mouse.anchorAltScreen(process.stdout) : process.stdout }
-      : {}),
+    ...(keyInput ? { stdin: keyInput.stdin } : {}),
+    ...(mouseInput && altScreen ? { stdout: mouse.anchorAltScreen(process.stdout) } : {}),
   });
 
   const disableMouse = mouseInput ? mouse.enableMouse(process.stdout) : undefined;

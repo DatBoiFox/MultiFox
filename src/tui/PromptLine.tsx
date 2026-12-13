@@ -21,16 +21,34 @@ type Key = {
   meta: boolean;
 };
 
-/** Minimal line editor. Returns undefined if the key was not an editing key. */
+/** Start of the word left of the cursor (skips the spaces before it first). */
+export function wordLeft(value: string, cursor: number): number {
+  return value.slice(0, cursor).replace(/\S+\s*$|\s+$/, "").length;
+}
+
+/** End of the word right of the cursor (skips the spaces after it first). */
+export function wordRight(value: string, cursor: number): number {
+  const match = /^\s*\S+|^\s+/.exec(value.slice(cursor));
+
+  return cursor + (match ? match[0].length : 0);
+}
+
+/**
+ * Minimal line editor. Returns undefined if the key was not an editing key.
+ *
+ * Word keys: Ctrl+Backspace (arrives as Alt+Backspace, see remapKeys), Alt+Backspace and Ctrl+W delete the
+ * word to the left, Ctrl+Delete the word to the right, Ctrl+Left/Right jump by words.
+ */
 export function editLine(state: LineState, input: string, key: Key): LineState | undefined {
   const { value, cursor } = state;
+  const word              = key.ctrl || key.meta;
 
   if (key.leftArrow) {
-    return { value, cursor: Math.max(0, cursor - 1) };
+    return { value, cursor: word ? wordLeft(value, cursor) : Math.max(0, cursor - 1) };
   }
 
   if (key.rightArrow) {
-    return { value, cursor: Math.min(value.length, cursor + 1) };
+    return { value, cursor: word ? wordRight(value, cursor) : Math.min(value.length, cursor + 1) };
   }
 
   if (key.home || (key.ctrl && input === "a")) {
@@ -45,19 +63,27 @@ export function editLine(state: LineState, input: string, key: Key): LineState |
     return emptyLine;
   }
 
-  if (key.ctrl && input === "w") {
-    const left = value.slice(0, cursor).replace(/\S+\s*$/, "");
+  if ((key.ctrl && input === "w") || (key.backspace && word)) {
+    const start = wordLeft(value, cursor);
 
-    return { value: left + value.slice(cursor), cursor: left.length };
+    return { value: value.slice(0, start) + value.slice(cursor), cursor: start };
   }
 
-  // Most terminals send DEL (0x7f) for Backspace, which Ink reports as `delete`.
-  if (key.backspace || key.delete) {
+  if (key.delete && word) {
+    return { value: value.slice(0, cursor) + value.slice(wordRight(value, cursor)), cursor };
+  }
+
+  if (key.backspace) {
     if (cursor === 0) {
       return state;
     }
 
     return { value: value.slice(0, cursor - 1) + value.slice(cursor), cursor: cursor - 1 };
+  }
+
+  // Ink 8 reports Backspace (0x7f and 0x08) as `backspace`; `delete` is the Delete key (ESC [3~).
+  if (key.delete) {
+    return { value: value.slice(0, cursor) + value.slice(cursor + 1), cursor };
   }
 
   if (key.ctrl || key.meta || !input) {
