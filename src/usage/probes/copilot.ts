@@ -163,12 +163,12 @@ export async function probeCopilot(def: ProviderDef, o: ProbeOptions): Promise<P
   }
 
   try {
+    // This endpoint is undocumented and made for GitHub's editor plugins. MultiFox sends its own
+    // User-Agent and none of the editor headers (Editor-Version, Editor-Plugin-Version,
+    // Copilot-Integration-Id). Only the quota meters depend on this request; agents do not.
     const json = await getJson(o.fetch, "https://api.github.com/copilot_internal/user", {
-      Authorization:            `token ${token}`,
-      "Editor-Version":         "vscode/1.99.0",
-      "Editor-Plugin-Version":  "copilot-chat/0.26.0",
-      "Copilot-Integration-Id": "vscode-chat",
-      "User-Agent":             "GitHubCopilotChat/0.26.0",
+      Authorization: `token ${token}`,
+      "User-Agent":  "MultiFox", // TODO: This might be rejected by GitHub.
     });
 
     const user  = parseCopilotUser(json, o.now);

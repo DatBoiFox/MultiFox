@@ -122,7 +122,7 @@ What each card shows:
 | OpenRouter | Credit limit, remaining balance and spend (official `/api/v1/key`) | — |
 | Ollama | Installed models, and loaded models with VRAM use and unload time | — |
 
-The live quota probes use undocumented endpoints (`api.anthropic.com/api/oauth/usage`, `api.github.com/copilot_internal/user`), so they are off until you turn them on per provider. They read the existing CLI login read-only and never refresh or store tokens. Turning one on writes the provider name to `den.liveQuota` in the global `config.yaml`. Anthropic and OpenAI have no API for credit balances, so the Den points you to their consoles instead.
+The live quota probes use undocumented endpoints (`api.anthropic.com/api/oauth/usage`, `api.github.com/copilot_internal/user`), so they are off until you turn them on per provider. They read the existing CLI login read-only and never refresh or store tokens. Turning one on writes the provider name to `den.liveQuota` in the global `config.yaml`. GitHub may not report Copilot quota to MultiFox, because it identifies itself as MultiFox and not as an editor plugin; agents work either way. Anthropic and OpenAI have no API for credit balances, so the Den points you to their consoles instead.
 
 For BYOM agents, MultiFox runs the agent loop itself. It provides built-in tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `bash`), the collaboration tools and any MCP servers you attach. Claude and Copilot bring their own tools; MultiFox adds the collaboration tools to them.
 
