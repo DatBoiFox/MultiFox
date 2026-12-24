@@ -23,7 +23,9 @@ export function helpTopicView(topic: string): View {
   if (cmd) {
     const more = loadDocs()
       .filter((s) => s.file === "guides/commands.md" || s.file.startsWith("guides/"))
-      .filter((s) => new RegExp(`/${cmd.name}\b`).test(s.text))
+
+      // `\\b` in the template: a plain `\b` there is a backspace character and never matches.
+      .filter((s) => new RegExp(`/${cmd.name.replace(/[^\w-]/g, "")}\\b`).test(s.text))
       .slice(0, 3);
 
     const lines = [

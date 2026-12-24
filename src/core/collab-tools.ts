@@ -288,11 +288,27 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
             throw new Error(`No agent named '${agent}'`);
           }
 
+          if (manager.waitsOn(a.id, self.id)) {
+            throw new Error(
+              a.id === self.id
+                ? "You cannot wait for yourself."
+                : `${a.name} is waiting for you: waiting for it would never end. Finish your own work, or message it.`,
+            );
+          }
+
           self.setState("waiting", `waiting for ${a.name}`);
+          self.waitingOn = a.id;
 
-          const result = await a.waitForIdle();
+          let result: string | undefined;
 
-          self.setState("thinking");
+          try {
+            result = await a.waitForIdle();
+          } finally {
+            self.waitingOn = undefined;
+            self.setState("thinking");
+          }
+
+          self.capTurn(a.permissions, a.name);
 
           return `${a.name} finished:\n${capResult(manager, `${a.name}-${a.id}`, result)}`;
         },

@@ -2,37 +2,25 @@ import { watch, type FSWatcher } from "node:fs";
 import { EventEmitter } from "node:events";
 import { ConfigSchema, type Config } from "./schema";
 import { resolvePaths, type MultiFoxPaths } from "./paths";
-import {
-  deepMerge,
-  isSafeKey,
-  readYaml,
-  writeYaml,
-  ensureDir,
-  existsSync,
-  readText,
-  writeText,
-} from "../registry/fs-utils";
+import { deepMerge, isSafeKey, readYaml, ensureDir, existsSync, readText, writeText } from "../registry/fs-utils";
 import { join } from "node:path";
-import { isTrusted, preservingTrust, trustProject } from "./trust";
+import YAML from "yaml";
+import { hasTrustFiles, isTrusted, preservingTrust, trustProject } from "./trust";
 
 export interface LoadedConfig {
   config: Config;
   paths: MultiFoxPaths;
+
+  /** Config that was left out, for the caller to show. */
+  problems?: string[];
 }
 
-/** Project config keys that apply before the project is trusted (an allowlist, so new keys default to needing trust). */
-export const UNTRUSTED_PROJECT_KEYS = new Set([
-  "defaultProvider",
-  "defaultModel",
-  "icons",
-  "mouse",
-  "theme",
-  "aliases",
-  "modelInfo",
-  "nudges",
-  "limits",
-  "rail",
-]);
+/**
+ * Project config keys that apply before the project is trusted (an allowlist, so new keys default
+ * to needing trust). The default provider, model and aliases are left out: they decide which
+ * provider (and whose paid key) gets the user's prompts and code.
+ */
+export const UNTRUSTED_PROJECT_KEYS = new Set(["icons", "mouse", "theme", "modelInfo", "nudges", "limits", "rail"]);
 
 /** Limits an untrusted project may lower but never raise (more agents, deeper delegation, longer runs). */
 const CAPPED_LIMITS = ["maxConcurrentAgents", "maxDelegationDepth", "maxTurns"] as const;
@@ -129,8 +117,22 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
     delete projectRaw.sandbox;
   }
 
-  const merged = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);
-  const parsed = ConfigSchema.safeParse(merged);
+  const merged             = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);
+  let parsed               = ConfigSchema.safeParse(merged);
+  const problems: string[] = [];
+
+  // A bad value in an untrusted project's config: that config is left out instead of failing.
+  if (!parsed.success && !paths.trusted) {
+    const without = ConfigSchema.safeParse(deepMerge(deepMerge({}, globalRaw), overrides));
+
+    if (without.success) {
+      problems.push(
+        `Project config ignored (${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")})`,
+      );
+
+      parsed = without;
+    }
+  }
 
   if (!parsed.success) {
     throw new Error(
@@ -138,7 +140,7 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
     );
   }
 
-  return { config: parsed.data, paths };
+  return { config: parsed.data, paths, ...(problems.length ? { problems } : {}) };
 }
 
 export function setConfigValue(
@@ -147,27 +149,43 @@ export function setConfigValue(
   value: unknown,
   scope: "global" | "project" = "project",
 ): void {
+  const file  = scope === "global" ? paths.global.config : paths.project.config;
+  const parts = key.split(".");
+
+  if (parts.some((p) => !p || !isSafeKey(p))) {
+    throw new Error(`Invalid config key '${key}'`);
+  }
+
+  // Edited as a YAML document, so the user's comments and layout stay.
+  const doc = YAML.parseDocument(readText(file) ?? "");
+
+  if (doc.errors.length) {
+    throw new Error(`${file} is not valid YAML (${doc.errors[0]!.message.split("\n")[0]}): fix it first`);
+  }
+
+  for (let i = 1; i < parts.length; i++) {
+    const at = doc.getIn(parts.slice(0, i));
+
+    if (at !== undefined && !YAML.isMap(at)) {
+      doc.setIn(parts.slice(0, i), doc.createNode({}));
+    }
+  }
+
+  if (value === undefined) {
+    doc.deleteIn(parts);
+  } else {
+    doc.setIn(parts, value);
+  }
+
+  // Checked before it is written: a bad value saved would stop every command, the fix included.
+  const parsed = ConfigSchema.safeParse(doc.toJS() ?? {});
+
+  if (!parsed.success) {
+    throw new Error(`Not saved: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  }
+
   const write = () => {
-    const file    = scope === "global" ? paths.global.config : paths.project.config;
-    const current = (readYaml<Record<string, unknown>>(file) ?? {}) as Record<string, unknown>;
-    const parts   = key.split(".");
-
-    if (parts.some((p) => !p || !isSafeKey(p))) {
-      throw new Error(`Invalid config key '${key}'`);
-    }
-
-    let node: Record<string, unknown> = current;
-
-    for (const p of parts.slice(0, -1)) {
-      if (typeof node[p] !== "object" || node[p] === null) {
-        node[p] = {};
-      }
-
-      node = node[p] as Record<string, unknown>;
-    }
-
-    node[parts.at(-1)!] = value;
-    writeYaml(file, current);
+    writeText(file, doc.toString());
   };
 
   if (scope === "project") {
@@ -250,6 +268,10 @@ export function initProject(cwd = process.cwd()): { created: string[]; paths: Mu
   const target            = resolvePaths(cwd, { exactRoot: true });
   const created: string[] = [];
 
+  // Files that came with the repository (.claude settings, .mcp.json, workspaces.json, a cloned
+  // .multifox/) are not the user's own, so init does not trust them.
+  const cameWithRepo = hasTrustFiles(target);
+
   const mk = (dir: string) => {
     if (!existsSync(dir)) {
       ensureDir(dir);
@@ -297,13 +319,9 @@ export function initProject(cwd = process.cwd()): { created: string[]; paths: Mu
     }
   }
 
-  // init created .multifox/ just now, so its contents are the user's own. An existing (cloned) one stays as it was,
-  // and so does a project whose .claude/ settings were already there (they came with the repo, not from init).
-  const claudeSettings = ["settings.json", "settings.local.json"].some((f) =>
-    existsSync(join(target.projectRoot, ".claude", f)),
-  );
-
-  if (created.includes(target.project.root) && !claudeSettings) {
+  // init created .multifox/ just now, so its contents are the user's own. A project that already had
+  // files trust covers stays untrusted until the user reviews them.
+  if (created.includes(target.project.root) && !cameWithRepo) {
     trustProject(target);
   }
 

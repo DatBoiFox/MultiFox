@@ -60,7 +60,8 @@ function commandPrefix(command: string): string | undefined {
   const words = cmd.split(/\s+/);
   const first = words[0]!;
 
-  if (/^["']/.test(first)) {
+  // `NODE_ENV=test npm test`: an "always" would cover `NODE_ENV=test <anything>`.
+  if (/^["']/.test(first) || first.includes("=")) {
     return undefined;
   }
 
@@ -69,7 +70,16 @@ function commandPrefix(command: string): string | undefined {
     .replace(/\.(exe|cmd|bat)$/i, "")
     .toLowerCase();
 
-  return SUBCOMMAND_TOOLS.has(base) && words[1] && !words[1].startsWith("-") ? `${first} ${words[1]}` : first;
+  if (!SUBCOMMAND_TOOLS.has(base)) {
+    return first;
+  }
+
+  // `git --version` or `git -C x …` says nothing about which git command comes later: no "always".
+  if (words[1]?.startsWith("-")) {
+    return undefined;
+  }
+
+  return words[1] ? `${first} ${words[1]}` : first;
 }
 
 /** The scope an "always" would grant for this call; undefined when it cannot be narrowed safely. */
@@ -131,7 +141,12 @@ export function scopeCovers(granted: ApprovalScope, wanted: ApprovalScope): bool
   }
 
   if (granted.kind === "edit") {
-    return granted.value === "." || wanted.value === granted.value || wanted.value.startsWith(`${granted.value}/`);
+    // "Anywhere in this folder" is this folder only, not the other working folders (`abs:` scopes).
+    if (granted.value === ".") {
+      return !wanted.value.startsWith("abs:");
+    }
+
+    return wanted.value === granted.value || wanted.value.startsWith(`${granted.value}/`);
   }
 
   return granted.value === wanted.value;

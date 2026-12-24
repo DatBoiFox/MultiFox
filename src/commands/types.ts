@@ -1,5 +1,6 @@
 import type { AgentManager } from "../core/agent-manager";
 import type { Config } from "../config/schema";
+import type { ContextReport } from "../core/context-report";
 
 export type DisplaySettings = Config["display"];
 
@@ -19,6 +20,7 @@ export type View =
   | { kind: "help" }
   | { kind: "workspaces" }
   | { kind: "sandbox" }
+  | { kind: "context"; agentId: string; report: ContextReport; all?: boolean }
   | { kind: "text"; title: string; text: string };
 
 /** One completion for a command argument, e.g. a model name for /model. */
@@ -51,7 +53,7 @@ export interface PickerSpec {
   onSelect(item: Suggestion): Promise<void> | void;
   actions?: PickerAction[];
 
-  /** Fetch fresher entries while the picker is already open (e.g. from a provider's API). */
+  /** Fetch fresher entries while the picker is already open (e.g. from a provider's API). An error is shown as a warning. */
   reload?(): Promise<Suggestion[]>;
 }
 
@@ -82,6 +84,9 @@ export interface FormField {
 
   /** For `choice`: the entries of the list that Enter or a click opens. Any other text can be typed too. */
   choices?(values: Record<string, string>): Suggestion[];
+
+  /** For `choice`: fetch the full list while it is already open (see PickerSpec.reload). */
+  reload?(values: Record<string, string>): Promise<Suggestion[]>;
 }
 
 export interface FormButton {

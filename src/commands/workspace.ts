@@ -160,6 +160,26 @@ export function workspaceEditor(
 }
 
 /** Ask before removing: the confirmation names the folder. */
+/**
+ * Ask before a delete started by one key (`d` in a manager or the Den), so a typed word that
+ * starts with "d" deletes nothing. `run` does the delete and returns the message to show.
+ */
+export function confirmDelete(what: string, run: () => string | Promise<string | void> | void): WizardSpec {
+  return {
+    title: "Delete",
+    steps: [
+      {
+        key:      "ok",
+        prompt:   `Delete ${what}?`,
+        options:  [NO, YES],
+        default:  NO,
+        validate: (v) => ([YES, NO].includes(v) ? undefined : "Pick yes or no"),
+      },
+    ],
+    onDone: (a) => (a.ok === YES ? run() : "Kept"),
+  };
+}
+
 export function confirmRemove(ctx: CommandContext, ws: Workspace): WizardSpec {
   return {
     title: "Remove workspace",
@@ -295,6 +315,13 @@ export const addDirCommand: Command = {
     }
 
     const access = accessFlag(flags);
+
+    // The global list (`additionalDirectories`) has no access level: every folder in it is read-write.
+    if (flags["save-global"] && access === "read-only") {
+      throw new Error(
+        "Folders saved with --save-global are read-write in every project. Use --ro --save to keep a read-only folder in this project's workspaces.json.",
+      );
+    }
 
     const msgs = positional.map((d) =>
       flags["save-global"]

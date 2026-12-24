@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -70,6 +70,14 @@ function localSandbox(mounts: string[] = [dir]) {
     withNodePath: (_bin, argv) => argv,
   });
 }
+
+const until = async (ok: () => boolean) => {
+  for (let i = 0; i < 800 && !ok(); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  expect(ok()).toBe(true);
+};
 
 beforeEach(() => {
   dir      = mkdtempSync(join(tmpdir(), "mfox-th-"));
@@ -168,6 +176,57 @@ describe("tool runner", () => {
     const slow = await run({ command: "sleep 5", timeoutMs: 300 });
 
     expect(slow.timedOut).toBe(true);
+  });
+
+  it.skipIf(!BASH)(
+    "cancelling ends a running command, and only that one",
+    async () => {
+      const h     = host();
+      const abort = new AbortController();
+      const base  = { cwd: dir, shell: BASH!, timeoutMs: 30_000 };
+      const long  = h.shell({ ...base, command: "touch started; sleep 4; touch finished", signal: abort.signal });
+      const other = h.shell({ ...base, command: "sleep 1; echo other" });
+
+      await until(() => existsSync(join(dir, "started")));
+
+      const at = Date.now();
+
+      abort.abort();
+      expect(await long).toMatchObject({ code: null, timedOut: false });
+      expect(Date.now() - at).toBeLessThan(3500);
+      expect((await other).output.trim()).toBe("other");
+      expect((await h.shell({ ...base, command: "echo again" })).output.trim()).toBe("again");
+      expect(spawned).toHaveLength(1); // the same runner throughout
+
+      // The guest is Linux; Windows has no process groups, so the stand-in bash is not fully ended there.
+      if (process.platform !== "win32") {
+        await new Promise((r) => setTimeout(r, 4500));
+        expect(existsSync(join(dir, "finished"))).toBe(false);
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(!BASH)("a command cancelled before it is sent never runs", async () => {
+    const base = { command: "touch ran", cwd: dir, shell: BASH!, timeoutMs: 10_000 };
+
+    for (const h of [host(), localToolHost]) {
+      const r = await h.shell({ ...base, signal: AbortSignal.abort() });
+
+      expect(r).toEqual({ output: "", code: null, timedOut: false });
+    }
+
+    expect(spawned).toHaveLength(0);
+
+    // Cancelled while the runner starts.
+    const abort   = new AbortController();
+    const h       = host();
+    const pending = h.shell({ ...base, signal: abort.signal });
+
+    abort.abort();
+    expect((await pending).code).toBeNull();
+    await h.shell({ ...base, command: "true" });
+    expect(existsSync(join(dir, "ran"))).toBe(false);
   });
 
   it("never runs a host shell like PowerShell inside the sandbox", () => {
@@ -310,14 +369,18 @@ describe("tool host helpers", () => {
       spawn: () => {
         throw new Error("not used");
       },
-      mounts: () => [{ host: "D:\\Projects\\X", readOnly: false }],
+      mounts: () => [{ host: "C:\\Work\\X", readOnly: false }],
       toGuest: (p) =>
-        p.startsWith("D:\\Projects\\X") ? p.replace("D:\\Projects\\X", "/d/Projects/X").replace(/\\/g, "/") : undefined,
-      toHost: (p) => (p.startsWith("/d/") ? `D:\\${p.slice(3).replace(/\//g, "\\")}` : undefined),
+        p.startsWith("C:\\Work\\X") ? p.replace("C:\\Work\\X", "/c/Work/X").replace(/\\/g, "/") : undefined,
+      toHost: (p) => {
+        const m = /^\/([a-z])\/(.*)$/.exec(p);
+
+        return m ? `${m[1]!.toUpperCase()}:\\${m[2]!.replace(/\//g, "\\")}` : undefined;
+      },
     });
 
     if (process.platform === "win32") {
-      expect(h.hostPath("/d/Projects/X/src/a.ts")).toBe("D:\\Projects\\X\\src\\a.ts");
+      expect(h.hostPath("/c/Work/X/src/a.ts")).toBe("C:\\Work\\X\\src\\a.ts");
       expect(h.hostPath("/d/Elsewhere/a.ts")).toBe("/d/Elsewhere/a.ts");
     }
 
@@ -531,6 +594,69 @@ describe("tools route through the tool host", () => {
     expect(second.status).toBe("failed");
     expect(second.steps.a!.output!.summary).toMatch(/sandbox.required/);
   });
+
+  it.skipIf(!BASH)(
+    "cancelling a workflow ends its step, also while the sandbox starts",
+    async () => {
+      env = tempEnv();
+      mkdirSync(join(env.project, ".multifox", "workflows"), { recursive: true });
+      writeFileSync(join(env.project, ".multifox", "workflows", "w.yaml"), 'steps:\n  a:\n    run: "sleep 20"\n');
+
+      const paths = resolvePaths(env.project, { exactRoot: true });
+
+      trustProject(paths);
+
+      const box               = localSandbox([env.project]);
+      const shell             = vi.spyOn(box, "shell");
+      let gate: Promise<void> = Promise.resolve();
+      let notified            = "";
+
+      const engine = new WorkflowEngine(
+        {
+          paths,
+          cwd:      env.project,
+          notify:   (m) => void (notified = m),
+          hasAgent: () => true,
+          hasMode:  () => true,
+          runAgent: async () => ({ text: "", agent: "" }),
+          toolHost: async () => {
+            await gate;
+
+            // The guest's /bin/sh, wherever bash is on this machine.
+            box.shellFor = () => BASH!;
+
+            return box;
+          },
+        },
+        { persist: false },
+      );
+
+      hosts.push(box);
+
+      const run = engine.start("w");
+
+      await until(() => spawned.length > 0);
+      await new Promise((r) => setTimeout(r, 300));
+      await engine.cancel(run.id);
+      await until(() => !engine.isActive(run.id));
+      expect(run.status).toBe("cancelled");
+      expect(notified).toContain("cancelled");
+      expect(shell).toHaveBeenCalledTimes(1);
+
+      let open = () => {};
+
+      gate = new Promise<void>((r) => (open = r));
+
+      const second = engine.start("w");
+
+      await engine.cancel(second.id);
+      open();
+      await until(() => !engine.isActive(second.id));
+      expect(second.status).toBe("cancelled");
+      expect(shell).toHaveBeenCalledTimes(1);
+    },
+    20_000,
+  );
 
   it("the local host is the default and keeps the host shell", () => {
     expect(localToolHost.shellFor("pwsh", "agent")).toBe("pwsh");

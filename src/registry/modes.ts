@@ -3,7 +3,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { ModeDefSchema, type ModeDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
+import { checkItemName, readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
 import { preservingTrust, projectTrusted } from "../config/trust";
 import type { Scope } from "./agents";
 
@@ -220,6 +220,8 @@ export function saveMode(
 }
 
 export function removeMode(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {
+  checkItemName("mode", name);
+
   const file = join(dirFor(paths, scope), `${name}.md`);
 
   if (!existsSync(file)) {

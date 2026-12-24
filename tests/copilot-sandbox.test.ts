@@ -15,6 +15,13 @@ import type { ExecOptions, SandboxProcess } from "../src/sandbox/backend";
 import type { ProviderContext } from "../src/providers/provider";
 
 const clientOptions: any[] = [];
+
+/** The runtime's own context breakdown; null until it has one. */
+let attribution: object | null = null;
+
+/** Whether the runtime has built its prompt and tools, which it does on its own only for a message. */
+let ready = false;
+let mcpList: object[] = [];
 const sessions: Array<{ how: "create" | "resume"; id?: string; cfg: any; listener?: (e: unknown) => void }> = [];
 
 vi.mock("@github/copilot-sdk", () => ({
@@ -41,6 +48,23 @@ vi.mock("@github/copilot-sdk", () => ({
         on:         (fn: (e: unknown) => void) => ((entry.listener = fn), () => {}),
         send:       async () => {},
         disconnect: async () => {},
+        rpc: {
+          metadata: { getContextAttribution: async () => ({ contextAttribution: ready ? attribution : null }) },
+          tools:    { initializeAndValidate: async () => ((ready = true), {}) },
+          mcp: {
+            list: async () => {
+              const servers = mcpList;
+
+              // a server that was still connecting is connected the next time
+              mcpList = mcpList.map((s: any) => (s.status === "pending" ? { ...s, status: "connected" } : s));
+
+              return { servers };
+            },
+            getToolTokenBreakdown: async () => ({
+              servers: [{ serverName: "docs", totalTokens: 1000, tools: [{ deferred: false }, { deferred: true }] }],
+            }),
+          },
+        },
       };
     }
 
@@ -64,12 +88,15 @@ afterEach(async () => {
   await shutdownCopilot();
   clientOptions.length = 0;
   sessions.length      = 0;
+  attribution          = null;
+  ready                = false;
+  mcpList              = [];
   vi.unstubAllEnvs();
 });
 
 const win  = process.platform === "win32";
-const ROOT = win ? "D:\\Projects\\App" : "/home/me/app";
-const G    = win ? "/d/Projects/App" : "/home/me/app";
+const ROOT = win ? "C:\\Work\\App" : "/home/me/app";
+const G    = win ? "/c/Work/App" : "/home/me/app";
 
 const RUNTIME =
   "/home/agent/.local/mfox/copilot/node_modules/@github/copilot-sdk-linux-x64/prebuilds/linux-x64/copilot-runtime";
@@ -189,7 +216,7 @@ describe("Copilot in the sandbox: runtime command", () => {
 
 describe("Copilot in the sandbox: paths", () => {
   it("maps local MCP servers to guest paths and leaves remote ones alone", () => {
-    const tool = win ? "D:\\Projects\\App\\tools\\mcp.js" : "/home/me/app/tools/mcp.js";
+    const tool = win ? "C:\\Work\\App\\tools\\mcp.js" : "/home/me/app/tools/mcp.js";
 
     const out = guestCopilotMcp(
       {
@@ -399,6 +426,103 @@ describe("Copilot replies", () => {
     ]);
 
     expect(thinking).toEqual(["Try 7. ", "Whole block.", "Only in the message."]);
+  });
+
+  it("gives Copilot's own breakdown before the first message, and MultiFox's share when the runtime has none", async () => {
+    const session = await open(
+      ctx({
+        systemPrompt: "x".repeat(400),
+        tools:        [{ name: "list_agents", description: "", shape: {}, handler: async () => "" }],
+        mcpServers:   { docs: { command: "node" } } as never,
+      }),
+    );
+
+    const early = await session.contextInfo!();
+
+    expect(sessions).toHaveLength(1);
+    expect(early).toMatchObject({ estimated: true, note: expect.stringContaining("after the first message") });
+    expect(early.parts[0]).toEqual({ label: "MultiFox system prompt", tokens: 100 });
+    expect(early.total).toBe(early.parts.reduce((n, p) => n + p.tokens, 0));
+
+    // idle and without a breakdown: the runtime has to be asked to build its prompt first
+    sessions[0]!.listener!({ type: "session.idle", data: {} });
+    ready = false;
+
+    mcpList = [
+      { name: "docs", status: "pending" },
+      { name: "gh", status: "failed", error: "no token" },
+    ];
+
+    attribution = {
+      totalTokens:         9000,
+      limit:               128_000,
+      compactionThreshold: 100_000,
+      categories: {
+        systemPrompt:       2000,
+        customInstructions: 0,
+        systemTools:        5000,
+        mcpTools:           1000,
+        messages:           1000,
+        freeSpace:          1,
+        buffer:             6000,
+      },
+      entries: [
+        { kind: "toolDefinition", id: "toolDefinition:view", label: "view", tokens: 300 },
+        { kind: "toolDefinition", id: "toolDefinition:list_agents", label: "list_agents", tokens: 60 },
+        { kind: "skill", id: "skill:tmux", label: "tmux", tokens: 70 },
+      ],
+    };
+
+    const own = await session.contextInfo!();
+
+    expect(own).toMatchObject({ total: 9000, window: 128_000, compactsAt: 100_000, estimated: false });
+    expect(own.parts.map((p) => p.label)).toEqual(["System prompt", "System tools", "MCP tools", "Messages"]);
+
+    expect(own.mcp).toEqual([
+      { name: "docs", status: "connected", error: undefined, tools: 2, loaded: 1, tokens: 1000 },
+      { name: "gh", status: "failed", error: "no token" },
+      { name: "multifox (built in)", status: "connected", tools: 1, loaded: 1, tokens: 60 },
+    ]);
+
+    expect(own.lists![0]!.items).toEqual([{ name: "tmux", tokens: 70 }]);
+  });
+
+  it("reports its context size, window and MCP server states", async () => {
+    const emitted: any[] = [];
+
+    const session = await open(
+      ctx({
+        emit:       (e) => emitted.push(e),
+        mcpServers: { docs: { command: "node" }, slow: { command: "node" } } as never,
+      }),
+    );
+
+    await vi.waitFor(() => expect(sessions[0]!.listener).toBeDefined());
+
+    const usage = { currentTokens: 9000, tokenLimit: 128_000, systemTokens: 2000, toolDefinitionsTokens: 6000 };
+
+    for (const e of [
+      { type: "session.mcp_servers_loaded", data: { servers: [{ name: "docs", status: "pending" }] } },
+      { type: "session.mcp_server_status_changed", data: { serverName: "docs", status: "connected" } },
+      { type: "session.usage_info", data: { ...usage, conversationTokens: 1000 } },
+
+      // a subagent's own context does not count
+      { type: "session.usage_info", agentId: "sub", data: { currentTokens: 5, tokenLimit: 10 } },
+    ]) {
+      sessions[0]!.listener!(e);
+    }
+
+    expect(emitted.filter((e) => e.type === "context")).toEqual([{ type: "context", tokens: 9000, window: 128_000 }]);
+
+    expect(await session.contextInfo!()).toMatchObject({
+      total:  9000,
+      window: 128_000,
+      parts:  [{ tokens: 2000 }, { tokens: 6000 }, { tokens: 1000 }],
+      mcp: [
+        { name: "docs", status: "connected" },
+        { name: "slow", status: "unknown" },
+      ],
+    });
   });
 
   it("shows what the agent is doing, warnings, compaction and subagents", async () => {

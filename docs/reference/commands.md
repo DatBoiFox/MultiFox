@@ -9,13 +9,19 @@ Type these in the prompt. Anything without a leading `/` goes to the agent in th
 
 `/new [agent|provider[:model]] [--provider p] [--model m] [--name x] [--purpose text] [--group g] [--mode m] [--worktree] [prompt]`
 
-Start an agent in a new window. /new or /new lead opens a form (name, provider, model, purpose; Save as agent keeps it); with a message or --flags it starts at once Aliases: `/n`, `/spawn`.
+Start an agent in a new window. /new or /new lead opens a form (name, provider, model, purpose; Save as agent keeps it); with a message or --flags it starts at once. Aliases: `/n`, `/spawn`.
 
 ### /clear
 
 `/clear [agent]`
 
 Start a fresh conversation with the same agent: empty window, no memory of before (/new starts another agent instead) Aliases: `/reset`.
+
+### /context
+
+`/context [agent] [all]`
+
+What fills an agent's context window: system prompt, tools, messages, MCP servers and their state (all: every skill, memory file and server) Aliases: `/ctx`.
 
 ### /compact
 
@@ -27,13 +33,13 @@ Summarize the older part of the conversation to free context (the ctx chip in th
 
 `/handoff [agent]`
 
-Summarize the conversation, start it fresh, and carry only the summary over into the new one
+Summarize the conversation, start it fresh, and carry only the summary over into the new one.
 
 ### /open
 
 `/open <agent>`
 
-Open (or switch to) an agent's window Aliases: `/o`, `/win`.
+Open (or switch to) an agent's window. Aliases: `/o`, `/win`.
 
 Run without an argument it opens a picker.
 
@@ -41,7 +47,7 @@ Run without an argument it opens a picker.
 
 `/close [agent]`
 
-Leave an agent's window. The agent keeps running (see the rail or /status); use /kill to stop it
+Leave an agent's window. The agent keeps running (see the rail or /status); use /kill to stop it.
 
 ### /rename
 
@@ -53,13 +59,13 @@ Rename an agent (the active one if none is given)
 
 `/purpose [agent] <text> | /purpose [agent] --clear`
 
-Say what an agent is for; shown in the rail and its window, and told to the agent
+Say what an agent is for; shown in the rail and its window, and told to the agent.
 
 ### /group
 
 `/group <name|none> [agent]`
 
-Put an agent in a group for the rail (helpers it starts join it too); none removes it
+Put an agent in a group for the rail (helpers it starts join it too); none removes it.
 
 ### /groupby
 
@@ -73,7 +79,7 @@ Run without an argument it opens a picker.
 
 `/thinking [collapsed|expanded|hidden] | /thinking progress <on|off>`
 
-Show model thinking and progress notes (retries, compaction, subagents) or hide them; saved globally
+Show model thinking and progress notes (retries, compaction, subagents) or hide them; saved globally.
 
 Run without an argument it opens a picker.
 
@@ -81,25 +87,25 @@ Run without an argument it opens a picker.
 
 `/pin [agent]`
 
-Keep an agent at the top of the rail
+Keep an agent at the top of the rail.
 
 ### /unpin
 
 `/unpin [agent]`
 
-Remove an agent from the pinned section
+Remove an agent from the pinned section.
 
 ### /archive
 
 `/archive [agent] [--idle]`
 
-Move an agent (and its team) out of the way without stopping it; --idle archives every idle top-level agent
+Move an agent (and its team) out of the way without stopping it; --idle archives every idle top-level agent.
 
 ### /unarchive
 
 `/unarchive <agent|--all>`
 
-Bring an archived agent back into the rail
+Bring an archived agent back into the rail.
 
 Run without an argument it opens a picker.
 
@@ -107,7 +113,7 @@ Run without an argument it opens a picker.
 
 `/model [model|alias] [--default] | refresh | fav [model]`
 
-Switch the active agent's model (no name: pick from a list). --default sets the model new agents start with Aliases: `/m`.
+Switch the active agent's model (no name: pick from a list). --default sets the model new agents start with. Aliases: `/m`.
 
 Run without an argument it opens a picker.
 
@@ -115,7 +121,7 @@ Run without an argument it opens a picker.
 
 `/mode [name|off] | list | show <name> | new | rm <name> [--global]`
 
-Set the mode of the active agent: plan, research, build, guided, review or your own (.multifox/modes/*.md). Shift+Tab cycles
+Set the mode of the active agent: plan, research, build, guided, review or your own (.multifox/modes/*.md). Shift+Tab cycles.
 
 Run without an argument it opens a picker.
 
@@ -123,7 +129,7 @@ Run without an argument it opens a picker.
 
 `/rewind [turn] [agent]`
 
-Go back in the conversation: drop a turn and everything after it and carry on from what came before (no number = pick from a list). Files the agent changed are not reverted Aliases: `/undo`.
+Go back in the conversation: drop a turn and everything after it and carry on from what came before (no number = pick from a list). Files the agent changed are not reverted. Aliases: `/undo`.
 
 Run without an argument it opens a picker.
 
@@ -131,7 +137,7 @@ Run without an argument it opens a picker.
 
 `/branch [turn] [agent] [--name x]`
 
-Start a second agent from this conversation (up to before a turn, or all of it) to try another approach. The original is untouched Aliases: `/fork`.
+Start a second agent from this conversation (up to before a turn, or all of it) to try another approach. The original is untouched. Aliases: `/fork`.
 
 ### /stop
 
@@ -149,13 +155,13 @@ Stop an agent and close its window (releases its locks and tasks)
 
 `/status`
 
-Status board: every agent, what it is doing, progress and time Aliases: `/s`, `/ps`.
+Status board: every agent, what it is doing, progress and time. Aliases: `/s`, `/ps`.
 
 ### /home
 
 `/home`
 
-Go to the home screen
+Go to the home screen.
 
 ### /allow
 
@@ -189,19 +195,19 @@ Message an agent through the bus (wakes it if idle) Aliases: `/msg`.
 
 `/broadcast <message>`
 
-Message every agent Aliases: `/all`.
+Message every agent. Aliases: `/all`.
 
 ### /delegate
 
 `/delegate <agent|provider[:model]> [--worktree] <task>`
 
-Hand a task to a new helper agent (child of the active window's agent) and track it on the task board
+Hand a task to a new helper agent (child of the active window's agent) and track it on the task board.
 
 ### /tasks
 
 `/tasks [add <title> | done <id> | rm <id>]`
 
-Shared task board Aliases: `/t`.
+Shared task board. Aliases: `/t`.
 
 ### /locks
 
@@ -213,13 +219,13 @@ Show file locks held by agents (or force-release one)
 
 `/diff <agent>`
 
-Show the changes in an agent's git worktree
+Show the changes in an agent's git worktree.
 
 ### /merge
 
 `/merge <agent> [--cleanup]`
 
-Commit and merge an agent's worktree branch into the main branch
+Commit and merge an agent's worktree branch into the main branch.
 
 ## Manage
 
@@ -227,37 +233,37 @@ Commit and merge an agent's worktree branch into the main branch
 
 `/den [add | test <name> | refresh [name] | live <name> on|off | show <name> | default <name> | logout <name> | rm <name>]`
 
-Providers dashboard: connected models, usage limits and resets; connect Claude, Copilot, OpenAI, OpenRouter, Ollama or any BYOM Aliases: `/providers`, `/provider`.
+Providers dashboard: connected models, usage limits and resets; connect Claude, Copilot, OpenAI, OpenRouter, Ollama or any BYOM. Aliases: `/providers`, `/provider`.
 
 ### /agents
 
 `/agents [new | import | show <name> | rm <name> [--global]]`
 
-Agent definitions (templates): list, create, import from .claude/agents, inspect, remove
+Agent definitions (templates): list, create, import from .claude/agents, inspect, remove.
 
 ### /skills
 
 `/skills [new | import | show <name> | rm <name> [--global]]`
 
-Skills (SKILL.md instructions attached to agents); import copies .claude/skills
+Skills (SKILL.md instructions attached to agents); import copies .claude/skills.
 
 ### /tools
 
 `/tools [new | show <name> | rm <name> [--global]]`
 
-Custom tools agents can call: YAML shell commands and script modules in .multifox/tools/
+Custom tools agents can call: YAML shell commands and script modules in .multifox/tools/.
 
 ### /mcp
 
 `/mcp [add | rm <name> | enable <name> | disable <name> [--global]]`
 
-MCP servers available to agents
+MCP servers available to agents.
 
 ### /login
 
 `/login [claude|copilot]`
 
-Sign in to a provider: official CLI login (claude, copilot, gh) or a pasted token
+Sign in to a provider: official CLI login (claude, copilot, gh) or a pasted token.
 
 Run without an argument it opens a picker.
 
@@ -265,7 +271,7 @@ Run without an argument it opens a picker.
 
 `/logout [claude|copilot]`
 
-Sign out of a provider
+Sign out of a provider.
 
 Run without an argument it opens a picker.
 
@@ -273,7 +279,7 @@ Run without an argument it opens a picker.
 
 `/accounts`
 
-Logins per provider: status, expiry, re-login and logout
+Logins per provider: status, expiry, re-login and logout.
 
 Run without an argument it opens a picker.
 
@@ -287,19 +293,19 @@ Show merged config, or set a value (e.g. /config defaultProvider copilot)
 
 `/trust [revoke]`
 
-Trust this project's .multifox config (MCP servers, providers, agent permissions). Re-needed after outside edits
+Trust this project's .multifox config (MCP servers, providers, agent permissions). Re-needed after outside edits.
 
 ### /workspace
 
 `/workspace [list | add <path> | remove <ws> | edit <ws> | migrate]`
 
-The folders agents may use (.multifox/workspaces.json): add, remove, edit, read-only or read-write Aliases: `/workspaces`, `/ws`.
+The folders agents may use (.multifox/workspaces.json): add, remove, edit, read-only or read-write. Aliases: `/workspaces`, `/ws`.
 
 ### /sandbox
 
 `/sandbox [status | on | off | start | stop | restart | rebuild | rm | shell | check] [--yes]`
 
-The project's sandbox (sbx microVM or Docker container): state, folders, start/stop/rebuild, shell, sandbox mode on/off Aliases: `/sbx`.
+The project's sandbox (sbx microVM or Docker container): state, folders, start/stop/rebuild, shell, sandbox mode on/off. Aliases: `/sbx`.
 
 ### /add-dir
 
@@ -331,10 +337,10 @@ Create .multifox/ in this directory (config, agents, skills, mcp.json)
 
 `/help [topic]`
 
-Commands and keyboard shortcuts; /help <command|guide|question> explains one Aliases: `/h`, `/?`.
+Commands and keyboard shortcuts; /help <command|guide|question> explains one. Aliases: `/h`, `/?`.
 
 ### /quit
 
 `/quit`
 
-Stop all agents and exit Aliases: `/exit`, `/q`.
+Stop all agents and exit. Aliases: `/exit`, `/q`.

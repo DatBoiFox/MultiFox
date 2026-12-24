@@ -45,18 +45,25 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
 
   const task = manager.board.create(args.title, { description: args.prompt, createdBy: lead.id });
 
-  const helper = await manager.spawn({
-    agent:     args.agent ?? "coder",
-    provider:  args.provider,
-    model:     args.model,
-    workspace: args.workspace,
-    parentId:  lead.id,
-    role:      "helper",
+  const helper = await manager
+    .spawn({
+      agent:     args.agent ?? "coder",
+      provider:  args.provider,
+      model:     args.model,
+      workspace: args.workspace,
+      parentId:  lead.id,
+      role:      "helper",
 
-    // The helper works under the lead's mode and can never get more freedom than the lead has now.
-    mode:    lead.mode?.name,
-    ceiling: lead.permissions,
-  });
+      // The helper works under the lead's mode and can never get more freedom than the lead has now.
+      mode:    lead.mode?.name,
+      ceiling: lead.permissions,
+    })
+    .catch((err: unknown) => {
+      // The helper never started, so its task goes too.
+      manager.board.remove(task.id);
+
+      throw err;
+    });
 
   manager.board.claim(task.id, helper.id);
   helper.taskId = task.id;
@@ -88,9 +95,19 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
   }
 
   lead.setState("waiting", `waiting for ${helper.name}`);
+  lead.waitingOn = helper.id;
 
-  const result = await helper.waitForIdle();
-  const t      = manager.board.get(task.id);
+  let result: string | undefined;
+
+  try {
+    result = await helper.waitForIdle();
+  } finally {
+    lead.waitingOn = undefined;
+  }
+
+  const t = manager.board.get(task.id);
+
+  lead.capTurn(helper.permissions, helper.name);
 
   if (t && t.status !== "done" && t.status !== "failed") {
     manager.board.complete(task.id, result?.slice(0, 2000));
@@ -175,11 +192,16 @@ export async function spawnSubagent(manager: AgentManager, parent: AgentRuntime,
 
   let result: string | undefined;
 
+  parent.waitingOn = child.id;
+
   try {
     result = await child.waitForIdle();
   } finally {
+    parent.waitingOn = undefined;
     parent.setState("thinking");
   }
+
+  parent.capTurn(child.permissions, child.name);
 
   const text = (result ?? "").trim();
 

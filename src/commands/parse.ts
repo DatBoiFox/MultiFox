@@ -68,3 +68,46 @@ export function stripFlags(text: string, valueFlags: string[] = []): string {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/**
+ * The `--flags` at the start of `text`, and the text after them exactly as typed. Flags end at the
+ * first word that is not one (or at a lone `--`), so a prompt that mentions `--dry-run` or
+ * `--model` keeps every word and sets nothing.
+ */
+export function splitLeadingFlags(
+  text: string,
+  valueFlags: string[] = [],
+): { flags: Record<string, string | true>; text: string } {
+  const flags: Record<string, string | true> = {};
+  let s = text.trimStart();
+
+  for (;;) {
+    if (/^--(\s|$)/.test(s)) {
+      s = s.slice(2).trimStart();
+      break;
+    }
+
+    const m = /^--([\w-]+)(?:=("[^"]*"|'[^']*'|\S*))?(?=\s|$)/.exec(s);
+
+    if (!m) {
+      break;
+    }
+
+    s = s.slice(m[0].length).trimStart();
+
+    const name = m[1]!;
+
+    if (m[2] !== undefined) {
+      flags[name] = m[2].replace(/^(["'])(.*)\1$/, "$2");
+    } else if (valueFlags.includes(name)) {
+      const v = /^("[^"]*"|'[^']*'|\S+)/.exec(s);
+
+      flags[name] = v ? v[0].replace(/^(["'])(.*)\1$/, "$2") : true;
+      s           = v ? s.slice(v[0].length).trimStart() : s;
+    } else {
+      flags[name] = true;
+    }
+  }
+
+  return { flags, text: s.trim() };
+}

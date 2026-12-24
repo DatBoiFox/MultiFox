@@ -1,6 +1,7 @@
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { builtinModules, createRequire } from "node:module";
 import YAML from "yaml";
 import { z, type ZodRawShape } from "zod";
 import type { MultiFoxPaths } from "../config/paths";
@@ -9,9 +10,9 @@ import { projectTrusted, projectTrustedNow, preservingTrust } from "../config/tr
 import { HARNESS_TOOLS } from "../providers/policy";
 import { formatShell } from "../providers/builtin-tools";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
-import { readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
+import { checkItemName, readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
 import { zodIssues } from "./frontmatter";
-import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
+import { renderWithEnv, type Rendered } from "../core/shell-args";
 import type { BashSettings } from "../core/env";
 import type { Scope } from "./agents";
 
@@ -85,7 +86,18 @@ function loadDir(dir: string, scope: Scope): Loaded {
       continue;
     }
 
-    if (statSync(full).isDirectory()) {
+    // A dangling link or an unreadable entry is skipped, not a reason for every spawn to fail.
+    let isDir: boolean;
+
+    try {
+      isDir = statSync(full).isDirectory();
+    } catch {
+      out.problems.push(`${scope} tool ${file}: cannot be read (a broken link?)`);
+
+      continue;
+    }
+
+    if (isDir) {
       continue;
     }
 
@@ -193,25 +205,6 @@ export function toolProblems(paths: MultiFoxPaths): string[] {
   return out;
 }
 
-/**
- * Quote one value for the shell that will run the command (for display and for callers that must
- * inline a value; tool commands pass values as environment variables, see renderCommand).
- * PowerShell also ends a '…' string at the typographic single quotes, so those are doubled too.
- */
-export function quoteArg(value: string, shell?: string): string {
-  const kind = shellKind(shell);
-
-  if (kind === "powershell") {
-    return `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
-  }
-
-  if (kind === "cmd") {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 function shapeOf(args: NonNullable<ToolDef["args"]>): ZodRawShape {
   const shape: Record<string, z.ZodTypeAny> = {};
 
@@ -278,26 +271,49 @@ function shellTool(def: ToolDef, ctx: CustomToolContext): PortableTool {
     description: def.description,
     shape:       shapeOf(def.args ?? {}),
     custom:      true,
-    async handler(input) {
+    async handler(input, signal) {
       // Rendered for the shell that runs it: in the sandbox that is bash, whatever the host uses.
       const shell            = host.shellFor(ctx.bash.shell, "agent");
       const { command, env } = renderCommand(def, input ?? {}, shell);
       const timeoutMs        = def.timeoutMs ?? ctx.bash.timeoutMs;
 
       return formatShell(
-        await host.shell({ command, cwd: ctx.cwd, shell, timeoutMs, bash: ctx.bash, extra: env }),
+        await host.shell({ command, cwd: ctx.cwd, shell, timeoutMs, bash: ctx.bash, extra: env, signal }),
         timeoutMs,
       );
     },
   };
 }
 
+/** The file a relative import names: as written, or with one of the script extensions or `/index`. */
+function importedFile(abs: string): string | undefined {
+  const tries = [abs, ...SCRIPT_EXTS.map((e) => `${abs}${e}`), ...SCRIPT_EXTS.map((e) => join(abs, `index${e}`))];
+
+  return tries.find((p) => {
+    try {
+      return statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+const SCRIPT_EXTS = [".ts", ".mts", ".mjs", ".js", ".cjs"];
+
 /**
- * A project script tool may only import packages and files inside `.multifox/tools/`: trust pins
- * those, while a file elsewhere in the repo can be edited by an agent and would then run inside
- * MultiFox the next time tools load. Imports built at run time cannot be checked, so they are refused.
+ * A project script tool may only import files and packages inside `.multifox/tools/` (and Node's
+ * built-in modules): trust pins those, while a file elsewhere in the repo (its `node_modules`
+ * included) can be edited by an agent and would then run inside MultiFox the next time tools load.
+ * Files it imports are checked the same way, all the way down. Imports built at run time cannot be
+ * checked, so they are refused.
  */
-export function outsideImports(file: string, toolsRoot: string): string[] {
+export function outsideImports(file: string, toolsRoot: string, seen = new Set<string>()): string[] {
+  if (seen.has(file)) {
+    return [];
+  }
+
+  seen.add(file);
+
   const text          = readText(file) ?? "";
   const bad: string[] = [];
 
@@ -314,7 +330,12 @@ export function outsideImports(file: string, toolsRoot: string): string[] {
     }
 
     if (!/^(file:|\.|[\\/]|[a-z]:[\\/])/i.test(target)) {
-      continue; // a package or node: builtin
+      // A package: Node's own, or one installed under the tools folder (pinned by trust).
+      if (!packageInside(target, file, toolsRoot)) {
+        bad.push(target);
+      }
+
+      continue;
     }
 
     let abs: string;
@@ -335,6 +356,15 @@ export function outsideImports(file: string, toolsRoot: string): string[] {
 
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
       bad.push(target);
+
+      continue;
+    }
+
+    // What that file imports counts too.
+    const next = importedFile(abs);
+
+    if (next && SCRIPT_EXT.test(next)) {
+      bad.push(...outsideImports(next, toolsRoot, seen));
     }
   }
 
@@ -346,13 +376,31 @@ export function outsideImports(file: string, toolsRoot: string): string[] {
   return bad;
 }
 
+/** Whether a package import is a Node built-in or resolves to a file inside the tools folder. */
+function packageInside(name: string, from: string, toolsRoot: string): boolean {
+  const bare = name.replace(/^node:/, "");
+
+  if (name.startsWith("node:") || builtinModules.includes(bare.split("/")[0]!)) {
+    return true;
+  }
+
+  try {
+    const at  = createRequire(from).resolve(name);
+    const rel = relative(toolsRoot, at);
+
+    return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+  } catch {
+    return false; // not found from there (or ESM-only without a require entry): refused
+  }
+}
+
 async function scriptTool(def: ToolDef, ctx: CustomToolContext, toolsRoot?: string): Promise<PortableTool> {
   if (toolsRoot) {
     const bad = outsideImports(def.file, toolsRoot);
 
     if (bad.length) {
       throw new Error(
-        `imports from outside .multifox/tools/ are not allowed (${bad.join(", ")}): copy the module into the tools folder`,
+        `imports from outside .multifox/tools/ are not allowed (${bad.join(", ")}): copy the module into the tools folder, or install the package there (.multifox/tools/node_modules)`,
       );
     }
   }
@@ -456,6 +504,8 @@ export function saveShellTool(
 }
 
 export function removeTool(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {
+  checkItemName("tool", name);
+
   const write = () => {
     let removed = false;
 

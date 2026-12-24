@@ -1,5 +1,5 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import YAML from "yaml";
 
 export function ensureDir(dir: string): void {
@@ -73,11 +73,6 @@ export function isSafeKey(key: string): boolean {
   return !UNSAFE_KEYS.has(key);
 }
 
-/** An object without a prototype: a lookup map that `__proto__` and friends cannot escape. */
-export function nullObject<T = unknown>(): Record<string, T> {
-  return Object.create(null) as Record<string, T>;
-}
-
 /** Deep copy of parsed data (JSON/YAML) with every unsafe key removed. */
 export function stripUnsafeKeys<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -126,4 +121,32 @@ export function deepMerge<T>(base: T, over: unknown): T {
 
 function isPlain(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Names of agents, skills, tools, modes and workflows become file or folder names. Refuse anything
+ * that could point elsewhere (`..`, separators, drive letters) before a file is removed or written.
+ */
+export function checkItemName(kind: string, name: string): void {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+    throw new Error(`Invalid ${kind} name '${name}': use 1-64 letters, digits, - and _`);
+  }
+}
+
+/**
+ * Make sure a runtime-state folder in a project ignores itself in git (`.gitignore` with `*`), so
+ * what MultiFox writes there (rail layout, tasks, locks, runs) never shows up as a change to commit,
+ * also in a project that never ran `multifox init`.
+ */
+export function selfIgnoringDir(dir: string): void {
+  const ignore = join(dir, ".gitignore");
+
+  if (!existsSync(ignore)) {
+    try {
+      ensureDir(dir);
+      writeFileSync(ignore, "# MultiFox runtime state\n*\n");
+    } catch {
+      // read-only or not ours: nothing to do
+    }
+  }
 }

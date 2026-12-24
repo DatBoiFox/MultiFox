@@ -4,9 +4,9 @@ import alignAssignments from "./eslint-rules/align-assignments.js";
 import alignProperties from "./eslint-rules/align-properties.js";
 
 /**
- * Layout rules only. Prettier wraps long lines; these add what Prettier does not do:
- * braces on every block, blank lines around blocks and before returns, and aligned values.
- * `npm run format` runs both in the right order.
+ * typescript-eslint's recommended rules, plus layout rules. Prettier wraps long lines; the layout
+ * rules add what Prettier does not do: braces on every block, blank lines around blocks and
+ * before returns, and aligned values. `npm run format` runs both in the right order.
  */
 
 /** The code has a few `react-hooks` disable comments; this keeps them valid without the plugin. */
@@ -18,6 +18,29 @@ const blocks = ["block-like", "if", "for", "while", "do", "switch", "try"];
 
 export default [
   { ignores: ["dist/", "node_modules/", "coverage/", ".multifox/"] },
+  ...tseslint.configs.recommended.map((c) => ({ ...c, files: ["**/*.{ts,tsx}"] })),
+  {
+    files: ["**/*.{ts,tsx}"],
+    rules: {
+      // `_name` marks a value that is left out on purpose (destructuring, unused arguments).
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        {
+          argsIgnorePattern:              "^_",
+          varsIgnorePattern:              "^_",
+          destructuredArrayIgnorePattern: "^_",
+          caughtErrors:                   "none",
+          ignoreRestSiblings:             true,
+        },
+      ],
+
+      // `const self = this` for getters in object literals that must read the instance.
+      "@typescript-eslint/no-this-alias": ["error", { allowedNames: ["self", "mgr"] }],
+    },
+  },
+
+  // Test doubles stand in for SDK objects whose full types do not matter there.
+  { files: ["tests/**"], rules: { "@typescript-eslint/no-explicit-any": "off" } },
   {
     files: ["**/*.{ts,tsx,js}"],
     languageOptions: {

@@ -38,9 +38,15 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
       close() {},
       interrupt:       async () => {},
       supportedModels: async () => supportedModels(),
+      getContextUsage: async () => contextUsage,
+      mcpServerStatus: async () => mcpServers,
     };
   },
 }));
+
+/** What the mocked Claude Code answers to getContextUsage() and mcpServerStatus(). */
+let contextUsage: object = {};
+let mcpServers: object[] = [];
 
 /** Messages the mocked Claude Code sends for a turn. */
 let replay: unknown[] = [];
@@ -58,8 +64,8 @@ afterEach(() => {
 });
 
 const win  = process.platform === "win32";
-const ROOT = win ? "D:\\Projects\\App" : "/home/me/app";
-const G    = win ? "/d/Projects/App" : "/home/me/app";
+const ROOT = win ? "C:\\Work\\App" : "/home/me/app";
+const G    = win ? "/c/Work/App" : "/home/me/app";
 
 /** A fake sandbox whose only folder is `root`. */
 function fakeHost(root: string, spawned: Array<{ argv: string[]; opts?: ExecOptions; proc: SandboxProcess }> = []) {
@@ -264,8 +270,15 @@ describe("Claude in the sandbox: spawner", () => {
     expect(argv.slice(-4)).toEqual(["claude", "--output-format", "stream-json", `--add-dir=${G}/lib`]);
     expect(argv).toContain("/home/agent/.local/mfox/node/bin");
     expect(opts?.cwd).toBe(G);
-    expect(opts?.hostEnv).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "tok" });
-    expect(opts?.env).toEqual(["CLAUDE_CODE_ENTRYPOINT=sdk-ts", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1"]);
+
+    // Every value goes by name (never on the sbx command line); the login is among them.
+    expect(opts?.hostEnv).toEqual({
+      CLAUDE_CODE_ENTRYPOINT:           "sdk-ts",
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+      CLAUDE_CODE_OAUTH_TOKEN:          "tok",
+    });
+
+    expect(opts?.env ?? []).toEqual([]);
 
     const exit = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
 
@@ -475,8 +488,10 @@ describe("Claude progress in the transcript", () => {
     const events: any[]     = [];
     const notices: string[] = [];
 
-    env    = tempEnv();
-    replay = messages;
+    env = tempEnv();
+
+    // Claude Code ends every turn with a result; a stream that just stops is a crash.
+    replay = [...messages, { type: "result", subtype: "success", result: "", usage: {} }];
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "token-for-tests-0001");
 
     const session = await claudeAdapter.createSession({
@@ -521,6 +536,82 @@ describe("Claude progress in the transcript", () => {
     expect(options.extraArgs).toEqual({ "thinking-display": "summarized" });
     expect(events.filter((e) => e.type === "thinking").map((e) => e.text)).toEqual(["Check divisors."]);
     expect(events.filter((e) => e.type === "text").map((e) => e.text)).toEqual(["Prime."]);
+  });
+
+  it("answers /context with Claude Code's own figures and MCP server states", async () => {
+    env = tempEnv();
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "token-for-tests-0001");
+
+    // Answers once there is a message, and stays open after the turn, as the real one does.
+    replay = (async function* () {
+      await new Promise((r) => setTimeout(r, 50));
+      yield { type: "result", subtype: "success", result: "", usage: {} };
+      await new Promise(() => undefined);
+    })() as never;
+
+    contextUsage = {
+      categories: [
+        { name: "System prompt", tokens: 3000, kind: "used" },
+        { name: "MCP tools", tokens: 700, kind: "used" },
+        { name: "MCP tools (deferred)", tokens: 9000, kind: "deferred" },
+        { name: "Free space", tokens: 150_000, kind: "free" },
+        { name: "Autocompact buffer", tokens: 33_000, kind: "buffer" },
+      ],
+      totalTokens:          3700,
+      maxTokens:            200_000,
+      isAutoCompactEnabled: true,
+      autoCompactThreshold: 160_000,
+      memoryFiles:          [{ path: "AGENTS.md", type: "Project", tokens: 400 }],
+      agents:               [],
+      mcpTools: [
+        { name: "a", serverName: "my_docs", tokens: 700, isLoaded: true },
+        { name: "b", serverName: "my_docs", tokens: 9000, isLoaded: false },
+      ],
+    };
+
+    mcpServers = [
+      { name: "my docs", status: "connected", tools: [{ name: "a" }, { name: "b" }] },
+      { name: "gh", status: "failed", error: "no token" },
+    ];
+
+    const session = await claudeAdapter.createSession({
+      agentId:           "a1",
+      agentName:         "coder",
+      providerName:      "claude",
+      def:               { type: "claude" } as ProviderContext["def"],
+      cwd:               env.project,
+      projectTrusted:    false,
+      systemPrompt:      "",
+      mcpServers:        { "my docs": { command: "node" } } as ProviderContext["mcpServers"],
+      tools:             [],
+      permissions:       "yolo",
+      toolPolicy:        {},
+      maxTurns:          5,
+      bash:              { timeoutMs: 5000 },
+      requestPermission: async () => true,
+      checkWrite:        () => ({ ok: true }),
+      emit:              () => undefined,
+    });
+
+    // No message yet: Claude Code is started for it, and the first message uses that same process.
+    const info = await session.contextInfo!();
+
+    expect(claudeQueries).toHaveLength(1);
+    await session.send("hi");
+    expect(claudeQueries).toHaveLength(1);
+    expect(await session.contextInfo!()).toEqual(info);
+
+    await session.close();
+    expect(info).toMatchObject({ total: 3700, window: 200_000, compactsAt: 160_000, buffer: 33_000 });
+    expect(info.parts.map((p) => p.label)).toEqual(["System prompt", "MCP tools"]);
+    expect(info.deferred).toEqual([{ label: "MCP tools (deferred)", tokens: 9000 }]);
+
+    expect(info.mcp).toEqual([
+      { name: "my docs", status: "connected", tools: 2, loaded: 1, tokens: 700, error: undefined },
+      { name: "gh", status: "failed", tools: undefined, loaded: undefined, tokens: undefined, error: "no token" },
+    ]);
+
+    expect(info.lists![0]).toEqual({ title: "Memory files", items: [{ name: "AGENTS.md", tokens: 400 }] });
   });
 
   it("shows retries, compaction, warnings, fallbacks and subagents", async () => {

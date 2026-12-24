@@ -6,6 +6,7 @@ import {
   type CommandContext,
   type GroupBy,
   type PickerSpec,
+  type Suggestion,
   type FormSpec,
   type UiController,
   type DisplaySettings,
@@ -17,19 +18,23 @@ import { completeMention } from "../commands/mentions";
 import { fuzzyFilter } from "../commands/fuzzy";
 import { Banner, bannerHeight } from "./Banner";
 import { TabBar } from "./TabBar";
+import { BUSY_STATES } from "./shared";
 import { AgentRail, RAIL_WIDTH, railRows, moveRailCursor, archivedIds, type AgentRow } from "./AgentRail";
-import { SessionView, toLines, transcriptRows } from "./SessionView";
+import { SessionView, toLines, transcriptRows, wrap } from "./SessionView";
 import { Switcher, switcherMatches, previewWidth } from "./Switcher";
 import { Picker } from "./Picker";
 import { Form, formRows } from "./Form";
 import { StatusBoard, orderAgents } from "./StatusBoard";
 import { HomeView, TasksView, HelpView, TextView } from "./Panels";
+import { ContextView, contextLines, contextRows } from "./ContextView";
 import { ManagerView, managerRows } from "./Manager";
 import { WorkspacesView } from "./Workspaces";
-import { confirmRemove, workspaceEditor } from "../commands/workspace";
+import { confirmDelete, confirmRemove, workspaceEditor } from "../commands/workspace";
+import { mask } from "../config/secrets";
 import { DenView, denRows, signsIn } from "./DenView";
 import { PromptLine, editLine, emptyLine, type LineState, type PromptSuggestion } from "./PromptLine";
 import { theme, contextChip } from "./theme";
+import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 import { topicOffer, phaseOffer } from "../commands/handoff";
 import type { AgentRuntime } from "../core/agent-runtime";
 import type { IconMode } from "./icons";
@@ -68,10 +73,39 @@ interface WizardState {
   answers: Record<string, string>;
 }
 
-const BUSY_STATES = new Set(["thinking", "tool", "starting"]);
-
 // Unset fields read as "not pressed".
 const NO_KEY = {} as Key;
+
+/** How long an approval request is on screen before a key or click can answer it. */
+export const APPROVAL_GUARD_MS = 400;
+
+/** A request shown long enough to be read: keys typed into the prompt as it appears do not answer it. */
+function approvalReady(pending: { since?: number }): boolean {
+  return Date.now() - (pending.since ?? 0) >= APPROVAL_GUARD_MS;
+}
+
+/** Picker entries that match the query, best first. */
+const pickerMatches = (items: Suggestion[], query: string): Suggestion[] =>
+  fuzzyFilter(items, query, (x) => [
+    [x.value, 2],
+    [x.label ?? "", 1],
+    [x.detail ?? "", 0.3],
+    [x.group ?? "", 0.3],
+  ]);
+
+/** Where the highlighted entry is once `items` replace the picker's list, so Enter still picks it. */
+function keepSelected(p: { spec: PickerSpec; query: LineState; selected: number }, items: Suggestion[]): number {
+  // While searching, the first row means "the best match", which may be a new entry.
+  if (p.query.value && p.selected === 0) {
+    return 0;
+  }
+
+  const was = pickerMatches(p.spec.items, p.query.value)[p.selected];
+  const now = pickerMatches(items, p.query.value);
+  const at  = now.findIndex((x) => x.value === was?.value && x.group === was.group);
+
+  return Math.max(0, at >= 0 ? at : now.findIndex((x) => x.value === was?.value));
+}
 
 export function App({ manager, version, iconMode, reload, onExit, watchAuth }: AppProps) {
   const { exit }                  = useApp();
@@ -119,7 +153,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   }>();
 
   // Picker opened by a command run without its argument (/model, /open, …).
-  const [picker, setPicker] = useState<{ spec: PickerSpec; query: LineState; selected: number }>();
+  const [picker, setPicker] = useState<{ spec: PickerSpec; query: LineState; selected: number; loading?: boolean }>();
+  const pickerRef           = useRef(picker);
+
+  pickerRef.current = picker;
 
   // Highlighted completion; only counts while the line is the one it was chosen for.
   const [sug, setSug] = useState<{ line: string; index: number }>();
@@ -231,7 +268,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
 
   useEffect(() => {
     // Leave the window of an agent that was killed.
-    if (view.kind === "session" && !manager.get(view.agentId)) {
+    if ((view.kind === "session" || view.kind === "context") && !manager.get(view.agentId)) {
       setViewState({ kind: "home" });
     }
 
@@ -245,7 +282,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
 
   const setView = useCallback((v: View) => {
     setViewState((cur) => {
-      if (cur.kind !== "text" && cur.kind !== "help") {
+      if (cur.kind !== "text" && cur.kind !== "help" && cur.kind !== "context") {
         prevView.current     = cur;
         prevSelected.current = selectedRef.current;
       }
@@ -296,7 +333,8 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         setViewState((v) => (v.kind === "session" && v.agentId === id ? { kind: "home" } : v));
       },
       setView,
-      activeAgentId: () => (viewRef.current.kind === "session" ? viewRef.current.agentId : undefined),
+      activeAgentId: () =>
+        viewRef.current.kind === "session" || viewRef.current.kind === "context" ? viewRef.current.agentId : undefined,
       notify,
       startWizard: (spec) => {
         wizardRef.current?.spec.onCancel?.();
@@ -333,20 +371,37 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         setSwitcher(undefined);
         setRailFocus(false);
 
-        setPicker({
+        const opened = {
           spec,
           query: emptyLine,
           selected: Math.max(
             0,
             spec.items.findIndex((i) => i.value === spec.current),
           ),
-        });
+          loading: Boolean(spec.reload),
+        };
+
+        // The ref too, since a reload can fail before the next render.
+        pickerRef.current = opened;
+        setPicker(opened);
 
         // Entries that need the network arrive after the picker is on screen.
         void spec.reload?.().then(
           (items) =>
-            setPicker((p) => (p && p.spec.onSelect === spec.onSelect ? { ...p, spec: { ...p.spec, items } } : p)),
-          () => undefined,
+            setPicker((p) =>
+              p?.spec.onSelect === spec.onSelect
+                ? { ...p, spec: { ...p.spec, items }, selected: keepSelected(p, items), loading: false }
+                : p,
+            ),
+          (e: Error) => {
+            // Closed in the meantime: nobody is waiting for the list any more.
+            if (pickerRef.current?.spec.onSelect !== spec.onSelect) {
+              return;
+            }
+
+            setPicker((p) => (p?.spec.onSelect === spec.onSelect ? { ...p, loading: false } : p));
+            notify(e.message, "warn");
+          },
         );
       },
       groupBy: (mode) => setGroupBy(mode),
@@ -414,7 +469,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     exit();
   };
 
-  const activeAgent = view.kind === "session" ? manager.get(view.agentId) : undefined;
+  const activeAgent = view.kind === "session" || view.kind === "context" ? manager.get(view.agentId) : undefined;
 
   // ── Wizard helpers ──────────────────────────────────────────────────
   const wizardStep = (w: WizardState) => {
@@ -562,13 +617,17 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     view.kind === "help" ||
     view.kind === "workspaces" ||
     view.kind === "sandbox" ||
+    view.kind === "context" ||
     view.kind === "text";
+
+  /** Pages read from the top, where the arrows scroll instead of selecting a row. */
+  const textPage = view.kind === "text" || view.kind === "context";
 
   // The rail is where agents are picked: it opens by itself once there are agents; Ctrl+B gives it the keys or hides it.
   const railFits  = columns - RAIL_WIDTH >= 60;
   const railShown = railFits && (railPref ?? agents.length > 0);
   const railKeys  = railShown && railFocus;
-  const activeId  = view.kind === "session" ? view.agentId : undefined;
+  const activeId  = view.kind === "session" || view.kind === "context" ? view.agentId : undefined;
 
   // Built even while the rail is hidden: its numbering drives Alt+1..9.
   const rRows     = railRows(manager.snapshots(), { activeId, folds, groupBy, showArchived });
@@ -771,15 +830,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const accept = (s: PromptSuggestion) => fill(s.fill, s.cursor);
 
   // Picker: filtered list and selection
-  const pMatches = picker
-    ? fuzzyFilter(picker.spec.items, picker.query.value, (x) => [
-        [x.value, 2],
-        [x.label ?? "", 1],
-        [x.detail ?? "", 0.3],
-        [x.group ?? "", 0.3],
-      ])
-    : [];
-
+  const pMatches  = picker ? pickerMatches(picker.spec.items, picker.query.value) : [];
   const pSelected = Math.min(picker?.selected ?? 0, Math.max(0, pMatches.length - 1));
 
   const choose = (i: number) => {
@@ -790,7 +841,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     }
 
     setPicker(undefined);
-    void Promise.resolve(picker.spec.onSelect(item)).catch((e) => notify((e as Error).message, "error"));
+
+    // A handler that throws at once is reported like one that rejects, never a crash of the TUI.
+    void Promise.resolve()
+      .then(() => picker.spec.onSelect(item))
+      .catch((e) => notify((e as Error).message, "error"));
   };
 
   // ── Form (/new) ─────────────────────────────────────────────────────
@@ -890,6 +945,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       title:    field.label,
       items:    field.choices?.(form.values) ?? [],
       current:  form.values[field.key],
+      reload:   field.reload && (() => field.reload!(form.values)),
       empty:    "Nothing to choose from: type the value in the field instead",
       onSelect: (item) => setFormValue(field.key, item.value),
     });
@@ -950,15 +1006,31 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   };
 
   // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
-  const handleKey = (input: string, key: Key, clicked = false) => {
-    // Global shortcuts
-    if (key.ctrl && input === "c") {
-      if (line.value) {
-        return setLine(emptyLine);
-      }
+  // `from`: which part of the screen a click came from. A click in a view never runs a rail action,
+  // even while the rail has the keys.
+  const handleKey = (input: string, key: Key, clicked = false, from: "rail" | "view" = "view") => {
+    const railHere = railKeys && (!clicked || from === "rail");
 
+    // Global shortcuts
+    // Ctrl+C stops the agent on screen and keeps what you typed. A second press always quits,
+    // also when the agent doesn't react to the first.
+    if (key.ctrl && input === "c") {
       if (Date.now() - lastCtrlC.current < 1500) {
         return quit();
+      }
+
+      if (view.kind === "session" && activeAgent?.busy) {
+        lastCtrlC.current = Date.now();
+        void manager.interrupt(activeAgent.id);
+
+        return notify(
+          `Interrupted ${activeAgent.name}. Press Ctrl+C again to quit (all agents will be stopped)`,
+          "warn",
+        );
+      }
+
+      if (line.value) {
+        return setLine(emptyLine);
       }
 
       lastCtrlC.current = Date.now();
@@ -1037,7 +1109,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     }
 
     if (key.ctrl && input === "b") {
-      if (railKeys) {
+      if (railHere) {
         setRailPref(false);
 
         return setRailFocus(false);
@@ -1052,8 +1124,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       return setRailFocus(true);
     }
 
+    // Not inside a wizard, form or picker: there `submit` would take "/new" as the answer.
     if (key.ctrl && input === "n") {
-      void submit("/new");
+      if (!wizard && !form && !picker) {
+        void submit("/new");
+      }
 
       return;
     }
@@ -1104,7 +1179,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         return setLine(emptyLine);
       }
 
-      if (railKeys) {
+      if (railHere) {
         return setRailFocus(false);
       }
 
@@ -1114,7 +1189,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         return notify(`Interrupted ${activeAgent.name}`, "warn");
       }
 
-      if (view.kind === "text" || view.kind === "help") {
+      if (textPage || view.kind === "help") {
         setSelected(prevSelected.current);
 
         return setViewState(prevView.current);
@@ -1127,12 +1202,25 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       return;
     }
 
+    // Scrolling stops at the ends. The transcript counts from the bottom, a text view from the top.
+    const page     = Math.max(3, rows - 16);
+    const fromTop  = textPage;
+    const scrollBy = (lines: number) => setScroll((s) => Math.max(0, Math.min(scrollLimit(), s + lines)));
+
     if (key.pageUp) {
-      return setScroll((s) => s + Math.max(3, rows - 16));
+      return scrollBy(fromTop ? -page : page);
     }
 
     if (key.pageDown) {
-      return setScroll((s) => Math.max(0, s - Math.max(3, rows - 16)));
+      return scrollBy(fromTop ? page : -page);
+    }
+
+    // Home / End on an empty prompt: the start or the end of the transcript or text.
+    if ((key.home || key.end) && !line.value && !wizard && !picker && !form && !switcher) {
+      const top = fromTop ? 0 : scrollLimit();
+      const end = fromTop ? scrollLimit() : 0;
+
+      return setScroll(key.home ? top : end);
     }
 
     // Switcher: arrows pick, Enter opens, everything else edits the query
@@ -1193,7 +1281,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     }
 
     // Approvals: y / n / a on an empty prompt
-    const approvalTarget = railKeys
+    const approvalTarget = railHere
       ? manager.get(cursorRow?.agent.id ?? "")
       : view.kind === "session"
         ? activeAgent
@@ -1205,7 +1293,16 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     const keysForApproval = approvalTarget?.pendingPermission?.always ? ["y", "n", "a"] : ["y", "n"];
 
     if ((clicked || !line.value) && !wizard && approvalTarget?.pendingPermission && keysForApproval.includes(input)) {
-      manager.resolvePermission(approvalTarget.id, input === "y" ? "yes" : input === "a" ? "always" : "no");
+      const pending = approvalTarget.pendingPermission;
+
+      // A key typed (or a double click) as the request appears is not an answer to it.
+      if (approvalReady(pending)) {
+        manager.resolvePermission(
+          approvalTarget.id,
+          input === "y" ? "yes" : input === "a" ? "always" : "no",
+          pending.id,
+        );
+      }
 
       return;
     }
@@ -1217,7 +1314,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     };
 
     // Agent rail: navigation while it has the keys (until the user starts typing a /command)
-    if (railKeys && (clicked || !inputActive)) {
+    if (railHere && (clicked || !inputActive)) {
       if (input.startsWith("/") || input === ":") {
         return startCommand(input);
       }
@@ -1283,13 +1380,29 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
               : mRows.length;
 
       if (key.upArrow) {
-        return view.kind === "text" ? setScroll((s) => Math.max(0, s - 1)) : setSelected((s) => Math.max(0, s - 1));
+        return textPage ? setScroll((s) => Math.max(0, s - 1)) : setSelected((s) => Math.max(0, s - 1));
       }
 
       if (key.downArrow) {
-        return view.kind === "text"
-          ? setScroll((s) => s + 1)
+        return textPage
+          ? setScroll((s) => Math.min(scrollLimit(), s + 1))
           : setSelected((s) => Math.min(Math.max(0, count - 1), s + 1));
+      }
+
+      if (view.kind === "context") {
+        if (input === "a") {
+          return setView({ ...view, all: !view.all });
+        }
+
+        const cmd = {
+          r: `/context ${view.report.agent}${view.all ? " all" : ""}`,
+          c: `/compact ${view.report.agent}`,
+          h: `/handoff ${view.report.agent}`,
+          m: "/model",
+          s: "/mcp",
+        }[input];
+
+        return cmd ? runCmd(cmd) : undefined;
       }
 
       if (view.kind === "status") {
@@ -1337,7 +1450,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
             return notify("Built-in entries cannot be deleted (override them with a file of the same name)", "warn");
           }
 
-          return run(`/${view.what} rm ${r.name} --scope ${r.scope}`);
+          return ui.startWizard(
+            confirmDelete(`the ${r.scope} ${view.what.replace(/s$/, "")} ${r.name}`, () =>
+              run(`/${view.what} rm ${r.name} --scope ${r.scope}`),
+            ),
+          );
         }
 
         if (view.what === "agents" && key.return) {
@@ -1483,7 +1600,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
             return notify("Built-in providers cannot be removed (override them with /den add)", "warn");
           }
 
-          return runCmd(`/den rm ${s.name} --scope ${s.scope}`);
+          return ui.startWizard(
+            confirmDelete(`the provider ${s.name} (${s.scope}) and its saved key`, () =>
+              runCmd(`/den rm ${s.name} --scope ${s.scope}`),
+            ),
+          );
         }
       }
 
@@ -1532,8 +1653,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   useInput((input, key) => handleKey(input, key));
 
   // ── Mouse ───────────────────────────────────────────────────────────
-  const press: Press = (input, key = {}) => handleKey(input, { ...NO_KEY, ...key }, true);
-  const selectRow    = (count: number) => (i: number) => setSelected(Math.max(0, Math.min(count - 1, i)));
+  const press: Press     = (input, key = {}) => handleKey(input, { ...NO_KEY, ...key }, true);
+  const railPress: Press = (input, key = {}) => handleKey(input, { ...NO_KEY, ...key }, true, "rail");
+  const selectRow        = (count: number) => (i: number) => setSelected(Math.max(0, Math.min(count - 1, i)));
 
   useWheel((dir, e) => {
     if (railShown && e.x < RAIL_WIDTH) {
@@ -1557,9 +1679,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     const step = dir === "up" ? 3 : -3;
 
     if (view.kind === "session") {
-      setScroll((s) => Math.max(0, s + step));
-    } else if (view.kind === "text") {
-      setScroll((s) => Math.max(0, s - step));
+      setScroll((s) => Math.max(0, Math.min(scrollLimit(), s + step)));
+    } else if (textPage) {
+      setScroll((s) => Math.max(0, Math.min(scrollLimit(), s - step)));
     } else if (view.kind === "status" || view.kind === "manage" || view.kind === "den" || view.kind === "workspaces") {
       const count =
         view.kind === "status"
@@ -1610,6 +1732,33 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       ? toLines(activeAgent.transcript, contentWidth - 2, { ...display, nameOf })
       : undefined;
 
+  // How far the view on screen can scroll (PgUp, PgDn, the wheel and Home stop there).
+  const scrollLimit = (): number => {
+    if (view.kind === "session" && sessionLines && activeAgent) {
+      return Math.max(
+        0,
+        sessionLines.length - transcriptRows(bodyHeight, activeAgent.snapshot().pendingPermission, contentWidth),
+      );
+    }
+
+    if (view.kind === "text") {
+      return Math.max(
+        0,
+        wrap(sanitizeTerminal(view.text, { keepSgr: false }), contentWidth - 2).length - Math.max(3, bodyHeight - 2),
+      );
+    }
+
+    if (view.kind === "context") {
+      return Math.max(
+        0,
+        contextLines(view.report, contentWidth - 2, { all: view.all }).length -
+          contextRows(bodyHeight, contentWidth - 2),
+      );
+    }
+
+    return 0;
+  };
+
   const bannerScrolled =
     sessionLines && activeAgent
       ? Math.min(
@@ -1618,7 +1767,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
             0,
             sessionLines.length -
               scroll -
-              transcriptRows(bodyHeight, Boolean(activeAgent.snapshot().pendingPermission)),
+              transcriptRows(bodyHeight, activeAgent.snapshot().pendingPermission, contentWidth),
           ),
         )
       : 0;
@@ -1644,7 +1793,13 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
           iconMode={iconMode}
           frame={frame}
           nameOf={nameOf}
-          onApprove={(answer) => manager.resolvePermission(activeAgent.id, answer)}
+          onApprove={(answer) => {
+            const pending = activeAgent.pendingPermission;
+
+            if (pending && approvalReady(pending)) {
+              manager.resolvePermission(activeAgent.id, answer, pending.id);
+            }
+          }}
         />
       ) : null;
 
@@ -1724,6 +1879,20 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     case "help":
       body = <HelpView fill={fill} />;
       break;
+    case "context":
+      body = (
+        <ContextView
+          report={view.report}
+          all={view.all}
+          width={contentWidth - 2}
+          height={bodyHeight}
+          scroll={scroll}
+          ascii={iconMode === "ascii"}
+          press={press}
+        />
+      );
+
+      break;
     case "text":
       body = (
         <TextView
@@ -1795,6 +1964,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         query={picker.query.value}
         current={picker.spec.current}
         empty={picker.spec.empty}
+        loading={picker.loading}
         actions={picker.spec.actions}
         width={contentWidth - 2}
         height={mainHeight}
@@ -1807,7 +1977,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const placeholder = form
     ? "fill in the form above · Esc to cancel"
     : wizard
-      ? (wDefault ?? "")
+      ? wStep?.secret && wDefault
+        ? mask(wDefault)
+        : (wDefault ?? "")
       : picker
         ? "type to search"
         : switcher
@@ -1853,7 +2025,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
             onFold={(r) => foldRail(r)}
             onCycleGroup={cycleGroup}
             onToggleArchived={() => setShowArchived((s) => !s)}
-            press={press}
+            press={railPress}
           />
         ) : null}
         <Box flexDirection="column" flexGrow={1} overflow="hidden" paddingX={1}>
@@ -1874,7 +2046,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
             wrap="truncate"
           >
             {notice.level === "error" ? "✖ " : notice.level === "ok" ? "✔ " : "• "}
-            {notice.text}
+            {cleanLabel(notice.text)}
           </Text>
         </Clickable>
       ) : null}

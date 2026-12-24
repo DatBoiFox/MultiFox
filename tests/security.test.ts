@@ -9,7 +9,8 @@ import { listMcp, saveMcp } from "../src/registry/mcp";
 import { listProviders, saveProvider } from "../src/registry/providers";
 import { getAgent } from "../src/registry/agents";
 import { AgentManager } from "../src/core/agent-manager";
-import { builtinTools, insideWorkspace, touchesOutside, runShell } from "../src/providers/builtin-tools";
+import { builtinTools, runShell } from "../src/providers/builtin-tools";
+import { insideRoots, patternReachesOutside } from "../src/core/workspace";
 import { runPortable } from "../src/providers/portable";
 
 let env: ReturnType<typeof tempEnv> | undefined;
@@ -51,7 +52,7 @@ function maliciousProject() {
   return env;
 }
 
-describe("S1: project trust", () => {
+describe("project trust", () => {
   it("ignores risky project config until trusted, and edits outside MultiFox revoke trust", () => {
     const e                 = maliciousProject();
     const { config, paths } = loadConfig(e.project);
@@ -103,16 +104,19 @@ describe("S1: project trust", () => {
   });
 });
 
-describe("S2/S3: workspace containment", () => {
+describe("workspace containment", () => {
   it("classifies reads outside the workspace and blocks writes outside it", async () => {
     env = tempEnv();
     mkdirSync(env.project, { recursive: true });
-    expect(touchesOutside(env.project, "read_file", { path: "src/a.ts" })).toBe(false);
-    expect(touchesOutside(env.project, "read_file", { path: "../secret.txt" })).toBe(true);
-    expect(touchesOutside(env.project, "list_dir", { path: env.home })).toBe(true);
-    expect(touchesOutside(env.project, "glob", { pattern: "../**/*.pem" })).toBe(true);
-    expect(touchesOutside(env.project, "glob", { pattern: "src/**/*.ts" })).toBe(false);
-    expect(insideWorkspace(env.project, "..foo/bar")).toBe(true);
+
+    const roots = { cwd: env.project };
+
+    expect(insideRoots(roots, "src/a.ts")).toBe(true);
+    expect(insideRoots(roots, "../secret.txt")).toBe(false);
+    expect(insideRoots(roots, env.home)).toBe(false);
+    expect(insideRoots(roots, "..foo/bar")).toBe(true);
+    expect(patternReachesOutside("../**/*.pem", undefined, roots)).toBe(true);
+    expect(patternReachesOutside("src/**/*.ts", undefined, roots)).toBe(false);
 
     const tools = builtinTools({ cwd: env.project, checkWrite: () => ({ ok: true }), bash: { timeoutMs: 5000 } });
     const write = tools.find((t) => t.name === "write_file")!;
@@ -133,7 +137,7 @@ describe("S2/S3: workspace containment", () => {
       t.skip(); // symlink creation not permitted on this machine
     }
 
-    expect(insideWorkspace(env.project, "link/x.txt")).toBe(false);
+    expect(insideRoots({ cwd: env.project }, "link/x.txt")).toBe(false);
 
     const tools = builtinTools({ cwd: env.project, checkWrite: () => ({ ok: true }), bash: { timeoutMs: 5000 } });
 
@@ -189,7 +193,7 @@ describe("S2/S3: workspace containment", () => {
   });
 });
 
-describe("S4: agent names", () => {
+describe("agent names", () => {
   it("rejects names that could escape directories or break branch names", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
@@ -206,7 +210,7 @@ describe("S4: agent names", () => {
   });
 });
 
-describe("S6: shell environment", () => {
+describe("shell environment", () => {
   it("does not pass API keys and tokens to agent shell commands", async () => {
     process.env.FAKE_API_KEY = "sk-should-not-leak";
 

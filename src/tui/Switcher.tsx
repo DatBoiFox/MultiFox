@@ -3,12 +3,11 @@ import type { AgentSnapshot } from "../core/types";
 import { theme, stateColor } from "./theme";
 import type { IconMode } from "./icons";
 import { Clickable, Hints, type Press } from "./Clickable";
+import { BUSY_STATES } from "./shared";
 import { StateDot, archivedIds, attention, type Attention } from "./AgentRail";
 import { orderAgents } from "./StatusBoard";
 import type { Line } from "./SessionView";
 import { fuzzyScore } from "../commands/fuzzy";
-
-const BUSY = new Set(["thinking", "tool", "starting"]);
 
 /** Columns the list takes when there is room for a preview next to it. */
 const listWidthFor = (width: number) => Math.min(44, Math.max(28, Math.floor(width * 0.45)));
@@ -23,7 +22,13 @@ export interface SwitcherMatch {
 
 /** Words an agent can be found by besides its name: provider:model, task, state, group and why it needs the user. */
 function fields(a: AgentSnapshot, reason?: Attention, archived?: boolean): Array<[string, number]> {
-  const state = [a.state, BUSY.has(a.state) ? "busy" : "", a.role, a.pinned ? "pinned" : "", archived ? "archived" : ""]
+  const state = [
+    a.state,
+    BUSY_STATES.has(a.state) ? "busy" : "",
+    a.role,
+    a.pinned ? "pinned" : "",
+    archived ? "archived" : "",
+  ]
     .filter(Boolean)
     .join(" ");
 

@@ -20,8 +20,9 @@ import { listMcp, mcpProblems } from "../registry/mcp";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
 import { insecureBaseURL, resolveProviderRef } from "../registry/providers";
 import { expandRecord } from "../config/secrets";
-import { readText, readYaml, writeJson, writeYaml } from "../registry/fs-utils";
+import { readText, readYaml, selfIgnoringDir, writeJson, writeYaml } from "../registry/fs-utils";
 import { realPath } from "./path-guard";
+import { freeName } from "./names";
 import { setConfigValue } from "../config/loader";
 import { preservingTrust, projectKey, projectTrusted, projectTrustedNow, trustedByUser } from "../config/trust";
 import {
@@ -109,6 +110,14 @@ const MAX_AUTO_WAKES = 10;
 const keyOf = (d: string) => (process.platform === "win32" ? d.toLowerCase() : d);
 const lower = (s: string) => s.toLowerCase();
 
+/** What an agent is told about its mode, in front of its next prompt (`now`: it was just switched). */
+function modeNote(mode: Pick<ScopedModeDef, "name" | "description" | "prompt">, now = false): string {
+  const about = mode.description ? ` (${mode.description})` : "";
+  const rules = mode.prompt ? `\n\n${mode.prompt}` : "";
+
+  return `[MultiFox: you are ${now ? "now " : ""}in ${mode.name} mode${about}. The tool restrictions of this mode are enforced.${rules}]`;
+}
+
 /**
  * The single store behind the TUI and CLI: spawns agents, wires them to providers,
  * the message bus, task board and file locks, and emits throttled "change" events.
@@ -151,6 +160,11 @@ export class AgentManager extends EventEmitter {
     super();
 
     const stateDir = opts.persist === false ? undefined : paths.project.state;
+
+    if (stateDir) {
+      // Tasks, locks, messages and runs land here: git ignores the folder even without `init`.
+      selfIgnoringDir(stateDir);
+    }
 
     this.stateDir = stateDir;
     this.bus      = new MessageBus(stateDir);
@@ -355,11 +369,7 @@ export class AgentManager extends EventEmitter {
 
       // An unnamed entry for the project root (`.`) keeps the root's folder name.
       const base = e.name ?? (at >= 0 ? list[at]!.name : entryName(e));
-      let name   = base;
-
-      for (let i = 2; list.some((w, j) => j !== at && lower(w.name) === lower(name)); i++) {
-        name = `${base}-${i}`;
-      }
+      const name = freeName(base, (n) => list.some((w, j) => j !== at && lower(w.name) === lower(n)));
 
       const ws: Workspace = {
         name,
@@ -500,12 +510,12 @@ export class AgentManager extends EventEmitter {
 
     if (name !== undefined) {
       this.checkName(name);
-    } else if (this.workspaces.some((w) => lower(w.name) === lower(basename(r.dir!)))) {
-      name = basename(r.dir);
+    } else {
+      const base = basename(r.dir);
+      const free = freeName(base, (n) => this.workspaces.some((w) => lower(w.name) === lower(n)));
 
-      for (let i = 2; this.workspaces.some((w) => lower(w.name) === lower(name!)); i++) {
-        name = `${basename(r.dir)}-${i}`;
-      }
+      // The folder's own name is the default, so only a different one is written down.
+      name = free === base ? undefined : free;
     }
 
     const access = input.access ?? "read-write";
@@ -892,8 +902,11 @@ ${note}`
     this.emit("notify", message);
   }
 
+  /** Spawns past the limit check that have not registered their agent yet (parallel workflow steps). */
+  private spawning = 0;
+
   async spawn(opts: SpawnOptions = {}): Promise<AgentRuntime> {
-    const active = this.list().filter((a) => a.state !== "stopped").length;
+    const active = this.list().filter((a) => a.state !== "stopped").length + this.spawning;
 
     if (active >= this.config.limits.maxConcurrentAgents) {
       throw new Error(
@@ -901,6 +914,23 @@ ${note}`
       );
     }
 
+    this.spawning++;
+
+    let registered = false;
+
+    try {
+      return await this.spawnCounted(opts, () => {
+        registered = true;
+        this.spawning--;
+      });
+    } finally {
+      if (!registered) {
+        this.spawning--;
+      }
+    }
+  }
+
+  private async spawnCounted(opts: SpawnOptions, onRegistered: () => void): Promise<AgentRuntime> {
     if (opts.name !== undefined && !AGENT_NAME_RE.test(opts.name)) {
       throw new Error(`Invalid agent name '${opts.name}': use 1-40 letters, digits, - and _`);
     }
@@ -988,6 +1018,7 @@ ${note}`
     runtime.onReset       = (summary) => this.resetContext(runtime, summary);
     runtime.contextWindow = () => this.windowFor(runtime);
     this.agents.set(id, runtime);
+    onRegistered();
     this.bus.register(id);
     runtime.on("update", () => this.changed());
     runtime.on("idle", () => this.changed());
@@ -1028,7 +1059,11 @@ ${note}`
 
       runtime.attach(await this.openSession(runtime, ref, model));
     } catch (err) {
+      runtime.startFailed = true;
       runtime.handleEvent({ type: "error", message: `Failed to start: ${(err as Error).message}` });
+
+      // Anyone already waiting for it (a lead, a workflow step) gets the reason now.
+      runtime.releaseWaiters();
 
       return runtime;
     }
@@ -1132,7 +1167,7 @@ ${note}`
 
         // The new session has not heard about the mode yet.
         if (a.mode) {
-          a.modeNote = `[MultiFox: you are in ${a.mode.name} mode${a.mode.description ? ` (${a.mode.description})` : ""}. The tool restrictions of this mode are enforced.${a.mode.prompt ? `\n\n${a.mode.prompt}` : ""}]`;
+          a.modeNote = modeNote(a.mode);
         }
 
         a.attach(session);
@@ -1274,7 +1309,7 @@ ${note}`
 
   /** The model's window, cut down to the agent's budget (helpers in a team). */
   private windowFor(runtime: AgentRuntime): number | undefined {
-    const full = this.models.info(runtime.providerName, runtime.model).context;
+    const full = runtime.reportedWindow ?? this.models.info(runtime.providerName, runtime.model).context;
 
     return full ? Math.floor(full * runtime.contextShare) : undefined;
   }
@@ -1316,7 +1351,7 @@ ${note}`
     const customNames = custom.tools.filter((t) => t.custom).map((t) => t.name);
 
     if (ref.def.type === "openai-compat" && insecureBaseURL(ref.def.baseURL)) {
-      // Only a provider the user explicitly accepted plain http for (--allow-http, or yes in /connect).
+      // Only a provider the user explicitly accepted plain http for (--allow-http, or yes in /den add).
       if (!ref.def.allowHttp) {
         throw new Error(
           `Provider ${ref.name} uses plain http to another machine (${ref.def.baseURL}): its API key, prompts and code would travel unencrypted. Use https, or re-add it with --allow-http.`,
@@ -1383,10 +1418,10 @@ ${note}`
       requestPermission: (toolName, input) => {
         // A call that reaches outside the working folders is asked every time: never an "always".
         const roots   = this.protectedRootsFor(runtime);
-        const outside = outsideReach(toolName, input, { cwd, protectedRoots: roots });
+        const outside = outsideReach(toolName, input, { cwd, protectedRoots: roots, customTools: customNames });
 
         // Nor one that names a read-only workspace: each such shell command is looked at.
-        const readOnly = readOnlyReach(toolName, input, { cwd, protectedRoots: roots });
+        const readOnly = readOnlyReach(toolName, input, { cwd, protectedRoots: roots, customTools: customNames });
 
         return this.requestPermission(
           runtime,
@@ -1452,7 +1487,8 @@ ${note}`
 
       await agent.session.setModel(model);
 
-      agent.model = model;
+      agent.model          = model;
+      agent.reportedWindow = undefined;
       agent.system(`model → ${label}`);
 
       if (opts.remember !== false) {
@@ -1476,8 +1512,10 @@ ${note}`
 
     await agent.session?.close().catch(() => undefined);
 
-    agent.providerName = ref.name;
-    agent.model        = model;
+    agent.providerName   = ref.name;
+    agent.model          = model;
+    agent.contextTokens  = 0;
+    agent.reportedWindow = undefined;
     agent.attach(session);
     agent.handoff = handoff.text ? withNotes(handoff.text, this.memory) : undefined;
     agent.system(`model → ${label}${handoff.text ? " · earlier conversation carried over" : ""}`);
@@ -1528,7 +1566,7 @@ ${note}`
     const mode = agent.mode;
 
     if (mode) {
-      agent.modeNote = `[MultiFox: you are in ${mode.name} mode${mode.description ? ` (${mode.description})` : ""}. The tool restrictions of this mode are enforced.${mode.prompt ? `\n\n${mode.prompt}` : ""}]`;
+      agent.modeNote = modeNote(mode);
     }
 
     agent.attach(session);
@@ -1706,13 +1744,7 @@ ${summary}`,
     agent.mode = mode;
 
     agent.modeNote = mode
-      ? `[MultiFox: you are now in ${mode.name} mode${mode.description ? ` (${mode.description})` : ""}. The tool restrictions of this mode are enforced.${
-          mode.prompt
-            ? `
-
-${mode.prompt}`
-            : ""
-        }]`
+      ? modeNote(mode, true)
       : previous
         ? `[MultiFox: ${previous.name} mode is off; its restrictions no longer apply.]`
         : undefined;
@@ -1818,15 +1850,7 @@ ${mode.prompt}`
   private uniqueName(base: string): string {
     const taken = new Set(this.list().map((a) => a.name));
 
-    if (!taken.has(base)) {
-      return base;
-    }
-
-    for (let i = 2; ; i++) {
-      if (!taken.has(`${base}-${i}`)) {
-        return `${base}-${i}`;
-      }
-    }
+    return freeName(base, (n) => taken.has(n));
   }
 
   /** What an agent's tools are checked against: its folders, the read-only ones and the protected ones. */
@@ -1993,6 +2017,7 @@ ${agent.mode.prompt}`
                 input:    next.input,
                 always:   next.scope?.label,
                 outside:  next.outside,
+                since:    Date.now(),
               }
             : undefined;
 
@@ -2008,7 +2033,7 @@ ${agent.mode.prompt}`
       this.permissions.push(entry);
 
       if (!agent.pendingPermission) {
-        agent.pendingPermission = { id: entry.id, toolName, input, always: scope?.label, outside };
+        agent.pendingPermission = { id: entry.id, toolName, input, always: scope?.label, outside, since: Date.now() };
       }
 
       agent.setState("waiting", `approve ${toolName}?`);
@@ -2022,10 +2047,11 @@ ${agent.mode.prompt}`
    * command prefix, same folder, same host; see core/approval-scope.ts) for the rest of the
    * session, for this agent only. A call whose scope cannot be narrowed is allowed once.
    */
-  resolvePermission(agentId: string, answer: "yes" | "no" | "always"): boolean {
+  resolvePermission(agentId: string, answer: "yes" | "no" | "always", requestId?: string): boolean {
     const p = this.permissions.find((x) => x.agentId === agentId);
 
-    if (!p) {
+    // `requestId`: the request the user saw. A newer one is not answered by a click on the old one.
+    if (!p || (requestId !== undefined && p.id !== requestId)) {
       return false;
     }
 
@@ -2052,7 +2078,9 @@ ${agent.mode.prompt}`
       return;
     }
 
-    const level   = sender.ownPermissions;
+    // The sender's level as it is now, with the cap of its own turn: a message B relays while held
+    // to C's level carries C's cap on to A.
+    const level   = sender.permissions;
     const current = target.inboxCeiling ?? target.ownPermissions;
 
     if (PERMISSION_RANK[level] < PERMISSION_RANK[current]) {
@@ -2062,6 +2090,21 @@ ${agent.mode.prompt}`
         `📨 message from ${sender.name}, which runs with fewer permissions (${level}): ${target.name}'s next turn is held to ${level}`,
       );
     }
+  }
+
+  /** Whether agent `from` is `to`, or waits (through others) for `to`: a wait from `to` on `from` would never end. */
+  waitsOn(from: string, to: string): boolean {
+    const seen = new Set<string>();
+
+    for (let id: string | undefined = from; id && !seen.has(id); id = this.agents.get(id)?.waitingOn) {
+      if (id === to) {
+        return true;
+      }
+
+      seen.add(id);
+    }
+
+    return false;
   }
 
   /** Wake an idle agent when a message arrives (bounded to avoid agent ping-pong loops). */

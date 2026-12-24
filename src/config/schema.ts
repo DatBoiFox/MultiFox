@@ -125,8 +125,6 @@ export const ProviderDefSchema = z.object({
 
 export type ProviderDef = z.infer<typeof ProviderDefSchema>;
 
-export const ProvidersFileSchema = z.object({ providers: z.record(z.string(), ProviderDefSchema).default({}) });
-
 export const McpServerSchema = z.union([
   z.object({
     type:     z.literal("stdio").optional(),
@@ -144,7 +142,6 @@ export const McpServerSchema = z.union([
 ]);
 
 export type McpServerDef = z.infer<typeof McpServerSchema>;
-export const McpFileSchema = z.object({ mcpServers: z.record(z.string(), McpServerSchema).default({}) });
 
 export const ConfigSchema = z.object({
   defaultProvider: z.string().default("claude"),

@@ -110,7 +110,9 @@ export function Form({
             <Clickable
               flexGrow={1}
               onClick={() => (f.kind === "text" ? onFocus(i) : onActivate(i))}
-              onDoubleClick={() => onActivate(i)}
+
+              // A double click on a text field only selects it, like a single one; elsewhere it activates.
+              onDoubleClick={() => (f.kind === "text" ? onFocus(i) : onActivate(i))}
             >
               <Box width={LABEL_WIDTH} flexShrink={0}>
                 <Text bold={on} color={on ? theme.fox : undefined}>

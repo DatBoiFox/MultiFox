@@ -1,7 +1,8 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { expandHome, isUncOrDevicePath, realPath, resolveInside } from "./path-guard";
+import { fileURLToPath } from "node:url";
+import { isUncOrDevicePath, realPath, resolveInside, toolPath } from "./path-guard";
 
 /**
  * The working folders of an agent: its own working directory plus the extra directories the user
@@ -23,29 +24,18 @@ export function allRoots(w: WorkRoots): string[] {
   return [w.cwd, ...(w.extra ?? [])];
 }
 
-/** Git Bash / MSYS paths on Windows: `/c/Users/x` is `C:\Users\x`. */
-function fromMsys(p: string): string {
-  if (process.platform !== "win32") {
-    return p;
-  }
-
-  const m = /^\/([a-zA-Z])(\/.*|$)/.exec(p);
-
-  return m ? `${m[1]!.toUpperCase()}:${m[2] || "/"}` : p;
-}
-
 /**
  * Whether `p` (relative to the agent's cwd, `~` allowed) lies inside one of the working folders,
  * after resolving symlinks. UNC and device paths, `~name`, and dangling links count as outside.
  */
 export function insideRoots(w: WorkRoots, p: string): boolean {
-  const expanded = expandHome(p);
+  const expanded = toolPath(p);
 
   if (expanded === undefined || isUncOrDevicePath(expanded)) {
     return false;
   }
 
-  const abs = resolve(w.cwd, fromMsys(expanded));
+  const abs = resolve(w.cwd, expanded);
 
   return allRoots(w).some((root) => resolveInside(root, abs) !== undefined);
 }
@@ -75,17 +65,31 @@ const PATH_START = new RegExp(
   "g",
 );
 
+/** The words of a command line (split once, so long words cost linear time). */
+const WORD_SPLIT = new RegExp(`[${STOP}]+`);
+
 /** A word with a `..` component anywhere (`src/../../x`). */
-const PARENT_ANYWHERE = new RegExp(`[^${STOP}]*(?:^|[\\\\/])\\.\\.(?:[\\\\/][^${STOP}]*|(?=[${STOP}])|$)`, "g");
+const PARENT_PART = /(^|[\\/])\.\.([\\/]|$)/;
+
+/** A path glued to an option: `-T/etc/x`, `--file=~/x`, `-Path:C:\x`. */
+const OPTION_PATH = /^--?[A-Za-z][\w-]*[=:]?(?=[\\/~]|[A-Za-z]:[\\/]|\.\.)/;
+
+/** Windows drive-relative paths (`C:Users\x`): relative to that drive's own current folder. */
+const DRIVE_RELATIVE = /^[A-Za-z]:[^\\/:]+\\/;
 
 /** Variables that name folders outside the project (bash, cmd and PowerShell spellings). */
 const DIR_VARS =
-  "HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|OLDPWD|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\\(X86\\)|SYSTEMROOT|WINDIR|HOMEDRIVE|HOMEPATH|PUBLIC|ALLUSERSPROFILE|XDG_[A-Z_]+";
+  "HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|OLDPWD|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\\(X86\\)|SYSTEMROOT|WINDIR|HOMEDRIVE|HOMEPATH|PUBLIC|ALLUSERSPROFILE|PROFILE|XDG_[A-Z_]+";
 
 const DIR_VAR = new RegExp(`\\$\\{?(?:${DIR_VARS})\\b|%(?:${DIR_VARS})%|\\$env:(?:${DIR_VARS})\\b`, "i");
 
-/** `cd` / `pushd` / `Set-Location` with no folder (home) or `-` (the previous folder). */
-const CD_AWAY = /(?:^|[;&|(]\s*)(?:cd|chdir|pushd|set-location|sl)(?:\s+-|\s+~)?\s*(?:$|[;&|)])/i;
+/**
+ * `cd` / `pushd` / `Set-Location` with no folder (home), `-` (the previous folder), or the
+ * PowerShell and cmd spellings `cd..`, `cd\` and `cd /` (parent, drive root, filesystem root).
+ * A line break separates commands like `;`.
+ */
+const CD_AWAY =
+  /(?:^|[;&|(\r\n]\s*)(?:cd|chdir|pushd|set-location|sl)(?:\s+-|\s+~|\.\.|\\|\s+[\\/])?\s*(?:$|[;&|)\r\n])/i;
 
 /**
  * The first place in a shell command line that reaches outside the working folders, or undefined.
@@ -94,23 +98,37 @@ const CD_AWAY = /(?:^|[;&|(]\s*)(?:cd|chdir|pushd|set-location|sl)(?:\s+-|\s+~)?
  * opens files itself).
  */
 export function commandReachesOutside(command: string, w: WorkRoots): string | undefined {
-  if (DIR_VAR.test(command)) {
-    return command.match(DIR_VAR)![0];
+  // `$PWD` and `%CD%` are the working folder itself: `$PWD/..` is a parent path like `./..`.
+  const text = command.replace(/\$\{?PWD\}?|%CD%/gi, ".");
+
+  if (DIR_VAR.test(text)) {
+    return text.match(DIR_VAR)![0];
   }
 
-  if (CD_AWAY.test(command)) {
-    return command.match(CD_AWAY)![0].trim();
+  if (CD_AWAY.test(text)) {
+    return text.match(CD_AWAY)![0].trim();
   }
 
   const candidates: string[] = [];
 
   // Only at the start of a word, so the `/x` inside `https://host/x` or `s/a/b/` is not a path.
-  for (const m of command.matchAll(PATH_START)) {
+  for (const m of text.matchAll(PATH_START)) {
     candidates.push(m[1]!);
   }
 
-  for (const m of command.matchAll(PARENT_ANYWHERE)) {
-    candidates.push(m[0]);
+  for (const word of text.split(WORD_SPLIT)) {
+    // `curl -d @/etc/x` reads the file; an option may carry a path glued to it.
+    const bare = word.replace(/^@/, "");
+    const opt  = OPTION_PATH.exec(bare);
+    const p    = opt ? bare.slice(opt[0].length) : bare;
+
+    if (p !== word && /^([\\/~]|[A-Za-z]:[\\/]|\.\.)/.test(p)) {
+      candidates.push(p);
+    } else if (PARENT_PART.test(p)) {
+      candidates.push(p);
+    } else if (process.platform === "win32" && DRIVE_RELATIVE.test(p)) {
+      candidates.push(p);
+    }
   }
 
   for (const raw of candidates) {
@@ -133,8 +151,45 @@ export function commandReachesOutside(command: string, w: WorkRoots): string | u
   return undefined;
 }
 
-/** Whether a glob pattern reaches outside: its fixed part (before the first wildcard) must be inside. */
+/** More brace alternatives than this are not checked one by one: the pattern counts as outside. */
+const MAX_ALTERNATIVES = 256;
+
+/** The patterns `{a,b}` groups stand for (innermost first), or undefined when there are too many. */
+function expandBraces(pattern: string): string[] | undefined {
+  const out: string[] = [];
+  const todo          = [pattern];
+
+  while (todo.length) {
+    const p = todo.pop()!;
+    const m = /\{([^{}]*)\}/.exec(p);
+
+    if (!m) {
+      out.push(p);
+
+      continue;
+    }
+
+    for (const alt of m[1]!.split(",")) {
+      todo.push(p.slice(0, m.index) + alt + p.slice(m.index + m[0].length));
+    }
+
+    if (out.length + todo.length > MAX_ALTERNATIVES) {
+      return undefined;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Whether a glob pattern reaches outside: in any brace alternative (`{..,src}/x` includes `../x`),
+ * the fixed part before the first wildcard is outside.
+ */
 export function patternReachesOutside(pattern: string, base: string | undefined, w: WorkRoots): boolean {
+  return expandBraces(pattern)?.some((p) => alternativeReachesOutside(p, base, w)) ?? true;
+}
+
+function alternativeReachesOutside(pattern: string, base: string | undefined, w: WorkRoots): boolean {
   const fixed = pattern.split(/[*?[{]/)[0] ?? "";
   const rest  = pattern.slice(fixed.length);
 
@@ -171,12 +226,22 @@ function strings(v: unknown, out: string[] = [], depth = 0): string[] {
  */
 export function argsReachOutside(input: unknown, w: WorkRoots): string | undefined {
   for (const s of strings(input)) {
-    const t = s.trim();
+    let t = s.trim();
 
-    // Free text (with spaces) is skipped, except Windows paths, which often contain them.
-    const winPath = /^([A-Za-z]:[\\/]|\\\\)/.test(t);
+    // A file:// URI names a path like any other.
+    if (/^file:\/\//i.test(t)) {
+      try {
+        t = fileURLToPath(t);
+      } catch {
+        return t;
+      }
+    }
 
-    if (!t || t.length > 4096 || (/\s/.test(t) && !winPath) || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) {
+    // Free text (with spaces) is skipped, except paths, which may contain spaces: one that starts
+    // like an absolute or home path on a single line still counts.
+    const spacedPath = /^([A-Za-z]:[\\/]|\\\\|\/|~[\\/])/.test(t) && !/[\r\n]/.test(t);
+
+    if (!t || t.length > 4096 || (/\s/.test(t) && !spacedPath) || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) {
       continue;
     }
 
@@ -199,7 +264,7 @@ export const HOME = homedir();
  * path. `warning` is set for very wide grants (the home folder, a drive or filesystem root).
  */
 export function resolveWorkDir(base: string, dir: string): { dir?: string; error?: string; warning?: string } {
-  const expanded = expandHome(dir.trim());
+  const expanded = toolPath(dir.trim());
 
   if (!dir.trim() || expanded === undefined) {
     return { error: `Not a usable folder: ${dir}` };
@@ -209,7 +274,7 @@ export function resolveWorkDir(base: string, dir: string): { dir?: string; error
     return { error: `Network and device paths cannot be working folders: ${dir}` };
   }
 
-  const abs  = resolve(base, fromMsys(expanded));
+  const abs  = resolve(base, expanded);
   const real = realPath(abs);
 
   if (!real || !existsSync(real) || !statSync(real).isDirectory()) {
@@ -238,13 +303,13 @@ export function readOnlyRoot(w: WorkRoots & { projectRoot?: string }, p: string)
     return undefined;
   }
 
-  const expanded = expandHome(p);
+  const expanded = toolPath(p);
 
   if (expanded === undefined || isUncOrDevicePath(expanded)) {
     return undefined;
   }
 
-  const target = realPath(resolve(w.cwd, fromMsys(expanded)));
+  const target = realPath(resolve(w.cwd, expanded));
 
   if (!target) {
     return undefined;

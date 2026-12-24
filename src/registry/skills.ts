@@ -7,6 +7,7 @@ import type { MultiFoxPaths } from "../config/paths";
 import { readText, writeText, existsSync } from "./fs-utils";
 import type { Scope } from "./agents";
 import { BUILTIN_SKILLS } from "./builtin-skills";
+import { preservingTrust, projectTrusted } from "../config/trust";
 
 const SKILL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -21,6 +22,22 @@ export function parseSkill(
   const error  = fm.error ?? (parsed.success ? undefined : zodIssues(parsed.error.issues));
 
   return { name: meta.name, description: meta.description, body: fm.body, ...(error ? { error } : {}) };
+}
+
+/** A folder (following links); false for files and dangling links. */
+function isDir(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Skill names become folder names: refuse anything that could climb out (`..`, separators). */
+function checkName(name: string): void {
+  if (!SKILL_NAME_RE.test(name)) {
+    throw new Error(`Invalid skill name '${name}': use 1-64 letters, digits, - and _`);
+  }
 }
 
 interface Loaded {
@@ -38,7 +55,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
   for (const entry of readdirSync(dir).sort()) {
     const skillDir = join(dir, entry);
 
-    if (!statSync(skillDir).isDirectory()) {
+    if (!isDir(skillDir)) {
       continue;
     }
 
@@ -77,8 +94,13 @@ export function listSkills(paths: MultiFoxPaths): SkillDef[] {
     byName.set(s.name, s);
   }
 
+  const trusted = projectTrusted(paths);
+
   for (const s of loadDir(paths.project.skills, "project").skills) {
-    byName.set(s.name, s);
+    // Skills go into system prompts: an untrusted repo may add its own, not replace the user's.
+    if (trusted || !byName.has(s.name)) {
+      byName.set(s.name, s);
+    }
   }
 
   return [...byName.values()];
@@ -86,7 +108,23 @@ export function listSkills(paths: MultiFoxPaths): SkillDef[] {
 
 /** Skill folders with errors or gaps, for the TUI to show. */
 export function skillProblems(paths: MultiFoxPaths): string[] {
-  return [...loadDir(paths.global.skills, "global").problems, ...loadDir(paths.project.skills, "project").problems];
+  const project            = loadDir(paths.project.skills, "project");
+  const shadowed: string[] = [];
+
+  if (!projectTrusted(paths)) {
+    const taken = new Set([
+      ...BUILTIN_SKILLS.map((s) => s.name),
+      ...loadDir(paths.global.skills, "global").skills.map((s) => s.name),
+    ]);
+
+    for (const s of project.skills.filter((x) => taken.has(x.name))) {
+      shadowed.push(
+        `project skill ${s.name}: ignored until you /trust this project (it would replace your own '${s.name}')`,
+      );
+    }
+  }
+
+  return [...loadDir(paths.global.skills, "global").problems, ...project.problems, ...shadowed];
 }
 
 export function saveSkill(
@@ -94,25 +132,38 @@ export function saveSkill(
   skill: { name: string; description: string; body: string },
   scope: Scope = "project",
 ): string {
+  checkName(skill.name);
+
   const root = scope === "global" ? paths.global.skills : paths.project.skills;
   const file = join(root, skill.name, "SKILL.md");
   const fm   = YAML.stringify({ name: skill.name, description: skill.description }).trim();
 
-  writeText(file, `---\n${fm}\n---\n\n${skill.body.trim()}\n`);
+  const write = () => {
+    writeText(file, `---\n${fm}\n---\n\n${skill.body.trim()}\n`);
 
-  return file;
+    return file;
+  };
+
+  // A change the user makes through MultiFox keeps a trusted project trusted (see preservingTrust).
+  return scope === "project" ? preservingTrust(paths, write) : write();
 }
 
 export function removeSkill(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {
+  checkName(name);
+
   const dir = join(scope === "global" ? paths.global.skills : paths.project.skills, name);
 
   if (!existsSync(dir)) {
     return false;
   }
 
-  rmSync(dir, { recursive: true, force: true });
+  const rm = () => {
+    rmSync(dir, { recursive: true, force: true });
 
-  return true;
+    return true;
+  };
+
+  return scope === "project" ? preservingTrust(paths, rm) : rm();
 }
 
 /** Render the skills attached to an agent into a system-prompt section. */

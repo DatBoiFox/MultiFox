@@ -5,6 +5,7 @@ import type { ProtectedRoots } from "../core/path-guard";
 import type { BashSettings } from "../core/env";
 import type { ToolHost } from "../sandbox/tool-host";
 import type { SandboxAgentHost } from "../sandbox/claude";
+import type { SessionContext } from "../core/context-report";
 
 export interface ProviderContext {
   agentId: string;
@@ -97,6 +98,9 @@ export interface ProviderSession {
 
   /** Apply the reasoning effort of a new mode to a running session. */
   setEffort?(effort: ProviderContext["effort"]): Promise<void>;
+
+  /** What fills the context window now, and the state of the MCP servers (/context). */
+  contextInfo?(): Promise<SessionContext>;
 }
 
 export interface ProviderAdapter {

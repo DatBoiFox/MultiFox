@@ -25,7 +25,16 @@ export async function handoffAgent(
     throw new Error("Nothing to hand off yet");
   }
 
-  const summary = await askModel(manager, `${SUMMARY_INSTRUCTIONS}\nDo not call any tools.\n\n${convo.text}`);
+  // The conversation goes only to the provider that already has it, never to the default one.
+  const summary = await askModel(
+    manager,
+    `${SUMMARY_INSTRUCTIONS}\nDo not call any tools.\n\n${convo.text}`,
+    undefined,
+    {
+      provider: agent.providerName,
+      model:    agent.model,
+    },
+  );
 
   await manager.clearSession(agent);
 

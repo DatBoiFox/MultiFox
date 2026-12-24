@@ -2,6 +2,7 @@ import { Box, Text } from "ink";
 import { theme } from "./theme";
 import { Clickable } from "./Clickable";
 import type { WizardStep } from "../commands/types";
+import { mask } from "../config/secrets";
 
 export interface LineState {
   value: string;
@@ -174,7 +175,9 @@ export function PromptLine({
           </Text>
           <Text>
             {wizard.step.prompt}
-            {wizard.def ? <Text color={theme.muted}> [{wizard.def}]</Text> : null}
+            {wizard.def ? (
+              <Text color={theme.muted}> [{wizard.step.secret ? mask(wizard.def) : wizard.def}]</Text>
+            ) : null}
             {wizard.step.optional ? <Text color={theme.muted}> (optional)</Text> : null}
           </Text>
           {wizard.options.length ? (

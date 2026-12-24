@@ -5,6 +5,7 @@ import { projectTrusted } from "../config/trust";
 import { commands } from "../commands";
 import { KEY_HELP } from "../commands/keys";
 import { theme, formatDuration, progressBar, shortPath } from "./theme";
+import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 import { wrap } from "./SessionView";
 import type { IconMode } from "./icons";
 import { Clickable, Hints, type Press } from "./Clickable";
@@ -199,7 +200,8 @@ export interface TextViewProps {
 }
 
 export function TextView({ title, text, width, height, scroll, onClose }: TextViewProps) {
-  const lines = wrap(text, width - 2);
+  // Diffs, replies and drafts come from files and models: no escape sequence reaches the terminal.
+  const lines = wrap(sanitizeTerminal(text, { keepSgr: false }), width - 2);
   const body  = Math.max(3, height - 2);
   const start = Math.min(scroll, Math.max(0, lines.length - body));
 
@@ -207,7 +209,7 @@ export function TextView({ title, text, width, height, scroll, onClose }: TextVi
     <Box flexDirection="column" height={height}>
       <Box>
         <Text bold color={theme.fox}>
-          {title}{" "}
+          {cleanLabel(title)}{" "}
         </Text>
         <Clickable onClick={onClose}>
           <Text color={theme.muted}>

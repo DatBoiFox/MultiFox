@@ -26,8 +26,21 @@ const DRAFT_TIMEOUT_MS = 180_000;
  * works, removed afterwards). The agent starts with the usual "ask" permissions and is told not to
  * use tools, so a draft can never change anything by itself.
  */
-export async function askModel(manager: AgentManager, prompt: string, timeoutMs = DRAFT_TIMEOUT_MS): Promise<string> {
-  const agent = await manager.spawn({ name: "drafter", role: "solo", permissions: "ask", ceiling: "ask" });
+export async function askModel(
+  manager: AgentManager,
+  prompt: string,
+  timeoutMs = DRAFT_TIMEOUT_MS,
+
+  /** The provider and model to ask (default: the default provider), e.g. the agent whose conversation is summarized. */
+  via?: { provider: string; model?: string },
+): Promise<string> {
+  const agent = await manager.spawn({
+    name:        "drafter",
+    role:        "solo",
+    permissions: "ask",
+    ceiling:     "ask",
+    ...(via ? { provider: via.provider, model: via.model } : {}),
+  });
 
   try {
     if (agent.state === "error") {

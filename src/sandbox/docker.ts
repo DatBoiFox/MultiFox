@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import type {
   CreateSpec,
   ExecOptions,
@@ -13,6 +12,7 @@ import type {
   VmInfo,
   VmState,
 } from "./backend";
+import { findBinary, mustSucceed, runCli, type CliOptions } from "./cli";
 import { toGuest } from "./paths";
 import { GuestProcess, execArgs as sbxExecArgs, withPid } from "./sbx";
 import { hostInfo, type HostInfo } from "./support";
@@ -93,13 +93,15 @@ export const networkName = (name: string) => `${name}-net`;
 
 /**
  * The egress proxy, run with `node -e` in PROXY_IMAGE. Plain HTTP is forwarded, HTTPS goes through
- * CONNECT; both only to hosts on MFOX_ALLOW and not on MFOX_DENY (`*.x.com` also matches `x.com`).
- * Every decision is logged as a JSON line (`docker logs <name>-proxy`).
+ * CONNECT (port 443 unless MFOX_PORTS lists others); both only to hosts on MFOX_ALLOW and not on MFOX_DENY (`*.x.com` also
+ * matches `x.com`). The Host header is the one of the URL that was checked, so a request cannot
+ * name an allowed host and ask a shared front end for another. Every decision is logged as a JSON
+ * line (`docker logs <name>-proxy`).
  */
 export const PROXY_SCRIPT = `
 const http = require("http"), net = require("net");
 const list = (v) => (v || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-const allow = list(process.env.MFOX_ALLOW), deny = list(process.env.MFOX_DENY);
+const allow = list(process.env.MFOX_ALLOW), deny = list(process.env.MFOX_DENY), ports = list(process.env.MFOX_PORTS || "443");
 const match = (h, p) => p === "*" || h === p || (p.startsWith("*.") && (h === p.slice(2) || h.endsWith(p.slice(1))));
 const ok = (h) => { h = String(h || "").toLowerCase().replace(/\\.$/, ""); return !!h && !deny.some((p) => match(h, p)) && allow.some((p) => match(h, p)); };
 const log = (verdict, host, how) => console.log(JSON.stringify({ t: new Date().toISOString(), verdict, host, how }));
@@ -109,7 +111,7 @@ const server = http.createServer((req, res) => {
   try { u = new URL(req.url); } catch { res.writeHead(400); return res.end("MultiFox sandbox proxy: absolute URL expected\\n"); }
   if (u.protocol !== "http:" || !ok(u.hostname)) { log("deny", u.hostname, "http"); res.writeHead(403, { "content-type": "text/plain" }); return res.end(refuse(u.hostname)); }
   log("allow", u.hostname, "http");
-  const headers = { ...req.headers };
+  const headers = { ...req.headers, host: u.host };
   delete headers["proxy-connection"]; delete headers["proxy-authorization"];
   const up = http.request({ host: u.hostname, port: u.port || 80, path: u.pathname + u.search, method: req.method, headers }, (r) => { res.writeHead(r.statusCode || 502, r.headers); r.pipe(res); });
   up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
@@ -118,7 +120,7 @@ const server = http.createServer((req, res) => {
 server.on("connect", (req, sock, head) => {
   const m = /^\\[?([^\\]]+?)\\]?:(\\d+)$/.exec(req.url || "");
   sock.on("error", () => undefined);
-  if (!m || !ok(m[1])) { log("deny", m ? m[1] : req.url, "connect"); return sock.end("HTTP/1.1 403 Forbidden\\r\\ncontent-type: text/plain\\r\\n\\r\\n" + refuse(m ? m[1] : req.url)); }
+  if (!m || !ok(m[1]) || !ports.includes(m[2])) { log("deny", m ? m[1] + ":" + m[2] : req.url, "connect"); return sock.end("HTTP/1.1 403 Forbidden\\r\\ncontent-type: text/plain\\r\\n\\r\\n" + refuse(m ? m[1] : req.url)); }
   log("allow", m[1], "connect");
   const up = net.connect(Number(m[2]), m[1], () => { sock.write("HTTP/1.1 200 Connection Established\\r\\n\\r\\n"); if (head && head.length) up.write(head); up.pipe(sock); sock.pipe(up); });
   up.on("error", () => sock.destroy());
@@ -145,20 +147,7 @@ function knownLocations(): string[] {
 
 /** The absolute path of the docker CLI, or undefined. Relative PATH entries are skipped. */
 export function findDocker(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const exe  = process.platform === "win32" ? "docker.exe" : "docker";
-  const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter((d) => d && isAbsolute(d));
-
-  for (const file of [...dirs.map((d) => join(d, exe)), ...knownLocations()]) {
-    try {
-      if (existsSync(file) && statSync(file).isFile()) {
-        return file;
-      }
-    } catch {
-      // unreadable PATH entry
-    }
-  }
-
-  return undefined;
+  return findBinary("docker", knownLocations(), env);
 }
 
 /** One `--mount` value field, quoted CSV-style when it holds a comma or a quote. */
@@ -182,13 +171,20 @@ export function mountArg(m: Mount, platform: NodeJS.Platform = process.platform)
   ].join(",");
 }
 
-/** The user the container runs as: the host's uid/gid on Linux and macOS, 1000 on Windows. */
-export function containerUser(platform: NodeJS.Platform = process.platform): { uid: number; gid: number } {
-  if (platform === "win32") {
+/**
+ * The user the container runs as: the host's uid/gid on Linux and macOS, 1000 on Windows. Never
+ * root, even when MultiFox runs as root: with `systempaths=unconfined` (below) root in the
+ * container could write kernel settings under /proc/sys.
+ */
+export function containerUser(
+  platform: NodeJS.Platform = process.platform,
+  ids: { uid?: number; gid?: number } = { uid: process.getuid?.(), gid: process.getgid?.() },
+): { uid: number; gid: number } {
+  if (platform === "win32" || ids.uid === undefined || ids.uid === 0) {
     return { uid: 1000, gid: 1000 };
   }
 
-  return { uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000 };
+  return { uid: ids.uid, gid: ids.gid === undefined || ids.gid === 0 ? 1000 : ids.gid };
 }
 
 /** Proxy variables for the sandbox container (lower case too: curl reads only `http_proxy`). */
@@ -314,7 +310,16 @@ export function setupArgv(user: { uid: number; gid: number }): string[] {
 
 /** The `exec` arguments: the same flags as sbx minus `--no-progress` (exported for tests). */
 export function execArgs(name: string, argv: string[], opts: ExecOptions & { interactive?: boolean } = {}): string[] {
-  return sbxExecArgs(name, argv, opts).filter((a) => a !== "--no-progress");
+  const args = sbxExecArgs(name, argv, opts);
+
+  // Only sbx's own flag (it comes before the command): the same word inside the command stays.
+  const at = args.indexOf("--no-progress");
+
+  if (at >= 0 && at < args.length - argv.length) {
+    args.splice(at, 1);
+  }
+
+  return args;
 }
 
 function stateOf(raw: string): VmState {
@@ -362,10 +367,10 @@ export function interpretDocker(
   if (!bin) {
     steps.push(
       h.platform === "linux"
-        ? {
-            label:   "Install Docker Engine (see docs.docker.com/engine/install)",
-            command: "curl -fsSL https://get.docker.com | sh",
-            admin:   true,
+        ? // No `curl … | sh`: the distribution's own packages, as Docker's install guide describes.
+          {
+            label:
+              "Install Docker Engine from your distribution's packages: see https://docs.docker.com/engine/install/",
           }
         : h.platform === "win32"
           ? { label: "Install Docker Desktop", command: "winget install -e Docker.DockerDesktop" }
@@ -445,46 +450,13 @@ export class DockerBackend implements SandboxBackend {
     return this.bin;
   }
 
-  private run(args: string[], opts: { input?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
-    const bin = this.require();
-
-    return new Promise((resolve, reject) => {
-      const child = spawn(bin, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-      let stdout  = "";
-      let stderr  = "";
-
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(new Error(`docker ${args[0]} timed out`));
-      }, opts.timeoutMs ?? 120_000);
-
-      child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-      child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
-
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        resolve({ code: code ?? 1, stdout, stderr });
-      });
-
-      child.stdin.end(opts.input ?? "");
-    });
+  private async run(args: string[], opts?: CliOptions): Promise<ExecResult> {
+    return runCli("docker", this.require(), args, opts);
   }
 
-  private async must(args: string[], opts: { input?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
-    const r = await this.run(args, opts);
-
-    if (r.code !== 0) {
-      const msg = (r.stderr || r.stdout).trim().split("\n").slice(-3).join(" ");
-
-      throw new Error(`docker ${args[0]} failed (${r.code}): ${msg || "no output"}`);
-    }
-
-    return r;
+  /** Run docker and fail with its own message when it exits non-zero. */
+  private async must(args: string[], opts?: CliOptions): Promise<ExecResult> {
+    return mustSucceed("docker", args, await this.run(args, opts));
   }
 
   async support(): Promise<SupportResult> {
@@ -501,6 +473,12 @@ export class DockerBackend implements SandboxBackend {
     }
 
     const r = await this.run(["inspect", "--type", "container", ...names], { timeoutMs: 30_000 });
+
+    // "No such container" means gone. Any other failure (the daemon restarting, a timeout) is an
+    // error, not a removed sandbox, which would lead to `rm -f`.
+    if (r.code !== 0 && !/no such (container|object)/i.test(r.stderr)) {
+      throw new Error(`docker inspect failed: ${r.stderr.trim().split("\n")[0] || `exit ${r.code}`}`);
+    }
 
     try {
       return JSON.parse(r.stdout || "[]") as InspectJson[];

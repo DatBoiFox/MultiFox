@@ -1,13 +1,20 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provider";
 import type { McpServerDef, ProviderDef } from "../config/schema";
+import { resolveMcpCommands } from "../mcp/client";
 import { expandSecret } from "../config/secrets";
-import { runPortable } from "./portable";
+import { runPortable, toJsonSchema } from "./portable";
+import { estimateTokens } from "../core/tokens";
 import { defaultSecretStore, storedCopilotToken } from "../auth";
 import { decide, denyReason, pathFromInput, HARNESS_TOOLS } from "./policy";
 import { guardAccess } from "./access";
 import { copilotKeeps, envOptions, scrubbedEnv, type BashSettings } from "../core/env";
 import type { PortableTool } from "../core/types";
+import type { McpContext, SessionContext } from "../core/context-report";
 import type { SandboxAgentHost } from "../sandbox/claude";
 import { copilotHostView, copilotRuntimeCommand, guestCopilotMcp, killRuntimeArgv } from "../sandbox/copilot";
 
@@ -29,6 +36,34 @@ interface SharedClient {
  */
 const clients = new Map<string, Promise<SharedClient>>();
 
+/**
+ * Which runtime a caller gets: one per place it runs and per set of credentials. A new /login
+ * token, a provider with its own key or different secret settings start a runtime of their own
+ * instead of reusing the first caller's.
+ */
+function clientKey(
+  token: string | undefined,
+  def: ProviderDef,
+  bash?: Pick<BashSettings, "passSecrets" | "env">,
+  sandbox?: SandboxAgentHost,
+): string {
+  const where = sandbox ? `sandbox:${sandbox.name}` : "host";
+
+  const who = createHash("sha256")
+    .update(
+      JSON.stringify([
+        token ?? "",
+        !!bash?.passSecrets,
+        [...(bash?.env?.allow ?? [])].sort(),
+        sandbox ? "" : String(def.options?.cliPath ?? ""),
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 16);
+
+  return `${where}:${who}`;
+}
+
 /** Explicit key > /login token > env tokens. Undefined: the runtime's own logged-in user (host only). */
 async function copilotToken(def: ProviderDef): Promise<string | undefined> {
   return (
@@ -48,12 +83,15 @@ async function copilotToken(def: ProviderDef): Promise<string | undefined> {
  * In sandbox mode the runtime runs in the project's sandbox: the SDK spawns `sbx exec -i … <guest
  * runtime>`, and only the token and allowed names cross into the guest.
  */
-function getClient(
+async function getClient(
   def: ProviderDef,
   bash?: Pick<BashSettings, "passSecrets" | "env">,
   sandbox?: SandboxAgentHost,
 ): Promise<SharedClient> {
-  const key      = sandbox ? `sandbox:${sandbox.name}` : "host";
+  const token = await copilotToken(def);
+
+  // Nothing is awaited from here until the entry is set, so two callers never start two runtimes.
+  const key      = clientKey(token, def, bash, sandbox);
   const existing = clients.get(key);
 
   if (existing) {
@@ -73,8 +111,7 @@ function getClient(
   }
 
   const p = (async (): Promise<SharedClient> => {
-    const sdk   = await import("@github/copilot-sdk");
-    const token = await copilotToken(def);
+    const sdk = await import("@github/copilot-sdk");
 
     if (sandbox) {
       if (!token) {
@@ -203,22 +240,30 @@ function permissionToolName(req: Record<string, unknown>): string {
 }
 
 /**
- * A custom tool's handler with MultiFox's policy in front of it. Harness tools (messaging, tasks)
- * are always allowed; every other portable tool runs code, so it follows the permission level and
- * the mode's restrictions like any other tool call.
+ * A custom tool's handler with MultiFox's policy in front of it, the same checks every provider
+ * applies: the agent's and mode's deny lists (harness tools included), the permission level, and
+ * where the call reaches (working folders, protected and read-only folders). Harness tools
+ * (messaging, tasks) are otherwise always allowed.
  */
 export function gatedHandler(ctx: ProviderContext, t: PortableTool): (args: unknown) => Promise<string> {
   return async (args: unknown) => {
-    if (!HARNESS_TOOLS.has(t.name)) {
-      const verdict = decide(t.name, ctx.permissions, ctx.toolPolicy, args);
+    const verdict = decide(t.name, ctx.permissions, ctx.toolPolicy, args);
 
-      if (verdict === "deny") {
-        return `${denyReason(t.name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
-      }
+    const guarded = HARNESS_TOOLS.has(t.name)
+      ? { verdict, message: undefined }
+      : guardAccess(t.name, args, verdict, {
+          cwd:            ctx.cwd,
+          permissions:    ctx.permissions,
+          protectedRoots: ctx.protectedRoots,
+          customTools:    ctx.toolPolicy.customTools,
+        });
 
-      if (verdict === "ask" && !(await ctx.requestPermission(t.name, args))) {
-        return "The user denied this tool call. Try a different approach or ask the user.";
-      }
+    if (guarded.verdict === "deny") {
+      return `${guarded.message ?? denyReason(t.name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
+    }
+
+    if (guarded.verdict === "ask" && !(await ctx.requestPermission(t.name, args))) {
+      return "The user denied this tool call. Try a different approach or ask the user.";
     }
 
     return (await runPortable(t, args)).output;
@@ -232,8 +277,9 @@ export function gatedHandler(ctx: ProviderContext, t: PortableTool): (args: unkn
 /**
  * What the Copilot CLI may pick up from the repository on its own. Repo hooks (`.github/hooks/`)
  * run commands and discovered config can add MCP servers. Neither is covered by the trust hash,
- * so both stay off even in trusted projects. Repo instructions (AGENTS.md, `.github/copilot-instructions.md`) load only
- * for trusted projects too, as with Claude's project settings.
+ * so both stay off even in trusted projects. The repository's instruction files (AGENTS.md,
+ * `.github/copilot-instructions.md` and the like) load only for trusted projects too, as with
+ * Claude's project settings.
  */
 export function copilotRepoOptions(trusted: boolean | undefined) {
   return {
@@ -243,6 +289,10 @@ export function copilotRepoOptions(trusted: boolean | undefined) {
     enableOnDemandInstructionDiscovery: !!trusted,
   };
 }
+
+/** A runtime event; its `data` differs per type and the SDK does not type most of them. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type CopilotEvent = { type: string; agentId?: string; data: Record<string, any> };
 
 class CopilotAgentSession implements ProviderSession {
   private session?: CopilotSession;
@@ -263,6 +313,11 @@ class CopilotAgentSession implements ProviderSession {
   private shownReasoning = "";
   private toolNames = new Map<string, string>();
 
+  /** The runtime's latest context figures and MCP server states, for /context. */
+  private usage?: Record<string, number | undefined>;
+  private mcpStates = new Map<string, McpContext>();
+  private opening?: Promise<CopilotSession>;
+
   constructor(
     private ctx: ProviderContext,
     private def: ProviderDef,
@@ -275,6 +330,17 @@ class CopilotAgentSession implements ProviderSession {
     let cwd       = ctx.cwd;
     let extra     = [...(ctx.protectedRoots?.extra ?? [])];
     let mcp       = toCopilotMcp(ctx.mcpServers);
+
+    if (!box) {
+      // On the host each stdio command is resolved on PATH first (see resolveMcpCommands).
+      const resolved = resolveMcpCommands(ctx.mcpServers, ctx.cwd);
+
+      if (resolved.missing.length) {
+        ctx.notice?.(`⚠ MCP servers left out: ${resolved.missing.join("; ")}`);
+      }
+
+      mcp = toCopilotMcp(resolved.servers);
+    }
 
     if (box) {
       const g = box.toGuest(ctx.cwd);
@@ -329,6 +395,7 @@ class CopilotAgentSession implements ProviderSession {
           cwd:            ctx.cwd,
           permissions:    ctx.permissions,
           protectedRoots: ctx.protectedRoots,
+          customTools:    ctx.toolPolicy.customTools,
         });
 
         const verdict = guarded.verdict;
@@ -358,7 +425,14 @@ class CopilotAgentSession implements ProviderSession {
     } as import("@github/copilot-sdk").SessionConfig;
   }
 
-  private async ensure(): Promise<CopilotSession> {
+  /** The session, opened when there is none. Callers at the same moment share one attempt. */
+  private ensure(): Promise<CopilotSession> {
+    this.opening ??= this.open().finally(() => (this.opening = undefined));
+
+    return this.opening;
+  }
+
+  private async open(): Promise<CopilotSession> {
     const { ctx } = this;
     const shared  = await getClient(this.def, ctx.bash, ctx.sandbox);
 
@@ -384,13 +458,13 @@ class CopilotAgentSession implements ProviderSession {
       : await client.createSession(config);
 
     this.client      = client;
-    this.unsubscribe = session.on((event) => this.handle(event as { type: string; data: Record<string, any> }));
+    this.unsubscribe = session.on((event) => this.handle(event as CopilotEvent));
     this.session     = session;
 
     return session;
   }
 
-  private handle(event: { type: string; data: Record<string, any> }): void {
+  private handle(event: CopilotEvent): void {
     const { ctx } = this;
     const d       = event.data ?? {};
 
@@ -520,6 +594,23 @@ class CopilotAgentSession implements ProviderSession {
 
         break;
       }
+      case "session.usage_info":
+        // A subagent has a context of its own.
+        if (!event.agentId && typeof d.currentTokens === "number") {
+          this.usage = d;
+          ctx.emit({ type: "context", tokens: d.currentTokens, window: d.tokenLimit || undefined });
+        }
+
+        break;
+      case "session.mcp_servers_loaded":
+        for (const s of (d.servers ?? []) as McpContext[]) {
+          this.mcpStates.set(s.name, { name: s.name, status: s.status, error: s.error });
+        }
+
+        break;
+      case "session.mcp_server_status_changed":
+        this.mcpStates.set(d.serverName, { name: d.serverName, status: d.status, error: d.error });
+        break;
       case "assistant.usage":
         ctx.emit({
           type:         "usage",
@@ -543,6 +634,153 @@ class CopilotAgentSession implements ProviderSession {
       default:
         break;
     }
+  }
+
+  /**
+   * Copilot's own breakdown, also before the first message (see attribution). An older runtime
+   * without it gives its latest totals, or before the first message only MultiFox's own share.
+   */
+  async contextInfo(): Promise<SessionContext> {
+    const session = await this.ensure();
+    const own     = await this.attribution(session);
+    const u       = this.usage;
+
+    const parts = own
+      ? [
+          { label: "System prompt", tokens: own.categories.systemPrompt },
+          { label: "Custom instructions", tokens: own.categories.customInstructions },
+          { label: "System tools", tokens: own.categories.systemTools },
+          { label: "MCP tools", tokens: own.categories.mcpTools },
+          { label: "Messages", tokens: own.categories.messages },
+        ]
+      : u
+        ? [
+            { label: "System prompt", tokens: u.systemTokens ?? 0 },
+            { label: "Tools (built in, MultiFox and MCP)", tokens: u.toolDefinitionsTokens ?? 0 },
+            { label: "Messages", tokens: u.conversationTokens ?? 0 },
+          ]
+        : [
+            { label: "MultiFox system prompt", tokens: estimateTokens(this.ctx.systemPrompt) },
+            {
+              label: "MultiFox tools",
+              tokens: this.ctx.tools.reduce(
+                (n, t) => n + estimateTokens(t.name + t.description + JSON.stringify(toJsonSchema(t))),
+                0,
+              ),
+            },
+          ];
+
+    // MultiFox's tools are part of Copilot's tool list; shown as a server of their own, as with Claude.
+    const mine = (own?.entries ?? []).filter(
+      (e) => e.kind === "toolDefinition" && this.ctx.tools.some((t) => e.id === `toolDefinition:${t.name}`),
+    );
+
+    const mcp = await this.mcpInfo(session);
+
+    if (mine.length) {
+      mcp.push({
+        name:   "multifox (built in)",
+        status: "connected",
+        tools:  this.ctx.tools.length,
+        loaded: mine.length,
+        tokens: mine.reduce((n, e) => n + e.tokens, 0),
+      });
+    }
+
+    const list = (title: string, kind: string) => ({
+      title,
+      items: (own?.entries ?? []).filter((e) => e.kind === kind).map((e) => ({ name: e.label, tokens: e.tokens })),
+    });
+
+    return {
+      total:     own?.totalTokens ?? u?.currentTokens ?? parts.reduce((n, p) => n + p.tokens, 0),
+      window:    own?.limit ?? u?.tokenLimit,
+      estimated: !own && !u,
+      parts:     parts.filter((p) => p.tokens > 0),
+
+      // Its own "buffer" is room for the reply; what compaction keeps free follows from the threshold.
+      compactsAt: own?.compactionThreshold,
+      mcp,
+      lists: [list("Copilot skills", "skill"), list("Copilot agents", "subagent"), list("Tools", "toolDefinition")],
+      note:
+        own || u
+          ? undefined
+          : "Only MultiFox's part so far: Copilot reports its own prompt and tools after the first message",
+    };
+  }
+
+  /**
+   * The runtime's per-source breakdown; undefined when it is too old to know the call. Before the
+   * first message the runtime has not built its prompt and tool list yet, so it is asked to: that
+   * sends nothing to the model.
+   */
+  private async attribution(session: CopilotSession) {
+    try {
+      const { metadata, tools } = session.rpc;
+      const known               = (await metadata.getContextAttribution()).contextAttribution;
+
+      if (known || this.turnDone) {
+        return known ?? undefined;
+      }
+
+      await tools.initializeAndValidate();
+
+      // Give the MCP servers a moment to connect, then count again with the tools they brought.
+      const pending = async () => (await session.rpc.mcp.list()).servers.some((s) => s.status === "pending");
+      let waited    = false;
+
+      for (let i = 0; i < 10 && (await pending()); i++) {
+        waited = true;
+
+        await new Promise((r) => setTimeout(r, 300));
+      }
+
+      if (waited && !this.turnDone) {
+        await tools.initializeAndValidate();
+      }
+
+      return (await metadata.getContextAttribution()).contextAttribution ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The session's MCP servers with what their tools cost; from the runtime's events when it cannot be asked. */
+  private async mcpInfo(session: CopilotSession): Promise<McpContext[]> {
+    const states = new Map(this.mcpStates);
+    const plain = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
+    let costs: Array<{ serverName: string; totalTokens: number; tools: Array<{ deferred: boolean }> }> = [];
+
+    try {
+      const { mcp } = session.rpc;
+
+      for (const s of (await mcp.list()).servers) {
+        states.set(s.name, { name: s.name, status: s.status, error: s.error });
+      }
+
+      costs = (await mcp.getToolTokenBreakdown()).servers;
+    } catch {
+      // an older runtime: the states from its events have to do
+    }
+
+    for (const name of Object.keys(this.ctx.mcpServers)) {
+      if (!states.has(name)) {
+        states.set(name, { name, status: "unknown" });
+      }
+    }
+
+    return [...states.values()].map((s) => {
+      const cost = costs.find((c) => plain(c.serverName) === plain(s.name));
+
+      return cost
+        ? {
+            ...s,
+            tools:  cost.tools.length,
+            loaded: cost.tools.filter((t) => !t.deferred).length,
+            tokens: cost.totalTokens,
+          }
+        : s;
+    });
   }
 
   private showReasoning(text: unknown): void {
@@ -616,11 +854,21 @@ export const copilotAdapter: ProviderAdapter = {
     return (models as Array<{ id: string }>).map((m) => m.id);
   },
   async test(def, model) {
-    const { sdk, client } = await getClient(def);
+    const { client } = await getClient(def);
+
+    // A connection check, not an agent: no tools, no repository instructions, an empty folder.
+    const empty = mkdtempSync(join(tmpdir(), "multifox-copilot-test-"));
 
     const session = await client
-      .createSession({ model: model ?? def.defaultModel, onPermissionRequest: sdk.approveAll })
+      .createSession({
+        model:            model ?? def.defaultModel,
+        workingDirectory: empty,
+        ...copilotRepoOptions(false),
+        onPermissionRequest: async () => ({ kind: "reject", feedback: "This is only a connection test." }) as never,
+      } as never)
       .catch((e) => {
+        rmSync(empty, { recursive: true, force: true });
+
         throw withHint(e);
       });
 
@@ -632,6 +880,8 @@ export const copilotAdapter: ProviderAdapter = {
       throw withHint(e);
     } finally {
       await session.disconnect().catch(() => undefined);
+
+      rmSync(empty, { recursive: true, force: true });
     }
   },
 };

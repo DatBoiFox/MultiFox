@@ -7,6 +7,8 @@ import { builtinTools } from "../providers/builtin-tools";
 import { BUILTIN_PROVIDERS } from "../registry/providers";
 import { BUILTIN_MODES } from "../registry/modes";
 import type { PortableTool } from "../core/types";
+import { BUILTIN_AGENTS } from "../registry/agents";
+import { ContextStore, recallTool } from "../core/context-store";
 
 const NOTE = "<!-- Generated from the code by `npm run docs`. -->";
 
@@ -34,13 +36,15 @@ export function commandsReference(): string {
     out.push("", `## ${g}`);
 
     for (const c of commands.filter((x) => x.group === g)) {
+      const desc = /[.!?)]$/.test(c.description) ? c.description : `${c.description}.`;
+
       out.push(
         "",
         `### /${c.name}`,
         "",
         `\`${c.usage}\``,
         "",
-        c.description + (c.aliases?.length ? ` Aliases: ${c.aliases.map((a) => `\`/${a}\``).join(", ")}.` : ""),
+        desc + (c.aliases?.length ? ` Aliases: ${c.aliases.map((a) => `\`/${a}\``).join(", ")}.` : ""),
       );
 
       if (c.pick) {
@@ -108,8 +112,15 @@ function schemaRows(schema: JsonProp, prefix = ""): string[][] {
 
 function schemaTable(schema: z.ZodType): string {
   const json = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as JsonProp;
+  const rows = schemaRows(json);
 
-  return table(["Key", "Type", "Default", "Notes"], schemaRows(json));
+  // A Notes column only when some key has a description.
+  return rows.some((r) => r[3])
+    ? table(["Key", "Type", "Default", "Notes"], rows)
+    : table(
+        ["Key", "Type", "Default"],
+        rows.map((r) => r.slice(0, 3)),
+      );
 }
 
 export function configReference(): string {
@@ -160,12 +171,14 @@ export function toolsReference(): string {
   // Only names, descriptions and shapes are read; no handler runs.
   const files = builtinTools({ cwd: ".", checkWrite: () => ({ ok: true }), bash: none });
 
+  // The agents every installation has, so descriptions that list them read as they will.
   const collab = createCollabTools(
-    { agentDefs: () => [], config: { limits: { maxDelegationDepth: 2 } } } as never,
+    { agentDefs: () => BUILTIN_AGENTS, config: { limits: { maxDelegationDepth: 2 } } } as never,
     { spec: { role: "lead" }, depth: 0 } as never,
   );
 
-  const lead = new Set(["delegate_task", "wait_for_agent"]);
+  const recall = recallTool(new ContextStore("."));
+  const lead   = new Set(["delegate_task", "wait_for_agent"]);
 
   return [
     NOTE,
@@ -186,6 +199,22 @@ export function toolsReference(): string {
     "Agents on Claude and Copilot bring their own. MultiFox provides these for OpenAI-compatible (BYOM) agents.",
     "",
     table(["Tool", "What it does", "Arguments"], toolRows(files)),
+    "",
+    "## Context tools (BYOM)",
+    "",
+    "OpenAI-compatible agents also get these. `recall` brings back output the harness cleared to save context; `mcp_load_tools` appears when the MCP servers have many tools, whose schemas are then loaded on request.",
+    "",
+    table(
+      ["Tool", "What it does", "Arguments"],
+      [
+        ...toolRows([recall]),
+        [
+          "`mcp_load_tools`",
+          "Load the full schemas of MCP tools by name (or a short search query); they become callable on the next step. Its description lists the tools there are.",
+          "`names`, `query`",
+        ],
+      ],
+    ),
     "",
   ].join("\n");
 }

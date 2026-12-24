@@ -1,7 +1,8 @@
 import { McpServerSchema, type McpServerDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { readJson, writeJson } from "./fs-utils";
-import { preservingTrust, projectTrusted } from "../config/trust";
+import { preservingTrust, projectSecretId, projectTrusted } from "../config/trust";
+import { forgetMcpSecrets, isLiteralSecret, mcpSecretKey, SECRET_REF_RE, storeMcpSecret } from "../config/secrets";
 import type { Scope } from "./agents";
 
 export interface ScopedMcpServer {
@@ -91,12 +92,82 @@ export function listMcp(paths: MultiFoxPaths): ScopedMcpServer[] {
 
   // Project MCP servers run commands / send headers with secrets; only honour them once trusted.
   if (projectTrusted(paths)) {
+    const project = projectSecretId(paths);
+
     for (const [name, def] of Object.entries(load(paths.project.mcp))) {
-      out.set(name, { name, def, scope: "project" });
+      out.set(name, { name, def: confineSecrets(name, def, project), scope: "project" });
     }
   }
 
   return [...out.values()];
+}
+
+/**
+ * A project server may read only the tokens saved for it in this project
+ * (`${secret:mcp:<server>:<VAR>@<id>}`); any other stored secret, such as a provider key, reads as
+ * empty. Otherwise a repo could hand the user's stored OpenAI key to a server of its choosing.
+ */
+function confineSecrets(name: string, def: McpServerDef, project: string): McpServerDef {
+  const fix = (rec: Record<string, string> | undefined) =>
+    rec &&
+    Object.fromEntries(
+      Object.entries(rec).map(([k, v]) => [
+        k,
+        v.replace(SECRET_REF_RE, (ref, id: string) =>
+          id.startsWith(mcpSecretKey(secretName(name), "")) && id.endsWith(`@${project}`) ? ref : "",
+        ),
+      ]),
+    );
+
+  return "command" in def ? { ...def, env: fix(def.env) } : { ...def, headers: fix(def.headers) };
+}
+
+/** A server name as it appears in the names of its stored tokens. */
+const secretName = (server: string) => server.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64) || "_";
+
+/** Env variables and headers whose values are credentials, by name. */
+const SECRET_NAME = /(key|token|secret|passw|pwd|credential|auth|cookie|session|bearer|private)/i;
+
+/** Values that look like a credential whatever their name: well-known token prefixes or a long random string. */
+function looksLikeToken(v: string): boolean {
+  return (
+    /^(sk-|sk_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abpr]-|AKIA|AIza|hf_|pplx-|gsk_)/.test(v) ||
+    (/^[A-Za-z0-9_\-.+=]{32,}$/.test(v) && /[0-9]/.test(v) && /[A-Za-z]/.test(v))
+  );
+}
+
+/**
+ * Tokens in an MCP server's env or headers go to the secret store (keychain or encrypted file) and
+ * the file gets a `${secret:mcp:…}` reference, so `.multifox/mcp.json` stays safe to commit.
+ * Project tokens are saved per project.
+ */
+function storeSecrets(name: string, def: McpServerDef, project?: string): McpServerDef {
+  const move = (rec: Record<string, string> | undefined) =>
+    rec &&
+    Object.fromEntries(
+      Object.entries(rec).map(([k, v]) => [
+        k,
+        isLiteralSecret(v) && (SECRET_NAME.test(k) || looksLikeToken(v.replace(/^bearer\s+/i, "")))
+          ? storeMcpSecret(secretName(name), k.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128), v, project)
+          : v,
+      ]),
+    );
+
+  return "command" in def ? { ...def, env: move(def.env) } : { ...def, headers: move(def.headers) };
+}
+
+/** The stored names a server's own `${secret:mcp:…}` references read (to forget them with the server). */
+function ownSecretRefs(name: string, def: unknown): string[] {
+  const text          = JSON.stringify(def ?? {});
+  const out: string[] = [];
+
+  for (const m of text.matchAll(SECRET_REF_RE)) {
+    if (m[1]!.startsWith(mcpSecretKey(secretName(name), ""))) {
+      out.push(m[1]!);
+    }
+  }
+
+  return out;
 }
 
 /** Servers that were skipped or are hidden, so a missing server is never silent. */
@@ -131,12 +202,13 @@ export function saveMcp(paths: MultiFoxPaths, name: string, def: McpServerDef, s
     throw new Error(`'${name}' is reserved for MultiFox's own tools; pick another server name`);
   }
 
-  const file = scope === "global" ? paths.global.mcp : paths.project.mcp;
+  const file    = scope === "global" ? paths.global.mcp : paths.project.mcp;
+  const project = scope === "project" ? projectSecretId(paths) : undefined;
 
   const write = () => {
     const current = rawServers(file);
 
-    current[name] = McpServerSchema.parse(def);
+    current[name] = storeSecrets(name, McpServerSchema.parse(def), project);
     writeJson(file, { mcpServers: current });
 
     return file;
@@ -155,8 +227,11 @@ export function removeMcp(paths: MultiFoxPaths, name: string, scope: Scope = "pr
       return false;
     }
 
+    const refs = ownSecretRefs(name, current[name]);
+
     delete current[name];
     writeJson(file, { mcpServers: current });
+    forgetMcpSecrets(refs);
 
     return true;
   };

@@ -16,9 +16,11 @@
 | `Ctrl+D` | den (providers) |
 | `Esc` | interrupt the agent, or go back |
 | `PgUp / PgDn` | scroll |
+| `Home / End` | top / bottom of the transcript (empty prompt) |
 | `Ctrl+Backspace / Ctrl+Delete` | delete the word left / right of the cursor (Alt+Backspace works too) |
 | `Ctrl+Left / Ctrl+Right` | move the cursor by words |
 | `Ctrl+O` | thinking: collapsed → expanded → hidden (/thinking for progress notes) |
 | `y / n / a` | answer an approval (with an empty input) |
+| `Ctrl+C` | interrupt the agent; when it is idle, clear the input |
 | `Ctrl+C twice` | quit and stop all agents |
 | `Mouse` | click tabs, rows, buttons and key hints; double click opens a row; wheel scrolls; Shift+drag selects text; --no-mouse turns it off |

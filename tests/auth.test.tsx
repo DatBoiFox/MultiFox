@@ -437,11 +437,18 @@ describe("/login /logout /accounts", () => {
     const ctx = {
       manager: m,
       reload() {},
-      ui: { notify: (t: string) => notes.push(t), pick() {} },
+      ui: {
+        notify: (t: string) => notes.push(t),
+        pick() {},
+
+        // /logout asks first; answer yes.
+        startWizard: (spec: { onDone: (a: Record<string, string>) => unknown }) => void spec.onDone({ ok: "yes" }),
+      },
     } as unknown as CommandContext;
 
     await runCommand("/login claude", ctx);
     await runCommand("/logout claude", ctx);
+    await new Promise((r) => setTimeout(r, 10));
     expect(login).toHaveBeenCalled();
     expect(logout).toHaveBeenCalled();
     expect(notes).toEqual(expect.arrayContaining(["Signed in", "Signed out"]));

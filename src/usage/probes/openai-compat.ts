@@ -4,6 +4,7 @@ import type { Meter, ProbeOptions, ProbeResult } from "../types";
 import { metersFromHeaders } from "../headers";
 import { parseReset } from "../resets";
 import { describeError, getJson, usd } from "./http";
+import { insecureBaseURL } from "../../registry/providers";
 
 export type CompatKind = "openai" | "openrouter" | "ollama" | "generic";
 
@@ -44,6 +45,16 @@ export async function probeOpenAICompat(def: ProviderDef, o: ProbeOptions): Prom
 
   if (!def.baseURL) {
     return { state: "error", headline: "no base URL", facts, error: "Set baseURL for this provider" };
+  }
+
+  // The probe sends the key too: never over plain http unless the user accepted it for this provider.
+  if (insecureBaseURL(def.baseURL) && !def.allowHttp) {
+    return {
+      state:    "error",
+      headline: "plain http",
+      facts,
+      error: "Not checked: the key would travel unencrypted. Use https, or re-add the provider with --allow-http.",
+    };
   }
 
   const missing = missingEnv(def.apiKey, o.env);

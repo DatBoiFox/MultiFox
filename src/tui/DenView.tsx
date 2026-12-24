@@ -5,7 +5,9 @@ import type { Meter, ProbeState, ProviderStatus } from "../usage/types";
 import { formatAgo, formatReset } from "../usage/resets";
 import { PROVIDER_PRESETS } from "../commands/wizards";
 import { theme, formatTokens, progressBar } from "./theme";
+import { cleanLabel } from "../core/sanitize";
 import { Clickable, Hints, type Press } from "./Clickable";
+import { fit } from "./shared";
 
 export type DenRow = { kind: "provider"; status: ProviderStatus } | { kind: "connect" };
 
@@ -31,8 +33,6 @@ export interface DenViewProps {
   onConnect?: (preset?: string) => void;
   press?: Press;
 }
-
-const fit = (s: string, n: number) => (s.length > n ? s.slice(0, Math.max(0, n - 1)) + "…" : s.padEnd(n));
 
 const STATE_COLOR: Record<ProbeState, string> = {
   ok:       theme.ok,
@@ -214,7 +214,7 @@ function MeterLine({ m, width, ascii }: { m: Meter; width: number; ascii: boolea
     return (
       <Text wrap="truncate">
         {fit(m.label, LABEL)}
-        {m.detail ? <Text>{m.detail} </Text> : null}
+        {m.detail ? <Text>{cleanLabel(m.detail)} </Text> : null}
         <Text color={theme.muted}>
           {m.note ?? ""}
           {m.note && reset ? " · " : ""}
@@ -231,7 +231,7 @@ function MeterLine({ m, width, ascii }: { m: Meter; width: number; ascii: boolea
       {fit(m.label, LABEL)}
       <Text color={meterColor(m.usedPercent)}>{progressBar(m.usedPercent, barWidth, ascii)}</Text>
       <Text bold> {String(pct).padStart(3)}%</Text>
-      {m.detail ? <Text> {m.detail}</Text> : null}
+      {m.detail ? <Text> {cleanLabel(m.detail)}</Text> : null}
       {reset ? <Text color={theme.muted}> {reset}</Text> : null}
       {m.note ? <Text color={theme.muted}> {m.note}</Text> : null}
     </Text>
@@ -288,8 +288,8 @@ function ProviderDetail({
               {s.signIn.state === "out" ? "not signed in" : s.signIn.state === "expired" ? "expired" : "signed in"}
             </Text>
             <Text color={theme.muted}>
-              {s.signIn.state === "out" ? "" : ` · ${s.signIn.detail}`} · <Text color={theme.accent}>[c]</Text>{" "}
-              {s.signIn.state === "out" ? "sign in" : "change"}
+              {s.signIn.state === "out" ? "" : ` · ${cleanLabel(s.signIn.detail ?? "")}`} ·{" "}
+              <Text color={theme.accent}>[c]</Text> {s.signIn.state === "out" ? "sign in" : "change"}
             </Text>
           </Text>
         </Clickable>

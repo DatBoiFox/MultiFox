@@ -3,7 +3,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { AgentDefSchema, type AgentDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
+import { checkItemName, readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
 import { splitFrontmatter, zodIssues } from "./frontmatter";
 import { preservingTrust, projectTrusted } from "../config/trust";
 
@@ -152,8 +152,11 @@ function untrustedAgent(a: ScopedAgentDef): ScopedAgentDef {
     ...a,
     permissions: undefined,
     mode:        undefined,
-    tools:       { deny: a.tools.deny },
-    workspace:   a.workspace.mode === "path" ? { mode: "shared" } : a.workspace,
+
+    // The global turn limit applies, not one the repo chose.
+    maxTurns:  undefined,
+    tools:     { deny: a.tools.deny },
+    workspace: a.workspace.mode === "path" ? { mode: "shared" } : a.workspace,
   };
 }
 
@@ -245,6 +248,8 @@ export function saveAgent(
 }
 
 export function removeAgent(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {
+  checkItemName("agent", name);
+
   const write = () => {
     let removed = false;
 

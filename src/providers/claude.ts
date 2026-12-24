@@ -1,5 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provider";
 import type { McpServerDef } from "../config/schema";
+import type { SessionContext } from "../core/context-report";
+import { resolveMcpCommands } from "../mcp/client";
 import { runPortable } from "./portable";
 import { decide, denyReason, categorize, pathFromInput } from "./policy";
 import { guardAccess } from "./access";
@@ -143,6 +148,13 @@ const CLAUDE_TOOLS = [
 ];
 
 /**
+ * Claude Code tools that are always off: they schedule work that outlives the session or starts
+ * remote agents (CronCreate writes `.claude/scheduled_tasks.json`), and MultiFox's checks cannot
+ * follow what they run later.
+ */
+export const CLAUDE_ALWAYS_OFF = ["CronCreate", "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup"];
+
+/**
  * An agent's `tools.deny` as Claude tool names. Known names get the SDK's casing, `web` expands to
  * the web tools, and the other categories (read, edit, bash, other) are left to the policy in
  * `canUseTool`. Unknown names (MCP tools and the like) pass through unchanged.
@@ -203,6 +215,9 @@ export const routeThroughCanUseTool = {
 class ClaudeSession implements ProviderSession {
   private input = new InputQueue();
   private q?: Query;
+
+  /** The MCP config file for a host session (see writeMcpFile). */
+  private mcpFile?: string;
   private turnDone?: { resolve: () => void; reject: (e: Error) => void };
   private sessionId = "";
   private toolNames = new Map<string, string>();
@@ -220,6 +235,24 @@ class ClaudeSession implements ProviderSession {
   /** The login passed into the sandbox: a token or key saved in MultiFox first, else the host's login. */
   private sandboxLogin(): ClaudeLogin {
     return Object.keys(this.creds).length ? claudeLogin(this.creds) : claudeLogin();
+  }
+
+  /**
+   * MCP servers for the CLI. On the host each stdio command is resolved on PATH first (see
+   * resolveMcpCommands); in the sandbox the guest's own PATH applies.
+   */
+  private hostMcp(): Record<string, McpServerDef> {
+    if (this.ctx.sandbox) {
+      return this.ctx.mcpServers;
+    }
+
+    const { servers, missing } = resolveMcpCommands(this.ctx.mcpServers, this.ctx.cwd);
+
+    if (missing.length) {
+      this.ctx.notice?.(`⚠ MCP servers left out: ${missing.join("; ")}`);
+    }
+
+    return servers;
   }
 
   /** Options that run the CLI inside the sandbox (sandbox mode only). */
@@ -299,13 +332,18 @@ class ClaudeSession implements ProviderSession {
       ),
     });
 
+    this.writeMcpFile();
+
     this.q = sdk.query({
       prompt: this.input,
       options: {
-        cwd:                    ctx.cwd,
-        model:                  ctx.model ?? ctx.def.defaultModel,
-        systemPrompt:           { type: "preset", preset: "claude_code", append: ctx.systemPrompt },
-        mcpServers:             { ...(toClaudeMcp(ctx.mcpServers) as Record<string, never>), multifox: harness },
+        cwd:          ctx.cwd,
+        model:        ctx.model ?? ctx.def.defaultModel,
+        systemPrompt: { type: "preset", preset: "claude_code", append: ctx.systemPrompt },
+        mcpServers: {
+          ...(this.mcpFile ? {} : (toClaudeMcp(this.hostMcp()) as Record<string, never>)),
+          multifox: harness,
+        },
         includePartialMessages: true,
         maxTurns:               ctx.maxTurns,
 
@@ -320,19 +358,22 @@ class ClaudeSession implements ProviderSession {
         // Folders the user added (/add-dir); MultiFox's own checks still decide every call.
         ...(ctx.protectedRoots?.extra?.length ? { additionalDirectories: [...ctx.protectedRoots.extra] } : {}),
         permissionMode:  "default",
-        disallowedTools: claudeDisallowed(ctx.agentDeny),
+        disallowedTools: [...CLAUDE_ALWAYS_OFF, ...(claudeDisallowed(ctx.agentDeny) ?? [])],
         hooks:           routeThroughCanUseTool,
         ...(ctx.effort ? { effort: ctx.effort } : {}),
 
         // Newer models send empty thinking unless asked for a summary. Only the display changes:
         // whether and how much Claude thinks stays its own (and the model's) default.
-        extraArgs: { "thinking-display": "summarized" },
+        extraArgs: { "thinking-display": "summarized", ...(this.mcpFile ? { "mcp-config": this.mcpFile } : {}) },
 
         // In the sandbox the guest's own `claude` runs; a host executable path means nothing there.
         pathToClaudeCodeExecutable: ctx.sandbox
           ? undefined
           : ((ctx.def.options?.executable as string | undefined) ?? undefined),
         ...sandboxed,
+
+        // Started again after Claude Code ended: carry on with the same conversation.
+        ...(this.sessionId && !ctx.sandbox ? { resume: this.sessionId } : {}),
 
         // Replaces the inherited environment: Claude's own login stays, other credentials do not
         // reach its Bash tool or MCP servers unless bash.passSecrets is on.
@@ -353,6 +394,7 @@ class ClaudeSession implements ProviderSession {
             cwd:            ctx.cwd,
             permissions:    ctx.permissions,
             protectedRoots: ctx.protectedRoots,
+            customTools:    ctx.toolPolicy.customTools,
           });
 
           const verdict = guarded.verdict;
@@ -394,7 +436,8 @@ class ClaudeSession implements ProviderSession {
       }
 
       if (q === this.q) {
-        this.turnDone?.resolve();
+        // Claude Code ended without finishing the turn (it crashed or was killed).
+        this.ended(this.turnDone ? "Claude Code stopped before the turn finished" : undefined);
       }
     } catch (err) {
       // A query replaced by refreshLogin() ends quietly.
@@ -402,18 +445,39 @@ class ClaudeSession implements ProviderSession {
         return;
       }
 
-      const tail    = this.ctx.sandbox && this.stderrTail.length ? ` (sandbox: ${this.stderrTail.join(" | ")})` : "";
-      const message = `${(err as Error).message}${tail}`;
+      const tail = this.ctx.sandbox && this.stderrTail.length ? ` (sandbox: ${this.stderrTail.join(" | ")})` : "";
 
+      this.ended(`${(err as Error).message}${tail}`);
+    }
+  }
+
+  /**
+   * The query is gone: the waiting turn fails with `message`, and the next prompt starts Claude
+   * Code again (resuming the conversation) instead of writing to a process that no longer reads.
+   */
+  private ended(message: string | undefined): void {
+    const done = this.turnDone;
+
+    this.turnDone = undefined;
+    this.q        = undefined;
+    this.input.close();
+    this.input = new InputQueue();
+
+    if (message) {
       this.ctx.emit({ type: "error", message });
-      this.turnDone?.reject(new Error(message));
+      done?.reject(new Error(message));
+    } else {
+      done?.resolve();
     }
   }
 
   /** Claude Code's own progress notes: retries, compaction, warnings, model fallbacks, subagents. */
   private progress(msg: SDKMessage): void {
     const { ctx } = this;
-    const m       = msg as { subtype?: string } & Record<string, any>;
+
+    // System messages of many subtypes, most of them not in the SDK's types.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const m = msg as { subtype?: string } & Record<string, any>;
 
     const progress = (text: string) => ctx.emit({ type: "progress", text });
 
@@ -615,6 +679,7 @@ class ClaudeSession implements ProviderSession {
   send(prompt: string): Promise<void> {
     try {
       if (!this.q) {
+        // First prompt, or Claude Code ended: start it (again), resuming the conversation.
         this.start();
       } else {
         this.refreshLogin();
@@ -645,6 +710,70 @@ class ClaudeSession implements ProviderSession {
     await this.q?.applyFlagSettings({ effortLevel: effort ?? null });
   }
 
+  /**
+   * Claude Code's own /context figures. It answers only while it runs, so it is started here when
+   * no message was sent yet; that costs no tokens, and the first message then uses the same process.
+   */
+  async contextInfo(): Promise<SessionContext> {
+    const fresh = !this.q;
+
+    if (fresh) {
+      this.start();
+    }
+
+    const q     = this.q!;
+    let servers = await q.mcpServerStatus();
+
+    // Just started: give the MCP servers a moment to connect, so their tools are counted.
+    for (let i = 0; fresh && i < 10 && servers.some((s) => s.status === "pending"); i++) {
+      await new Promise((r) => setTimeout(r, 300));
+
+      servers = await q.mcpServerStatus();
+    }
+
+    // "summary" works from the last reply and local estimates: no extra API calls.
+    const use = await q.getContextUsage({ detail: "summary" });
+
+    // Tools carry the server's name in the form used in tool names.
+    const plain = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
+
+    const rows = (kind: string) =>
+      use.categories.filter((c) => c.kind === kind && c.tokens > 0).map((c) => ({ label: c.name, tokens: c.tokens }));
+
+    const off = use.isAutoCompactEnabled === false;
+
+    return {
+      total:      use.totalTokens,
+      window:     use.maxTokens,
+      parts:      rows("used"),
+      deferred:   rows("deferred"),
+      buffer:     rows("buffer").reduce((n, b) => n + b.tokens, 0),
+      compactsAt: off ? 0 : use.autoCompactThreshold,
+      mcp: servers.map((s) => {
+        const tools = use.mcpTools.filter((t) => plain(t.serverName) === plain(s.name));
+        const known = tools.length > 0;
+        const inUse = tools.filter((t) => t.isLoaded !== false);
+
+        return {
+          name:   s.name === "multifox" ? "multifox (built in)" : s.name,
+          status: s.status,
+          tools:  s.tools?.length ?? (known ? tools.length : undefined),
+          loaded: known ? inUse.length : undefined,
+          tokens: known ? inUse.reduce((n, t) => n + t.tokens, 0) : undefined,
+          error:  s.error,
+        };
+      }),
+      lists: [
+        { title: "Memory files", items: use.memoryFiles.map((f) => ({ name: f.path, tokens: f.tokens })) },
+        {
+          title: "Claude Code skills",
+          items: (use.skills?.skillFrontmatter ?? []).map((s) => ({ name: s.name, tokens: s.tokens })),
+        },
+        { title: "Claude Code agents", items: use.agents.map((a) => ({ name: a.agentType, tokens: a.tokens })) },
+      ],
+    };
+  }
+
   async interrupt(): Promise<void> {
     await this.q?.interrupt().catch(() => undefined);
   }
@@ -656,6 +785,37 @@ class ClaudeSession implements ProviderSession {
       this.q?.close?.();
     } catch {
       // already closed
+    }
+
+    this.removeMcpFile();
+  }
+
+  /**
+   * On the host the configured MCP servers go to Claude Code in an owner-only file, not as JSON on
+   * its command line: their env and headers carry expanded secrets, and a command line is visible
+   * to every process on the machine. Inside the sandbox the guest needs the JSON (see
+   * guestClaudeArgs), so there they stay on the `sbx exec` command line.
+   */
+  private writeMcpFile(): void {
+    this.removeMcpFile();
+
+    const servers = this.ctx.sandbox ? {} : toClaudeMcp(this.hostMcp());
+
+    if (!Object.keys(servers).length) {
+      return;
+    }
+
+    const dir  = mkdtempSync(join(tmpdir(), "multifox-mcp-"));
+    const file = join(dir, "mcp.json");
+
+    writeFileSync(file, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
+    this.mcpFile = file;
+  }
+
+  private removeMcpFile(): void {
+    if (this.mcpFile) {
+      rmSync(dirname(this.mcpFile), { recursive: true, force: true });
+      this.mcpFile = undefined;
     }
   }
 }
@@ -684,10 +844,7 @@ async function claudeCodeModels(def: ProviderDef): Promise<string[]> {
       maxTurns:       1,
       allowedTools:   [],
       settingSources: [],
-      env: withClaudeCredentials(
-        Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
-        await claudeCredentials(def),
-      ),
+      env:            withClaudeCredentials(scrubbedEnv({ keep: claudeKeeps() }), await claudeCredentials(def)),
     },
   });
 
@@ -745,15 +902,21 @@ export const claudeAdapter: ProviderAdapter = {
         maxTurns:       1,
         allowedTools:   [],
         settingSources: [],
-        env: withClaudeCredentials(
-          Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
-          await claudeCredentials(def),
-        ),
+        env:            withClaudeCredentials(scrubbedEnv({ keep: claudeKeeps() }), await claudeCredentials(def)),
       },
     })) {
       if (msg.type === "result") {
-        text = msg.subtype === "success" ? msg.result : `error: ${msg.subtype}`;
+        // A failed test is an error (exit code 1 for `multifox provider test`), not "OK: error".
+        if (msg.subtype !== "success") {
+          throw new Error(`Claude test failed: ${msg.subtype}`);
+        }
+
+        text = msg.result;
       }
+    }
+
+    if (!text.trim()) {
+      throw new Error("Claude test failed: no reply");
     }
 
     return `Claude Agent SDK OK: ${text.trim()}`;

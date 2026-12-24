@@ -7,7 +7,7 @@ import { minPermission, type ToolLayer, type ToolPolicy } from "../providers/pol
 import type { ProviderSession } from "../providers/provider";
 import type { Worktree } from "./worktree";
 import { ensureDir, writeJson } from "../registry/fs-utils";
-import { sanitizeTerminal } from "./sanitize";
+import { cleanLabel, sanitizeTerminal } from "./sanitize";
 
 const MAX_TRANSCRIPT = 2000;
 
@@ -72,6 +72,9 @@ export class AgentRuntime extends EventEmitter {
   contextTokens = 0;
   contextWindow?: () => number | undefined;
 
+  /** Window size the provider itself reported for the current model; wins over the model catalog. */
+  reportedWindow?: number;
+
   /** Share of the model's window this agent may use (set by the manager); 1 = all of it. */
   contextShare = 1;
   private cacheRead = 0;
@@ -87,7 +90,16 @@ export class AgentRuntime extends EventEmitter {
   idleSince?: number;
   lastResult?: string;
   autoWakes = 0;
-  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string; outside?: string };
+
+  /** The request on screen; `since` is when it appeared there (keys typed before then do not answer it). */
+  pendingPermission?: {
+    id: string;
+    toolName: string;
+    input: unknown;
+    always?: string;
+    outside?: string;
+    since?: number;
+  };
 
   /** Active mode (see registry/modes.ts); its policy is applied at every tool call. */
   mode?: ModeDef;
@@ -115,6 +127,9 @@ export class AgentRuntime extends EventEmitter {
 
   /** The cap in force for the current turn, if any. */
   private turnCeiling?: PermissionMode;
+
+  /** The agent this one is waiting for (delegate, spawn_agent, wait_for_agent), to refuse a wait that never ends. */
+  waitingOn?: string;
   private running = false;
   private streaming?: TranscriptEntry;
   private idleWaiters: Array<(result: string | undefined) => void> = [];
@@ -200,6 +215,22 @@ export class AgentRuntime extends EventEmitter {
     }
   }
 
+  /**
+   * A helper's answer is now in this agent's context, like a message: the rest of the turn runs no
+   * higher than the helper did, so a helper cannot get its lead to do what it may not do itself.
+   */
+  capTurn(level: PermissionMode, from: string): void {
+    const before = this.permissions;
+
+    this.turnCeiling = minPermission(this.turnCeiling, level);
+
+    if (this.permissions !== before) {
+      this.system(
+        `📨 answer from ${from}, which runs with fewer permissions (${level}): the rest of this turn is held to ${level}`,
+      );
+    }
+  }
+
   /** Permission level without the cap of the current turn (what a message sender is compared with). */
   get ownPermissions(): PermissionMode {
     return minPermission(this.mode?.permissions ?? this.spec.permissions, this.ceiling);
@@ -237,6 +268,7 @@ export class AgentRuntime extends EventEmitter {
     this.modeNote          = undefined;
     this.lastResult        = undefined;
     this.autoWakes         = 0;
+    this.contextTokens     = 0;
     this.system("conversation cleared");
   }
 
@@ -261,9 +293,13 @@ export class AgentRuntime extends EventEmitter {
     this.contextTokens = 0;
   }
 
+  /** The provider session could not be opened (see AgentManager.spawn). */
+  startFailed = false;
+
   attach(session: ProviderSession): void {
-    this.session = session;
-    this.paused  = undefined;
+    this.session     = session;
+    this.paused      = undefined;
+    this.startFailed = false;
     this.setState("idle");
 
     // Messages that arrived while the agent was paused.
@@ -312,6 +348,12 @@ export class AgentRuntime extends EventEmitter {
   waitForIdle(): Promise<string | undefined> {
     if (!this.busy && this.state !== "starting") {
       return Promise.resolve(this.lastResult);
+    }
+
+    // Its session never started: nothing will ever run the queue, so a lead or a workflow waiting
+    // here would wait forever. It gets the reason instead.
+    if (this.startFailed) {
+      return Promise.resolve(`${this.name} could not start: ${this.detail ?? "unknown error"}`);
     }
 
     return new Promise((resolve) => this.idleWaiters.push(resolve));
@@ -463,7 +505,8 @@ export class AgentRuntime extends EventEmitter {
         this.emit("update");
         break;
       case "context":
-        this.contextTokens = ev.tokens;
+        this.contextTokens  = ev.tokens;
+        this.reportedWindow = ev.window ?? this.reportedWindow;
         this.emit("update");
         break;
       case "progress":
@@ -496,8 +539,10 @@ export class AgentRuntime extends EventEmitter {
       this.idleSince = Date.now();
     }
 
-    this.state  = state;
-    this.detail = detail;
+    this.state = state;
+
+    // Shown in the rail, status board and session header: a provider's text, cleaned of escapes.
+    this.detail = detail === undefined ? undefined : cleanLabel(detail);
     this.emit("update");
   }
 
@@ -521,6 +566,15 @@ export class AgentRuntime extends EventEmitter {
     await this.session?.interrupt();
 
     this.setState("idle", "interrupted");
+  }
+
+  /** Answer everyone waiting for this agent (it will not run: its session failed to start). */
+  releaseWaiters(): void {
+    const text = `${this.name} could not start: ${this.detail ?? "unknown error"}`;
+
+    for (const w of this.idleWaiters.splice(0)) {
+      w(text);
+    }
   }
 
   async close(): Promise<void> {

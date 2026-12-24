@@ -1,13 +1,13 @@
 import { EventEmitter } from "node:events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, renameSync } from "node:fs";
 import { z } from "zod";
 import { join } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
-import { projectTrustedNow } from "../config/trust";
+import { projectKey, projectTrustedNow } from "../config/trust";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 import type { BashSettings } from "../core/env";
-import { readJson, writeJson, existsSync, ensureDir } from "../registry/fs-utils";
+import { readJson, readText, writeJson, existsSync, ensureDir } from "../registry/fs-utils";
 import {
   ancestors,
   evalCondition,
@@ -196,8 +196,9 @@ async function runShell(
   shell: string,
   bash: WorkflowHost["bash"],
   extra: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<StepOutput> {
-  const r      = await host.shell({ command, cwd, shell, timeoutMs: SHELL_TIMEOUT_MS, bash, extra });
+  const r      = await host.shell({ command, cwd, shell, timeoutMs: SHELL_TIMEOUT_MS, bash, extra, signal });
   const out    = r.output.trim();
   const tail   = out.length > SUMMARY_CHARS ? `…${out.slice(-SUMMARY_CHARS)}` : out;
   const failed = r.code !== 0 || r.timedOut || !!r.error;
@@ -221,6 +222,23 @@ async function runShell(
 export class WorkflowEngine extends EventEmitter {
   private runs = new Map<string, WorkflowRun>();
   private active = new Set<string>();
+
+  /** One per run: cancelling it ends the run's shell steps. */
+  private aborts = new Map<string, AbortController>();
+
+  private abortFor(id: string): AbortController {
+    let a = this.aborts.get(id);
+
+    if (!a || a.signal.aborted) {
+      a = new AbortController();
+      this.aborts.set(id, a);
+    }
+
+    return a;
+  }
+
+  /** Saved runs whose file is not the one MultiFox wrote last (see sealed). */
+  private tampered = new Set<string>();
   private gates = new Map<string, (ok: boolean) => void>();
   private persist: boolean;
 
@@ -281,10 +299,15 @@ export class WorkflowEngine extends EventEmitter {
         }
 
         try {
-          const parsed = RunSchema.safeParse(readJson<unknown>(join(this.dir(), f)));
+          const text   = readText(join(this.dir(), f)) ?? "";
+          const parsed = RunSchema.safeParse(JSON.parse(text));
           const run    = parsed.success ? (parsed.data as WorkflowRun) : undefined;
 
           if (run && run.id === id) {
+            if (!this.sealed(run.id, text)) {
+              this.tampered.add(run.id);
+            }
+
             // Nothing is running it in this session.
             if (run.status === "running" || run.status === "waiting") {
               run.status = "failed";
@@ -432,6 +455,13 @@ export class WorkflowEngine extends EventEmitter {
       throw new Error(`${run.id} is ${run.status}; start a new run instead`);
     }
 
+    // Agents can write the run files: a gate marked done there was never approved by the user.
+    if (this.tampered.has(run.id)) {
+      throw new Error(
+        `${run.id} was changed outside MultiFox since it was saved, so its approvals cannot be trusted; start a new run`,
+      );
+    }
+
     this.checkReplayable(run);
 
     for (const s of Object.values(run.steps)) {
@@ -522,6 +552,10 @@ export class WorkflowEngine extends EventEmitter {
     run.status = "cancelled";
     this.note(run, "cancelled");
 
+    // Running `run:` steps end now, with what they started.
+    this.aborts.get(run.id)?.abort();
+    this.aborts.delete(run.id);
+
     for (const [key, gate] of this.gates) {
       if (key.startsWith(`${run.id}:`)) {
         gate(false);
@@ -594,13 +628,37 @@ export class WorkflowEngine extends EventEmitter {
 
     if (this.persist) {
       try {
-        writeJson(join(this.dir(), `${run.id}.json`), run);
+        const file = join(this.dir(), `${run.id}.json`);
+
+        writeJson(file, run);
+        this.seal(run.id, readText(file) ?? "");
+        this.tampered.delete(run.id);
       } catch {
         // a run that cannot be saved still runs; it just cannot be resumed
       }
     }
 
     this.emit("change", run);
+  }
+
+  /**
+   * Run files sit in the project, where agents can write; the hash of what MultiFox saved is kept
+   * in the MultiFox home, outside the repo (like the project notes' seal).
+   */
+  private sealFile = () => join(this.host.paths.global.root, "state", "run-seals.json");
+
+  private sealKey = (id: string) => `${projectKey(this.host.paths)}|${id}`;
+
+  private seal(id: string, text: string): void {
+    const all = readJson<Record<string, string>>(this.sealFile()) ?? {};
+
+    writeJson(this.sealFile(), { ...all, [this.sealKey(id)]: createHash("sha256").update(text).digest("hex") });
+  }
+
+  private sealed(id: string, text: string): boolean {
+    const all = readJson<Record<string, string>>(this.sealFile()) ?? {};
+
+    return all[this.sealKey(id)] === createHash("sha256").update(text).digest("hex");
   }
 
   private ctx(run: WorkflowRun): EvalContext {
@@ -658,6 +716,7 @@ export class WorkflowEngine extends EventEmitter {
       run.error  = (e as Error).message;
     } finally {
       this.active.delete(run.id);
+      this.aborts.delete(run.id);
     }
 
     const failed = Object.entries(run.steps).filter(([, s]) => s.status === "failed");
@@ -808,10 +867,17 @@ export class WorkflowEngine extends EventEmitter {
       let line: { command: string; env: Record<string, string> };
       let host: ToolHost;
 
+      // Taken first: the run can be cancelled while the sandbox starts.
+      const { signal } = this.abortFor(run.id);
+
       try {
         host = this.host.toolHost ? await this.host.toolHost() : localToolHost;
       } catch (e) {
         return { status: "failed", summary: (e as Error).message, findings: [], artifacts: [] };
+      }
+
+      if (signal.aborted) {
+        return { status: "failed", summary: "cancelled", findings: [], artifacts: [] };
       }
 
       const shell = host.shellFor(undefined, "step");
@@ -822,7 +888,7 @@ export class WorkflowEngine extends EventEmitter {
         return { status: "failed", summary: (e as Error).message, findings: [], artifacts: [] };
       }
 
-      return runShell(host, line.command, this.host.cwd, shell, this.host.bash, line.env);
+      return runShell(host, line.command, this.host.cwd, shell, this.host.bash, line.env, signal);
     }
 
     const before = step.needs.map((n) => [n, run.steps[n]!.output] as const).filter(([, o]) => o && o.summary);

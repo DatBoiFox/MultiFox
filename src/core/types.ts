@@ -65,7 +65,8 @@ export type AgentEvent =
     }
 
   /** Size of the conversation the model saw on its latest call (what the context meter shows). */
-  | { type: "context"; tokens: number }
+  /** Context size now; `window` when the provider also says how much fits. */
+  | { type: "context"; tokens: number; window?: number }
   | { type: "error"; message: string }
 
   /** A provider progress note (a retry, compaction, a subagent); hidden when display.progress is off. */
@@ -78,14 +79,6 @@ export interface TranscriptEntry {
   kind: "user" | "assistant" | "thinking" | "tool_call" | "tool_result" | "system" | "error" | "message";
   text: string;
   meta?: Record<string, unknown>;
-}
-
-export interface PermissionRequest {
-  id: string;
-  agentId: string;
-  toolName: string;
-  input: unknown;
-  resolve: (allow: boolean) => void;
 }
 
 export interface Task {
@@ -121,7 +114,11 @@ export interface PortableTool {
   name: string;
   description: string;
   shape: ZodRawShape;
-  handler: (args: any) => Promise<string>;
+
+  // Each tool's arguments have their own shape (checked against `shape` at run time).
+  // `signal` ends a running shell command when the user interrupts the turn.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  handler: (args: any, signal?: AbortSignal) => Promise<string>;
 
   /**
    * A user-defined tool (YAML shell or script). Its name says nothing about what it does, so it is

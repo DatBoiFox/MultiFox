@@ -6,7 +6,6 @@ import { loadConfig } from "../src/config/loader";
 import {
   buildCustomTools,
   listTools,
-  quoteArg,
   removeTool,
   renderCommand,
   saveShellTool,
@@ -39,13 +38,6 @@ const host = (cwd: string) => ({
 });
 
 describe("tool registry", () => {
-  it("quotes values for the shell so they cannot add commands", () => {
-    expect(quoteArg("a b", "/bin/bash")).toBe("'a b'");
-    expect(quoteArg("it's", "/bin/bash")).toBe(`'it'\\''s'`);
-    expect(quoteArg("it's", "powershell.exe")).toBe("'it''s'");
-    expect(quoteArg('say "hi"', "cmd.exe")).toBe('"say ""hi"""');
-  });
-
   it("fills placeholders, using defaults and leaving optional ones empty", () => {
     const def = {
       command: "run {{a}} {{b}} {{c}}",

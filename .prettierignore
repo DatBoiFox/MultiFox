@@ -2,7 +2,7 @@ dist/
 coverage/
 node_modules/
 .multifox/
-docs/
+/docs/
 *.md
 *.json
 *.yaml

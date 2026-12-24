@@ -8,8 +8,10 @@ import { listTools, toolProblems } from "../registry/tools";
 import { listProviders } from "../registry/providers";
 import { mask } from "../config/secrets";
 import { theme, shortPath } from "./theme";
+import { cleanLabel } from "../core/sanitize";
 import { agentIcon, type IconMode } from "./icons";
 import { Clickable, Hints, type Press } from "./Clickable";
+import { fit } from "./shared";
 
 export interface ManagerRow {
   name: string;
@@ -139,8 +141,6 @@ const WIDTHS: Record<ManageKind, number[]> = {
   providers: [14, 20, 34, 18],
 };
 
-const fit = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
-
 export interface ManagerViewProps {
   what: ManageKind;
   rows: ManagerRow[];
@@ -185,9 +185,9 @@ export function ManagerView({ what, rows, selected, paths, onSelect, press }: Ma
           >
             <Text inverse={i === selected} wrap="truncate">
               {"  "}
-              <Text bold>{fit(`${r.icon ? r.icon + " " : ""}${r.name}`, 20)}</Text>{" "}
+              <Text bold>{fit(cleanLabel(`${r.icon ? r.icon + " " : ""}${r.name}`), 20)}</Text>{" "}
               <Text color={theme.muted}>{fit(r.scope, 8)}</Text>{" "}
-              {r.cols.map((c, j) => fit(c, WIDTHS[what][j]!)).join(" ")}
+              {r.cols.map((c, j) => fit(cleanLabel(c), WIDTHS[what][j]!)).join(" ")}
             </Text>
           </Clickable>
         ))

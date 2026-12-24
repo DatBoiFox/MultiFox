@@ -5,6 +5,7 @@ import { isolationLabel, type BackendKind, type SupportResult, type VmInfo } fro
 import type { SandboxState } from "../sandbox/manager";
 import { PROTECTED_PARTS } from "../sandbox/manager";
 import { theme, shortPath, formatDuration } from "./theme";
+import { cleanLabel } from "../core/sanitize";
 import { Clickable, Hints, type Press } from "./Clickable";
 
 /**
@@ -185,7 +186,7 @@ export function SandboxView({ manager, press, onCopy, now = Date.now() }: Sandbo
           </Text>
         ) : null}
         {sb.error && (state === "error" || state === "stopped" || state === "unavailable") ? (
-          <Text color={state === "error" ? theme.err : theme.muted}> · {sb.error}</Text>
+          <Text color={state === "error" ? theme.err : theme.muted}> · {cleanLabel(sb.error ?? "")}</Text>
         ) : null}
       </Text>
       {dirs.map((w, i) => (
@@ -199,7 +200,7 @@ export function SandboxView({ manager, press, onCopy, now = Date.now() }: Sandbo
         </Text>
       ))}
       <Text color={theme.muted} wrap="truncate">
-        {label("")}read-only inside rw folders: {PROTECTED_PARTS.join(", ")}
+        {label("")}read-only inside rw folders: {PROTECTED_PARTS.join(", ")}, the core.hooksPath folder
       </Text>
       <Text wrap="truncate">
         {label("Network")}

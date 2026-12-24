@@ -4,8 +4,8 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { MultiFoxPaths } from "./paths";
 import { preservingTrust } from "./trust";
-import { readText, writeJson } from "../registry/fs-utils";
-import { isInside, isProtectedPath } from "../core/path-guard";
+import { writeJson } from "../registry/fs-utils";
+import { isInside, isProtectedPath, toolHomes } from "../core/path-guard";
 import { resolveWorkDir } from "../core/workspace";
 
 /**
@@ -176,10 +176,6 @@ export function parseWorkspaces(text: string | undefined, label = "workspaces.js
   return { entries, problems };
 }
 
-export function readWorkspacesFile(paths: MultiFoxPaths): WorkspacesFile {
-  return parseWorkspaces(readText(paths.project.workspaces), "workspaces.json");
-}
-
 /** Write the file. Changes made through MultiFox keep a trusted project trusted (see preservingTrust). */
 export function writeWorkspacesFile(paths: MultiFoxPaths, entries: WorkspaceEntry[]): void {
   const clean = entries.map((e) => ({
@@ -218,13 +214,7 @@ export function pathForFile(projectRoot: string, dir: string, home = homedir()):
 
 /** Folders no workspace may be, contain or lie in: MultiFox, Claude and Copilot homes. */
 function homeConfigDirs(paths: MultiFoxPaths, home: string): string[] {
-  return [
-    paths.global.root,
-    join(home, ".multifox"),
-    join(home, ".claude"),
-    join(home, ".copilot"),
-    join(home, ".config", "github-copilot"),
-  ];
+  return [paths.global.root, join(home, ".multifox"), ...toolHomes(home)];
 }
 
 /**

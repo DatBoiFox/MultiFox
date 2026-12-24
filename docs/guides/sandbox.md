@@ -1,12 +1,14 @@
 # Sandbox
 
-Sandbox mode runs your agents inside a microVM, one per project, using Docker Sandboxes (`sbx`). Where sbx cannot run, it uses a plain Docker container instead (see [Docker container backend](#docker-container-backend)). MultiFox itself stays on your machine; what the agents run moves into the sandbox:
+Sandbox mode runs your agents inside a microVM, one per project, using Docker Sandboxes (`sbx`). Where sbx cannot run, you can choose a plain Docker container instead (`backend: docker`, see [Docker container backend](#docker-container-backend)); MultiFox never switches to it by itself. MultiFox itself stays on your machine; what the agents run moves into the sandbox:
 
 - BYOM agents: their file and shell tools, custom tools, workflow `run:` steps and stdio MCP servers;
 - Claude agents: Claude Code itself, with its tools and MCP servers;
 - Copilot agents: the Copilot runtime, with its tools and MCP servers.
 
-Approvals, the protected paths and the working-folder checks still run in MultiFox, so they work the same as without a sandbox. The VM only sees your workspaces. Read-only workspaces are mounted read-only, so a shell command cannot write there either. In read-write workspaces, `.git/hooks`, `.git/config`, `.claude`, `.multifox` and `.github/workflows` stay read-only inside the VM, because they run later on your machine.
+Approvals, the protected paths and the working-folder checks still run in MultiFox, so they work the same as without a sandbox. The VM only sees your workspaces. Read-only workspaces are mounted read-only, so a shell command cannot write there either. In read-write workspaces, `.git/hooks`, `.git/config`, the folder `core.hooksPath` names (`.husky/`, say), `.claude`, `.multifox` and `.github/workflows` stay read-only inside the VM, because they run later on your machine.
+
+The rest of `.git` stays writable, or git would not work inside the VM, so that protection is best effort. While the sandbox runs, MultiFox watches the git folders of your read-write workspaces: it removes a `.git/commondir` that appears (git would read config and hooks from where it points), puts a worktree's back, and warns when a git repository is created inside the sandbox, naming the programs its config would run. MultiFox's own git turns all of those off anyway; your own git and editor do not, so check `.git/config` after an untrusted agent ran.
 
 ## Requirements
 
@@ -64,7 +66,7 @@ The VM's folders are fixed when it is created. When you add or change a workspac
 
 The sandbox starts on first use and stops when MultiFox closes (`onExit: stop`), even when the terminal window is closed. Its disk is kept, so the next start is quick. Several MultiFox windows on one project share the sandbox; the last one to close stops it.
 
-From the shell: `multifox sandbox status | doctor | ls | start | stop [--all] | rebuild | rm [--all] | shell`.
+From the shell: `multifox sandbox status | doctor | ls | start | stop [--all] | rebuild | rm [--all] | shell`. `rm --all` lists the sandboxes it would delete and asks first; add `--yes` in scripts.
 
 ## Docker container backend
 
@@ -75,11 +77,11 @@ From the shell: `multifox sandbox status | doctor | ls | start | stop [--all] | 
 
 A container is **weaker isolation** than a microVM. It shares the kernel with Docker Desktop's VM (Windows, macOS) or with your machine (Linux), and there is no credential proxy. The panel shows `container` instead of `microVM` and says so. MultiFox hardens it as far as plain Docker allows:
 
-- it runs as a user without root (your own uid on Linux and macOS, so files it writes stay yours), with no capabilities, `no-new-privileges` and a process limit;
+- it runs as a user without root (your own uid on Linux and macOS, so files it writes stay yours; never uid 0, even when MultiFox runs as root), with no capabilities, `no-new-privileges` and a process limit;
 - the same folders as with sbx, at the same paths (`D:\x` → `/d/x`), read-only where they would be read-only in the VM;
 - `/proc/sys` is writable inside the container, because Claude Code's Bash sandbox (which keeps the login out of its commands) needs it. The user there has no capabilities, so this does not reach kernel settings.
 
-**Network.** With `docker.network: allowlist` (the default) the container has no route out. Its only way out is a small proxy container (`<name>-proxy`), which lets through only an allowlist: the Claude and GitHub/Copilot APIs and the common package registries (npm, PyPI, crates.io, Go, Maven, RubyGems, Debian), plus `sandbox.network.allow`, minus `sandbox.network.deny` (`*.example.com` also matches `example.com`). Programs find it through `HTTP(S)_PROXY`; ones that ignore those variables cannot connect at all. `docker logs <name>-proxy` lists every allowed and refused host. A changed allow or deny list rebuilds the sandbox. A custom `ANTHROPIC_BASE_URL` host must be added to `network.allow`. With `docker.network: open` the container uses Docker's default network and reaches any host, and the allow/deny lists do not apply.
+**Network.** With `docker.network: allowlist` (the default) the container has no route out. Its only way out is a small proxy container (`<name>-proxy`), which lets through only an allowlist: the Claude and GitHub/Copilot APIs and the common package registries (npm, PyPI, crates.io, Go, Maven, RubyGems, Debian), plus `sandbox.network.allow`, minus `sandbox.network.deny` (`*.example.com` also matches `example.com`). Programs find it through `HTTP(S)_PROXY`; ones that ignore those variables cannot connect at all. HTTPS goes through only to port 443, and a request always reaches the host its URL names (the proxy sets the Host header). `docker logs <name>-proxy` lists every allowed and refused host. A changed allow or deny list rebuilds the sandbox. A custom `ANTHROPIC_BASE_URL` host must be added to `network.allow`. With `docker.network: open` the container uses Docker's default network and reaches any host, and the allow/deny lists do not apply.
 
 **Image.** By default MultiFox builds a small image once (`multifox-sandbox:1`: Debian with curl, git, bubblewrap and socat). Node, Claude Code (the version the Agent SDK was built for) and the Copilot runtime are installed into the container's home folder on first start, as with sbx. `sandbox.template` names your own image instead. It needs to be Debian- or Ubuntu-based (glibc) with `sh`, `bash`, `curl`, `tar`, `git`, `bubblewrap` and `socat`.
 

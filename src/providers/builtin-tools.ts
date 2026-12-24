@@ -4,7 +4,7 @@ import type { PortableTool } from "../core/types";
 import type { ProviderContext } from "./provider";
 import { truncate } from "./portable";
 import { trimOutput } from "../core/tokens";
-import { isInside, isProtectedPath, isUncOrDevicePath } from "../core/path-guard";
+import { isProtectedPath, isUncOrDevicePath, toolPath } from "../core/path-guard";
 import { PROTECTED_MESSAGE, readOnlyMessage } from "./access";
 import { insideRoots, patternReachesOutside, readOnlyRoot, type WorkRoots } from "../core/workspace";
 import { localToolHost, type ShellResult } from "../sandbox/tool-host";
@@ -14,7 +14,7 @@ import { localToolHost, type ShellResult } from "../sandbox/tool-host";
  * user approved although it reaches outside the working folders. Only then may a write go there.
  */
 export const OUTSIDE_APPROVED = Symbol("multifox.outsideApproved");
-import { envOptions, scrubbedEnv, type BashSettings } from "../core/env";
+import type { BashSettings } from "../core/env";
 import { regexMatcher } from "../core/regex-worker";
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".multifox", ".next", "build", "coverage"]);
@@ -23,49 +23,8 @@ const MAX_GREP_PATTERN    = 500;
 const MAX_GREP_FILES      = 5000;
 const MAX_GREP_FILE_BYTES = 1_000_000;
 
-/**
- * Whether `path` is inside `root` after resolving symlinks. UNC paths and paths through a
- * dangling symlink count as outside (see core/path-guard.ts).
- */
-export function insideWorkspace(root: string, path: string, extra?: string[]): boolean {
-  return extra?.length ? insideRoots({ cwd: root, extra }, path) : isInside(root, path);
-}
-
-/**
- * True when a built-in tool call would touch files outside the workspace.
- * Used to require approval for reads that are otherwise automatic.
- */
-export function touchesOutside(cwd: string, toolName: string, args: unknown, extra?: string[]): boolean {
-  const a = (args ?? {}) as Record<string, unknown>;
-
-  if (toolName === "glob") {
-    const pattern = String(a.pattern ?? "");
-
-    // Any `..` counts, including inside braces (`{..,src}/x`) or classes, where a segment test misses it.
-    return isAbsolute(pattern) || isUncOrDevicePath(pattern) || pattern.includes("..");
-  }
-
-  if (["read_file", "list_dir", "grep", "write_file", "edit_file"].includes(toolName)) {
-    return !insideWorkspace(cwd, typeof a.path === "string" ? a.path : ".", extra);
-  }
-
-  return false;
-}
-
-/**
- * Environment for agent shell commands: the allowlist from core/env.ts plus `bash.env.allow`, or
- * everything with `bash.passSecrets`. `extra` is added on top (custom tool arguments, workflow values).
- */
-export function shellEnv(
-  bash?: Pick<BashSettings, "passSecrets" | "env">,
-  extra?: Record<string, string>,
-): NodeJS.ProcessEnv {
-  if (bash?.passSecrets) {
-    return { ...process.env, ...extra };
-  }
-
-  return scrubbedEnv({ ...envOptions(bash), extra });
-}
+/** The longest a single shell command may run (10 minutes), whatever timeout the model asks for. */
+const MAX_SHELL_TIMEOUT_MS = 600_000;
 
 /**
  * File system + shell tools for providers that do not bring their own (the BYOM loop).
@@ -78,7 +37,12 @@ export function builtinTools(
   const host = ctx.toolHost ?? localToolHost;
 
   const abs = (given: string) => {
-    const p = host.hostPath(given);
+    // The same reading of `~` and `/d/x` as every check uses (see toolPath).
+    const p = toolPath(host.hostPath(given));
+
+    if (p === undefined) {
+      throw new Error(`Another user's home folder cannot be used: ${given}`);
+    }
 
     // Checked as text before any fs call: touching a UNC share on Windows leaks the NTLM hash.
     if (isUncOrDevicePath(p)) {
@@ -302,8 +266,9 @@ export function builtinTools(
         .filter(Boolean)
         .join(" "),
       shape: { command: z.string(), timeout_ms: z.number().int().positive().optional() },
-      async handler({ command, timeout_ms }) {
-        const timeoutMs = timeout_ms ?? ctx.bash.timeoutMs;
+      async handler({ command, timeout_ms }, signal) {
+        // The model may ask for a longer timeout, up to MAX_SHELL_TIMEOUT_MS.
+        const timeoutMs = Math.min(timeout_ms ?? ctx.bash.timeoutMs, MAX_SHELL_TIMEOUT_MS);
 
         const result = await host.shell({
           command,
@@ -311,6 +276,7 @@ export function builtinTools(
           shell: host.shellFor(ctx.bash.shell, "agent"),
           timeoutMs,
           bash: ctx.bash,
+          signal,
         });
 
         return formatShell(result, timeoutMs);

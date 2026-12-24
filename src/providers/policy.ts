@@ -1,3 +1,4 @@
+import { fromMsys } from "../core/path-guard";
 import type { PermissionMode } from "../core/types";
 
 export type ToolCategory = "read" | "edit" | "bash" | "web" | "harness" | "other";
@@ -5,9 +6,11 @@ export type ToolCategory = "read" | "edit" | "bash" | "web" | "harness" | "other
 /** Permission levels from strictest to loosest. */
 export const PERMISSION_RANK: Record<PermissionMode, number> = { ask: 0, "auto-edits": 1, yolo: 2 };
 
-/** The stricter of the given levels (undefined entries are ignored). */
+/** The stricter of the given levels (undefined entries are ignored; an unknown one counts as "ask"). */
 export function minPermission(...levels: Array<PermissionMode | undefined>): PermissionMode {
-  const set = levels.filter((l): l is PermissionMode => l !== undefined);
+  const set = levels
+    .filter((l): l is PermissionMode => l !== undefined)
+    .map((l) => (Object.hasOwn(PERMISSION_RANK, l) ? l : "ask"));
 
   if (!set.length) {
     return "ask";
@@ -63,6 +66,9 @@ export const HARNESS_TOOLS = new Set([
   "mcp_load_tools",
   "lock_file",
   "unlock_file",
+
+  // Reads MultiFox's own bundled docs: nothing in the project or outside it.
+  "multifox_docs",
 ]);
 
 /** Friendly names in policy lists (modes use them) and the categories they stand for. */
@@ -145,7 +151,7 @@ export function categoryFor(toolName: string, policy: Pick<ToolPolicy, "customTo
  * Undefined (= refused) when the path climbs out with `..` or lies outside the working directory.
  */
 export function editPathForMatch(path: string, cwd?: string): string | undefined {
-  const slashed = path.replace(/\\/g, "/");
+  const slashed = fromMsys(path).replace(/\\/g, "/");
 
   if (slashed.split("/").includes("..") || slashed.trimStart().startsWith("~")) {
     return undefined;

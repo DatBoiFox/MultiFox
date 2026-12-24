@@ -10,8 +10,10 @@ import {
   type Suggestion,
 } from "./types";
 import { describeModel, type ModelInfo } from "../core/model-catalog";
+import { freeName } from "../core/names";
+import { contextReport } from "../core/context-report";
 import { authStatuses } from "../auth";
-import { parseArgs, stripFlags, textAfter, tokenize } from "./parse";
+import { parseArgs, splitLeadingFlags, stripFlags, textAfter, tokenize } from "./parse";
 import { fuzzyFilter } from "./fuzzy";
 import { askModel, type Drafter } from "./draft";
 import { handoffAgent } from "./handoff";
@@ -24,6 +26,7 @@ import { listMcp, removeMcp, setMcpDisabled } from "../registry/mcp";
 import { listTools, removeTool } from "../registry/tools";
 import { listProviders, removeProvider, resolveProviderRef } from "../registry/providers";
 import { initProject, setConfigValue } from "../config/loader";
+import { maskSecrets } from "../config/secrets";
 import { getAdapter } from "../providers/provider";
 import { untrustProject, trustReview, trustReviewed, formatTrustReview } from "../config/trust";
 import { AGENT_NAME_RE, type ProviderDef } from "../config/schema";
@@ -173,13 +176,8 @@ const launchFlags = (more: FlagSpec[] = []): FlagSpec[] => [
       const ref   = args.positional[0];
       const base  = (ref && (ctx.manager.canonicalRef(ref) ?? ref).split(":")[0]) || "agent";
       const taken = new Set(ctx.manager.list().map((a) => a.name));
-      let free    = base;
 
-      for (let i = 2; taken.has(free); i++) {
-        free = `${base}-${i}`;
-      }
-
-      return [{ value: free, detail: "or type any name (letters, digits, - and _)" }];
+      return [{ value: freeName(base, (n) => taken.has(n)), detail: "or type any name (letters, digits, - and _)" }];
     },
   },
   {
@@ -403,13 +401,17 @@ export const commands: Command[] = [
       "Start an agent in a new window. /new or /new lead opens a form (name, provider, model, purpose; Save as agent keeps it); with a message or --flags it starts at once",
     complete: launchArg,
     flags:    NEW_FLAGS,
-    async run({ positional, flags, rest }, ctx) {
+    async run({ rest }, ctx) {
       if (!rest.trim()) {
         return ctx.ui.form(newAgentForm(ctx));
       }
 
-      const ref    = positional[0];
-      const prompt = ref ? stripFlags(textAfter(rest, 1), VALUE_FLAGS) : "";
+      // Flags before the agent and right after it; the message after them is kept word for word.
+      const head   = splitLeadingFlags(rest, VALUE_FLAGS);
+      const ref    = /^\S+/.exec(head.text)?.[0];
+      const tail   = ref ? splitLeadingFlags(head.text.slice(ref.length), VALUE_FLAGS) : { flags: {}, text: "" };
+      const flags  = { ...head.flags, ...tail.flags };
+      const prompt = tail.text;
       const group  = typeof flags.group === "string" ? flags.group : undefined;
 
       // `/new lead` alone: the form, filled in for lead, so it can be named first (Enter starts it).
@@ -423,6 +425,10 @@ export const commands: Command[] = [
 
       if (group !== undefined && !AGENT_NAME_RE.test(group)) {
         throw new Error(`Invalid group '${group}': use 1-40 letters, digits, - and _`);
+      }
+
+      if (typeof flags.permissions === "string" && !["ask", "auto-edits", "yolo"].includes(flags.permissions)) {
+        throw new Error(`Unknown permission level '${flags.permissions}': use ask, auto-edits or yolo`);
       }
 
       const agent = await ctx.manager.spawn({
@@ -456,6 +462,28 @@ export const commands: Command[] = [
       await ctx.manager.clearSession(agent);
 
       ctx.ui.notify(`Cleared ${agent.name}. Fresh conversation`, "ok");
+    },
+  },
+  {
+    name:    "context",
+    aliases: ["ctx"],
+    group:   "Agents & windows",
+    usage:   "/context [agent] [all]",
+    description:
+      "What fills an agent's context window: system prompt, tools, messages, MCP servers and their state (all: every skill, memory file and server)",
+    complete: (ctx, i, partial, prev) => [
+      ...(agentArg(0)!(ctx, i, partial, prev) ?? []),
+      ...(i < 2 && !prev.includes("all") ? [{ value: "all", detail: "list everything" }] : []),
+    ],
+    async run({ positional }, ctx) {
+      const [first, second] = positional;
+
+      // "all" on its own means everything about the agent on screen, unless an agent has that name.
+      const alone  = first === "all" && !ctx.manager.find("all");
+      const agent  = active(ctx, alone ? undefined : first);
+      const report = await contextReport(ctx.manager, agent);
+
+      ctx.ui.setView({ kind: "context", agentId: agent.id, report, all: alone || second === "all" });
     },
   },
   {
@@ -991,7 +1019,7 @@ export const commands: Command[] = [
         ctx.ui.setView({
           kind:  "text",
           title: `Den · ${p.name}`,
-          text:  describeProvider(usage.status(p), YAML.stringify({ [p.name]: p.def })),
+          text:  describeProvider(usage.status(p), YAML.stringify({ [p.name]: maskSecrets(p.def) })),
         });
 
         return;
@@ -1044,7 +1072,7 @@ export const commands: Command[] = [
             }
 
             try {
-              await doLogout(ctx, auth.id);
+              await logoutNow(ctx, auth.id);
             } finally {
               void usage.refresh(undefined, true);
             }
@@ -1139,8 +1167,14 @@ export const commands: Command[] = [
     description:
       "Hand a task to a new helper agent (child of the active window's agent) and track it on the task board",
     complete: launchArg,
-    async run({ positional, flags, rest }, ctx) {
-      const prompt = stripFlags(textAfter(rest, 1), VALUE_FLAGS);
+    async run({ rest }, ctx) {
+      // Flags only before the task, so a task that mentions `--worktree` keeps every word.
+      const head       = splitLeadingFlags(rest, VALUE_FLAGS);
+      const agentRef   = /^\S+/.exec(head.text)?.[0];
+      const tail       = agentRef ? splitLeadingFlags(head.text.slice(agentRef.length), VALUE_FLAGS) : undefined;
+      const flags      = { ...head.flags, ...tail?.flags };
+      const positional = agentRef ? [agentRef] : [];
+      const prompt     = tail?.text ?? "";
 
       if (!positional[0] || !prompt) {
         throw new Error("Usage: /delegate <agent|provider> <task>");
@@ -1642,7 +1676,7 @@ function manage(
       throw new Error(`${name} not found`);
     }
 
-    ctx.ui.setView({ kind: "text", title: `${what} · ${name}`, text: YAML.stringify(item) });
+    ctx.ui.setView({ kind: "text", title: `${what} · ${name}`, text: YAML.stringify(maskSecrets(item)) });
 
     return;
   }
@@ -1741,6 +1775,10 @@ import { helpTopics, helpTopicView } from "./help";
 
 export { listAgents, listSkills, listMcp, listProviders };
 
+/**
+ * `/logout` and the accounts list: sign out after a yes. Signing out of Claude signs Claude Code
+ * itself out on this machine, not only MultiFox, so it is never one keystroke.
+ */
 async function doLogout(ctx: CommandContext, id: string): Promise<void> {
   const p = ctx.manager.auth.get(id);
 
@@ -1748,7 +1786,26 @@ async function doLogout(ctx: CommandContext, id: string): Promise<void> {
     throw new Error(`Unknown provider: ${id}`);
   }
 
-  ctx.ui.notify(await p.logout(), "ok");
+  ctx.ui.startWizard({
+    title: `Log out of ${p.title}`,
+    steps: [
+      {
+        key:     "ok",
+        prompt:  `Log out of ${p.title}? ${id === "claude" ? "This signs Claude Code out on this machine too. " : ""}Agents that are running keep going`,
+        options: ["no", "yes"],
+        default: "no",
+      },
+    ],
+    onDone: async (a) => (a.ok === "yes" ? logoutNow(ctx, id) : "Cancelled"),
+  });
+}
+
+async function logoutNow(ctx: CommandContext, id: string): Promise<void> {
+  const p = ctx.manager.auth.get(id);
+
+  if (p) {
+    ctx.ui.notify(await p.logout(), "ok");
+  }
 }
 
 /** After the connect wizard saved a provider: show it in the Den, and sign in to Claude or Copilot. */

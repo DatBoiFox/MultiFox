@@ -181,6 +181,10 @@ describe("import from .claude", () => {
     expect(a.skipped).toEqual(["mine"]);
     expect(a.notes.some((n) => n.includes("bad.md"))).toBe(true);
 
+    // An import leaves the project untrusted until the user reviews it.
+    expect(isTrusted(paths)).toBe(false);
+    trustProject(paths);
+
     expect(getAgent(paths, "doc-writer")).toMatchObject({
       description:  "Writes docs",
       tools:        { allow: ["read", "write"] },

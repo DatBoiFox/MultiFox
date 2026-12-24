@@ -18,6 +18,7 @@ export const KEY_HELP: KeyHelp[] = [
   { keys: "Ctrl+D", what: "den (providers)" },
   { keys: "Esc", what: "interrupt the agent, or go back" },
   { keys: "PgUp / PgDn", what: "scroll" },
+  { keys: "Home / End", what: "top / bottom of the transcript (empty prompt)" },
   {
     keys: "Ctrl+Backspace / Ctrl+Delete",
     what: "delete the word left / right of the cursor (Alt+Backspace works too)",
@@ -25,6 +26,7 @@ export const KEY_HELP: KeyHelp[] = [
   { keys: "Ctrl+Left / Ctrl+Right", what: "move the cursor by words" },
   { keys: "Ctrl+O", what: "thinking: collapsed → expanded → hidden (/thinking for progress notes)" },
   { keys: "y / n / a", what: "answer an approval (with an empty input)" },
+  { keys: "Ctrl+C", what: "interrupt the agent; when it is idle, clear the input" },
   { keys: "Ctrl+C twice", what: "quit and stop all agents" },
   {
     keys: "Mouse",

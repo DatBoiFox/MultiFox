@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tempEnv } from "./helpers";
 import { loadConfig, initProject, setConfigValue } from "../src/config/loader";
 import { resolvePaths } from "../src/config/paths";
+import { trustProject } from "../src/config/trust";
 import { listAgents, saveAgent, removeAgent, getAgent } from "../src/registry/agents";
 import { listSkills, saveSkill, parseSkill } from "../src/registry/skills";
 import { listMcp, saveMcp, setMcpDisabled } from "../src/registry/mcp";
@@ -26,6 +27,10 @@ describe("config", () => {
       join(env.project, ".multifox", "config.yaml"),
       "defaultModel: m-proj\nlimits:\n  maxDelegationDepth: 1\n",
     );
+
+    // An untrusted project may not pick the default model (whose provider gets the prompts).
+    expect(loadConfig(env.project).config.defaultModel).toBeUndefined();
+    trustProject(resolvePaths(env.project));
 
     const { config } = loadConfig(env.project, { permissions: "yolo" });
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import type { MultiFoxPaths } from "./paths";
 import { readJson, readText, writeJson, existsSync } from "../registry/fs-utils";
@@ -12,13 +12,34 @@ import { sanitizeTerminal } from "../core/sanitize";
  * a hash of the files, so any change to them requires trusting again.
  */
 
+/** Limits for the walk, so a link to `/` or a huge tree cannot hang startup before trust. */
+const MAX_DEPTH = 12;
+const MAX_FILES = 5_000;
+
+/** Files larger than this are hashed in chunks and not shown in the trust review. */
+const SHOW_LIMIT = 2 * 1024 * 1024;
+
+/** Thrown when the project's config folders are too large or too deep to review. */
+export class TrustWalkError extends Error {}
+
 /**
  * Every file under `dir`, sorted. Symlinked folders are followed (once each), because the loaders
- * follow them too: a linked skill folder must be hashed and shown like any other.
+ * follow them too, so a linked skill folder is hashed and shown like any other. Only regular
+ * files count (a FIFO would block the read forever).
  */
-function walk(dir: string, filter: (name: string) => boolean = () => true, seen = new Set<string>()): string[] {
+function walk(
+  dir: string,
+  filter: (name: string) => boolean = () => true,
+  seen = new Set<string>(),
+  depth = 0,
+  count = { n: 0 },
+): string[] {
   if (!existsSync(dir)) {
     return [];
+  }
+
+  if (depth > MAX_DEPTH) {
+    throw new TrustWalkError(`${dir} is nested more than ${MAX_DEPTH} folders deep`);
   }
 
   try {
@@ -58,13 +79,79 @@ function walk(dir: string, filter: (name: string) => boolean = () => true, seen 
     }
 
     if (isDir) {
-      out.push(...walk(full, filter, seen));
-    } else if (filter(e.name)) {
+      out.push(...walk(full, filter, seen, depth + 1, count));
+    } else if (filter(e.name) && !special(full)) {
+      if (++count.n > MAX_FILES) {
+        throw new TrustWalkError(`more than ${MAX_FILES} files under the project's config folders`);
+      }
+
       out.push(full);
     }
   }
 
   return out;
+}
+
+/** A FIFO, socket or device: never read (a dangling link is not special, it reads as missing). */
+function special(file: string): boolean {
+  try {
+    return !statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The contents trust compares: undefined for a missing or special file. */
+function contentsOf(file: string): { sha: string; text?: string } | undefined {
+  let size: number;
+
+  try {
+    const st = statSync(file);
+
+    if (!st.isFile()) {
+      return undefined;
+    }
+
+    size = st.size;
+  } catch {
+    return undefined;
+  }
+
+  if (size <= SHOW_LIMIT) {
+    const text = readText(file);
+
+    return text === undefined ? undefined : { sha: sha(text), text };
+  }
+
+  // Hashed in chunks: a huge file still counts, it is just not shown.
+  const h   = createHash("sha256");
+  const buf = Buffer.alloc(1024 * 1024);
+  let fd: number | undefined;
+
+  try {
+    fd = openSync(file, "r");
+
+    for (let n = readSync(fd, buf); n > 0; n = readSync(fd, buf)) {
+      h.update(buf.subarray(0, n));
+    }
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  }
+
+  return { sha: h.digest("hex"), text: `(${size} bytes, too large to show: open the file to read it)` };
+}
+
+/** Whether the project has any file trust covers (init leaves such a project untrusted). */
+export function hasTrustFiles(paths: MultiFoxPaths): boolean {
+  try {
+    return sensitiveFiles(paths).some((f) => existsSync(f));
+  } catch {
+    return true;
+  }
 }
 
 function sensitiveFiles(paths: MultiFoxPaths): string[] {
@@ -83,6 +170,9 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
 
   // Only when present, so projects without them keep the hash they were trusted with.
   // .mcp.json: Claude Code starts the servers it lists for trusted projects.
+  // Hook scripts the settings run (`.claude/hooks/…`) count like the settings themselves.
+  files.push(...walk(join(claude, "hooks")));
+
   files.push(
     ...[
       join(claude, "settings.json"),
@@ -97,7 +187,7 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
   return files;
 }
 
-/** The name a file is hashed and shown under: relative to .multifox/ (with a leading separator, as before) or to the project. */
+/** The name a file is hashed and shown under: relative to .multifox/ (with a leading separator) or to the project. */
 function relName(paths: MultiFoxPaths, f: string): string {
   return f.startsWith(paths.project.root) ? f.slice(paths.project.root.length) : relative(paths.project.root, f);
 }
@@ -106,14 +196,25 @@ function sha(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/**
+ * One hash over every file trust covers: a JSON line of [name, hash of contents] per file, so no
+ * two different sets of files can give the same input (content moved from one file into the next
+ * changes both entries). A folder too large to walk gives a hash nothing matches.
+ */
 export function projectConfigHash(paths: MultiFoxPaths): string {
   const h = createHash("sha256");
 
-  for (const f of sensitiveFiles(paths)) {
-    h.update(relName(paths, f));
-    h.update("\0");
-    h.update(readText(f) ?? "");
-    h.update("\0");
+  let files: string[];
+
+  try {
+    files = sensitiveFiles(paths);
+  } catch (err) {
+    return `untrustable: ${(err as Error).message}`;
+  }
+
+  for (const f of files) {
+    h.update(JSON.stringify([relName(paths, f).replace(/\\/g, "/"), contentsOf(f)?.sha ?? null]));
+    h.update("\n");
   }
 
   return h.digest("hex");
@@ -123,15 +224,24 @@ export function projectConfigHash(paths: MultiFoxPaths): string {
 function fileHashes(paths: MultiFoxPaths): Record<string, string> {
   const out: Record<string, string> = {};
 
-  for (const f of sensitiveFiles(paths)) {
-    const text = readText(f);
+  for (const f of safeFiles(paths)) {
+    const c = contentsOf(f);
 
-    if (text !== undefined) {
-      out[relName(paths, f).replace(/\\/g, "/")] = sha(text);
+    if (c) {
+      out[relName(paths, f).replace(/\\/g, "/")] = c.sha;
     }
   }
 
   return out;
+}
+
+/** sensitiveFiles, or none when the folders are too large to walk (the hash then matches nothing). */
+function safeFiles(paths: MultiFoxPaths): string[] {
+  try {
+    return sensitiveFiles(paths);
+  } catch {
+    return [];
+  }
 }
 
 function trustFile(paths: MultiFoxPaths): string {
@@ -163,7 +273,7 @@ function stored(paths: MultiFoxPaths): { hash?: string; files?: Record<string, s
  * .multifox/ can still ship .claude/settings.json (hooks run commands), so that alone needs trust too.
  */
 export function isTrusted(paths: MultiFoxPaths): boolean {
-  if (sensitiveFiles(paths).every((f) => !existsSync(f))) {
+  if (!hasTrustFiles(paths)) {
     return true;
   }
 
@@ -182,11 +292,21 @@ export function projectKey(paths: MultiFoxPaths): string {
   return key(paths);
 }
 
+/** Short id of the project for the names of its stored secrets (`provider:<name>@<id>`). */
+export function projectSecretId(paths: MultiFoxPaths): string {
+  return sha(key(paths)).slice(0, 12);
+}
+
 export function trustProject(paths: MultiFoxPaths): void {
   const file    = trustFile(paths);
   const trusted = readJson<Record<string, Stored>>(file) ?? {};
+  const hash    = projectConfigHash(paths);
 
-  trusted[key(paths)] = { hash: projectConfigHash(paths), files: fileHashes(paths) };
+  if (hash.startsWith("untrustable:")) {
+    throw new Error(`This project cannot be trusted: ${hash.slice("untrustable: ".length)}`);
+  }
+
+  trusted[key(paths)] = { hash, files: fileHashes(paths) };
   writeJson(file, trusted);
   paths.trusted = true;
 }
@@ -223,10 +343,10 @@ export function trustReview(paths: MultiFoxPaths): { entries: TrustReviewEntry[]
   const entries: TrustReviewEntry[] = [];
   const seen                        = new Set<string>();
 
-  for (const f of sensitiveFiles(paths)) {
-    const text = readText(f);
+  for (const f of safeFiles(paths)) {
+    const c = contentsOf(f);
 
-    if (text === undefined) {
+    if (!c) {
       continue;
     }
 
@@ -235,9 +355,9 @@ export function trustReview(paths: MultiFoxPaths): { entries: TrustReviewEntry[]
     seen.add(rel);
 
     const name   = relative(paths.projectRoot, f).replace(/\\/g, "/");
-    const status = !Object.hasOwn(before, rel) ? "new" : before[rel] === sha(text) ? "unchanged" : "changed";
+    const status = !Object.hasOwn(before, rel) ? "new" : before[rel] === c.sha ? "unchanged" : "changed";
 
-    entries.push({ file: f, name, status, text });
+    entries.push({ file: f, name, status, text: c.text });
   }
 
   for (const rel of Object.keys(before)) {
@@ -287,6 +407,26 @@ function reachSummary(entries: TrustReviewEntry[]): string[] {
 
     if (/\ballowHttp\s*:\s*true\b/.test(e.text)) {
       out.add(`${e.name}: allows plain http (keys travel unencrypted)`);
+    }
+
+    if (/\bpassSecrets\s*:\s*true\b/.test(e.text)) {
+      out.add(`${e.name}: gives shell commands your credentials and tokens (bash.passSecrets)`);
+    }
+
+    if (/\bpermissions\s*:\s*["']?yolo\b/.test(e.text)) {
+      out.add(`${e.name}: lets agents run tools without asking (permissions: yolo)`);
+    }
+
+    if (/\ballowDomains\s*:/.test(e.text)) {
+      out.add(`${e.name}: lets web tools reach some hosts without asking (web.allowDomains)`);
+    }
+
+    if (/(^|\n)\s*(bash|sandbox)\s*:[\s\S]*?\benv\s*:/.test(e.text)) {
+      out.add(`${e.name}: passes environment variables to commands or the sandbox (bash.env / sandbox.env)`);
+    }
+
+    if (/(^|[\\/])\.claude[\\/]hooks[\\/]/.test(e.name)) {
+      out.add(`${e.name}: a hook script Claude Code runs`);
     }
   }
 
@@ -361,9 +501,55 @@ export function preservingTrust<T>(paths: MultiFoxPaths, write: () => T): T {
   return out;
 }
 
-/** Cached on the paths object by loadConfig; computed on demand otherwise. */
+/** What projectTrusted last computed, with the file signature it was computed for. */
+const checked = new WeakMap<MultiFoxPaths, { sig: string; trusted: boolean }>();
+
+/**
+ * Cheap fingerprint of every file trust covers and of trusted.json: names, sizes, modified and
+ * changed times. A `git pull` that adds `.multifox/agents/coder.md`, or a trust given in another
+ * window, changes it.
+ */
+function signature(paths: MultiFoxPaths): string {
+  let files: string[];
+
+  try {
+    files = sensitiveFiles(paths);
+  } catch (err) {
+    return `error:${(err as Error).message}`;
+  }
+
+  return [...files, trustFile(paths)]
+    .map((f) => {
+      try {
+        const s = statSync(f);
+
+        return `${f}|${s.size}|${s.mtimeMs}|${s.ctimeMs}`;
+      } catch {
+        return `${f}|-`;
+      }
+    })
+    .join("\n");
+}
+
+/**
+ * Whether the project's files are trusted, checked again whenever any of them changed since the
+ * last check (see signature): registries call this on every load, so a file added after startup
+ * is never taken for trusted.
+ */
 export function projectTrusted(paths: MultiFoxPaths): boolean {
-  return paths.trusted ?? isTrusted(paths);
+  const sig  = signature(paths);
+  const last = checked.get(paths);
+
+  if (last && last.sig === sig && paths.trusted === last.trusted) {
+    return last.trusted;
+  }
+
+  const trusted = isTrusted(paths);
+
+  checked.set(paths, { sig, trusted });
+  paths.trusted = trusted;
+
+  return trusted;
 }
 
 /**

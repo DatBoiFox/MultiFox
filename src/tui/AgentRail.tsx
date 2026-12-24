@@ -5,12 +5,11 @@ import type { GroupBy } from "../commands/types";
 import { theme, stateColor } from "./theme";
 import type { IconMode } from "./icons";
 import { Clickable, Hints, useWheel, type Press } from "./Clickable";
+import { BUSY_STATES } from "./shared";
 import { orderAgents } from "./StatusBoard";
 
 /** Columns the rail takes, including its right border. */
 export const RAIL_WIDTH = 26;
-
-const BUSY = new Set(["thinking", "tool", "starting"]);
 
 /** Busy spinner, `!` for a pending approval, `x` for an error, `·` otherwise. */
 export function StateDot({ agent, iconMode, frame }: { agent: AgentSnapshot; iconMode: IconMode; frame: number }) {
@@ -18,7 +17,7 @@ export function StateDot({ agent, iconMode, frame }: { agent: AgentSnapshot; ico
     return <Text color={theme.warn}>!</Text>;
   }
 
-  if (BUSY.has(agent.state)) {
+  if (BUSY_STATES.has(agent.state)) {
     return <Text color={stateColor[agent.state]}>{iconMode === "emoji" ? "●◐◓◑"[frame % 4] : "*+"[frame % 2]}</Text>;
   }
 
@@ -100,7 +99,7 @@ export function attention(a: AgentSnapshot, all: AgentSnapshot[], activeId?: str
 
   const root = !a.parentId || !all.some((p) => p.id === a.parentId);
 
-  if (root && a.id !== activeId && a.unread > 0 && !BUSY.has(a.state)) {
+  if (root && a.id !== activeId && a.unread > 0 && !BUSY_STATES.has(a.state)) {
     return "new";
   }
 
@@ -138,7 +137,7 @@ function bucketOf(a: AgentSnapshot, by: Exclude<GroupBy, "team">): string {
         ? "waiting"
         : a.state === "error"
           ? "error"
-          : BUSY.has(a.state)
+          : BUSY_STATES.has(a.state)
             ? "working"
             : a.state === "stopped"
               ? "stopped"
@@ -214,7 +213,7 @@ export function railRows(agents: AgentSnapshot[], opts: RailOptions = {}): RailR
 
       // Quiet teams fold up on their own and open again when a helper gets busy, needs approval or is being viewed.
       const lively = sub.some(
-        (x) => BUSY.has(x.state) || x.pendingPermission || x.state === "error" || x.id === opts.activeId,
+        (x) => BUSY_STATES.has(x.state) || x.pendingPermission || x.state === "error" || x.id === opts.activeId,
       );
 
       const open = opts.folds?.[a.id] ?? lively;

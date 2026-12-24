@@ -2,6 +2,8 @@ import { join } from "node:path";
 import type { AgentRole, AgentState } from "../core/types";
 import { readJson } from "../registry/fs-utils";
 import type { MultiFoxPaths } from "../config/paths";
+import { projectTrusted } from "../config/trust";
+import { cleanLabel } from "../core/sanitize";
 
 export type IconMode = "emoji" | "ascii";
 
@@ -35,17 +37,44 @@ const STATE_FACES: Partial<Record<AgentState, { emoji: string; ascii: string }>>
   stopped: { emoji: "⏹", ascii: "[]" },
 };
 
-export const SPINNER_FRAMES = {
-  emoji: ["🐾  ", " 🐾 ", "  🐾", " 🐾 "],
-  ascii: ["-", "\\", "|", "/"],
-};
-
 let overrides: Record<string, { emoji?: string; ascii?: string }> = {};
+
+/** An icons.json: a damaged file is ignored, and every icon is cleaned to a short label (no escapes). */
+function readIcons(file: string): typeof overrides {
+  let raw: unknown;
+
+  try {
+    raw = readJson<unknown>(file);
+  } catch {
+    return {};
+  }
+
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+
+  const out: typeof overrides = {};
+
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== "object" || k === "__proto__") {
+      continue;
+    }
+
+    const o     = v as Record<string, unknown>;
+    const clean = (x: unknown) => (typeof x === "string" ? cleanLabel(x).slice(0, 8) : undefined);
+
+    out[k] = { emoji: clean(o.emoji), ascii: clean(o.ascii) };
+  }
+
+  return out;
+}
 
 export function loadIconOverrides(paths: MultiFoxPaths): void {
   overrides = {
-    ...(readJson<typeof overrides>(join(paths.global.icons, "icons.json")) ?? {}),
-    ...(readJson<typeof overrides>(join(paths.project.icons, "icons.json")) ?? {}),
+    ...readIcons(join(paths.global.icons, "icons.json")),
+
+    // A repo's own icons only once the user trusted it.
+    ...(projectTrusted(paths) ? readIcons(join(paths.project.icons, "icons.json")) : {}),
   };
 }
 

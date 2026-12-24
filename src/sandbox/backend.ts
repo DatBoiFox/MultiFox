@@ -162,3 +162,25 @@ export interface SandboxBackend {
   /** The command line for an interactive shell inside the sandbox. */
   shellCommand(name: string, cwd?: string): { command: string; args: string[] };
 }
+
+/**
+ * `KEY=VALUE` entries split into names for the command line and values for the host-side process
+ * environment (see ExecOptions.hostEnv), because a command line is visible to every process on the
+ * machine. Bare `KEY` entries stay as they are.
+ */
+export function namesOnly(entries: readonly string[] = []): { env: string[]; hostEnv: Record<string, string> } {
+  const env: string[]                   = [];
+  const hostEnv: Record<string, string> = {};
+
+  for (const e of entries) {
+    const eq = e.indexOf("=");
+
+    if (eq > 0) {
+      hostEnv[e.slice(0, eq)] = e.slice(eq + 1);
+    } else {
+      env.push(e);
+    }
+  }
+
+  return { env, hostEnv };
+}

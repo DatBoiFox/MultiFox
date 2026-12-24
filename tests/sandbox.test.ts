@@ -6,7 +6,7 @@ import { tempEnv } from "./helpers";
 import { loadConfig, projectSandbox } from "../src/config/loader";
 import { trustProject } from "../src/config/trust";
 import { AgentManager } from "../src/core/agent-manager";
-import { sameHostPath, toGuest, toHost } from "../src/sandbox/paths";
+import { toGuest, toHost } from "../src/sandbox/paths";
 import {
   formatSupport,
   interpretDiagnose,
@@ -221,12 +221,12 @@ const ON = { sandbox: { enabled: true } };
 
 describe("sandbox paths", () => {
   it("maps Windows drive paths to /<drive>/… and back", () => {
-    expect(toGuest("D:\\Projects\\X", "win32")).toBe("/d/Projects/X");
+    expect(toGuest("C:\\Work\\X", "win32")).toBe("/c/Work/X");
     expect(toGuest("C:\\Users\\Jane Doe\\a b\\", "win32")).toBe("/c/Users/Jane Doe/a b");
     expect(toGuest("D:\\", "win32")).toBe("/d");
     expect(toGuest("\\\\server\\share\\x", "win32")).toBeUndefined();
     expect(toGuest("relative\\x", "win32")).toBeUndefined();
-    expect(toHost("/d/Projects/X", "win32")).toBe("D:\\Projects\\X");
+    expect(toHost("/c/Work/X", "win32")).toBe("C:\\Work\\X");
     expect(toHost("/tmp/x", "win32")).toBeUndefined();
     expect(toHost("relative", "win32")).toBeUndefined();
   });
@@ -238,12 +238,6 @@ describe("sandbox paths", () => {
     expect(toGuest("x/y", "linux")).toBeUndefined();
   });
 
-  it("compares host paths without case on Windows and macOS only", () => {
-    expect(sameHostPath("D:\\A\\b", "d:\\a\\B\\", "win32")).toBe(true);
-    expect(sameHostPath("/Users/Jane", "/users/jane", "darwin")).toBe(true);
-    expect(sameHostPath("/home/Jane", "/home/jane", "linux")).toBe(false);
-  });
-
   it("provisions the host's Node and the installed Copilot SDK version", () => {
     const p = defaultProvision();
 
@@ -252,7 +246,7 @@ describe("sandbox paths", () => {
   });
 
   it("names the sandbox after the project root", () => {
-    expect(sandboxName("D:\\Projects\\X", "win32")).toBe(sandboxName("d:\\projects\\x", "win32"));
+    expect(sandboxName("C:\\Work\\X", "win32")).toBe(sandboxName("c:\\work\\x", "win32"));
     expect(sandboxName("/a/X", "linux")).not.toBe(sandboxName("/a/x", "linux"));
     expect(sandboxName("/a/x", "linux")).toMatch(/^mfox-[0-9a-f]{12}$/);
   });

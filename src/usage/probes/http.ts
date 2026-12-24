@@ -17,6 +17,9 @@ export async function getJson<T = unknown>(
   const res = await fetchFn(url, {
     headers: { Accept: "application/json", ...headers },
     signal:  AbortSignal.timeout(timeoutMs),
+
+    // A redirect would carry the key headers to wherever it points.
+    redirect: "error",
   });
 
   if (!res.ok) {

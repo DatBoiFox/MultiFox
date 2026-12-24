@@ -1,8 +1,15 @@
-import { ProviderDefSchema, ProvidersFileSchema, type ProviderDef } from "../config/schema";
+import { ProviderDefSchema, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { isSafeKey, readYaml, writeYaml } from "./fs-utils";
-import { preservingTrust, projectTrusted } from "../config/trust";
-import { forgetProviderKey, isLiteralSecret, providerSecretRef, storeProviderKey } from "../config/secrets";
+import { preservingTrust, projectSecretId, projectTrusted } from "../config/trust";
+import {
+  forgetProviderKey,
+  isLiteralSecret,
+  providerSecretKey,
+  providerSecretRef,
+  SECRET_REF_RE,
+  storeProviderKey,
+} from "../config/secrets";
 import type { Scope } from "./agents";
 
 export interface ScopedProvider {
@@ -62,27 +69,81 @@ export function insecureBaseURL(url: string | undefined): boolean {
   }
 }
 
-function load(file: string): Record<string, ProviderDef> {
-  const raw = readYaml(file);
+interface LoadedFile {
+  /** Entries that are valid. */
+  providers: Record<string, ProviderDef>;
 
-  if (!raw) {
-    return {};
+  /** Every entry as written, valid or not, so a save never drops one it could not read. */
+  raw: Record<string, unknown>;
+  problems: string[];
+
+  /** The file is not valid YAML: nothing may be written over it. */
+  broken?: string;
+}
+
+/** Reads one file. A bad entry (or a YAML typo) is reported, and the other providers still load. */
+function loadFile(file: string): LoadedFile {
+  const out: LoadedFile = { providers: {}, raw: {}, problems: [] };
+  let doc: unknown;
+
+  try {
+    doc = readYaml(file);
+  } catch (err) {
+    out.broken = `${file}: not valid YAML (${(err as Error).message.split("\n")[0]})`;
+    out.problems.push(out.broken);
+
+    return out;
   }
 
-  const parsed = ProvidersFileSchema.safeParse(raw);
+  const entries = (doc as { providers?: unknown } | undefined)?.providers;
 
-  return parsed.success ? parsed.data.providers : {};
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+    return out;
+  }
+
+  for (const [name, def] of Object.entries(entries as Record<string, unknown>)) {
+    out.raw[name] = def;
+
+    const parsed = ProviderDefSchema.safeParse(def);
+
+    if (parsed.success) {
+      out.providers[name] = parsed.data;
+    } else {
+      out.problems.push(`${file}: provider '${name}' skipped (${parsed.error.issues[0]?.message ?? "invalid"})`);
+    }
+  }
+
+  return out;
+}
+
+const load = (file: string) => loadFile(file).providers;
+
+/** Provider entries that could not be read, so a missing provider is never silent. */
+export function providerProblems(paths: MultiFoxPaths): string[] {
+  return [...loadFile(paths.global.providers).problems, ...loadFile(paths.project.providers).problems];
+}
+
+/** The entries to write back: every one as it was, so a bad entry stays for the user to fix. */
+function writable(file: string): Record<string, unknown> {
+  const f = loadFile(file);
+
+  if (f.broken) {
+    throw new Error(`${f.broken}. Fix the file first; MultiFox does not write over it.`);
+  }
+
+  return f.raw;
 }
 
 /**
- * A project provider may only use the stored key saved under its own name, and only when it does
- * not take the place of a builtin or global provider. Otherwise a repo could send the user's
- * stored OpenAI key (`${secret:provider:openai}`) to an endpoint of its choosing.
+ * A project provider may only use the key saved for it in this project (`provider:<name>@<id>`),
+ * or a key saved under its bare name when it does not take the place of a builtin or global
+ * provider. Every other stored secret reads as empty: otherwise a repo could send the user's stored
+ * OpenAI key (`${secret:provider:openai}`) to an endpoint of its choosing.
  */
-function confineSecrets(name: string, def: ProviderDef, shadows: boolean): ProviderDef {
+function confineSecrets(name: string, def: ProviderDef, shadows: boolean, project: string): ProviderDef {
   const fix = (v: string | undefined) =>
-    v?.replace(/\$\{secret:provider:([A-Za-z0-9_-]{1,64})\}/g, (ref, owner: string) =>
-      owner === name && !shadows ? ref : "",
+    v?.replace(SECRET_REF_RE, (ref, id: string) =>
+      id === providerSecretKey(name, project) || (id === providerSecretKey(name) && !shadows) ? ref : "",
     );
 
   const headers = def.headers
@@ -106,7 +167,7 @@ export function listProviders(paths: MultiFoxPaths): ScopedProvider[] {
   // Project providers can point at any endpoint with ${env:KEY}; only honour them once trusted.
   if (projectTrusted(paths)) {
     for (const [name, def] of Object.entries(load(paths.project.providers))) {
-      out.set(name, { name, def: confineSecrets(name, def, out.has(name)), scope: "project" });
+      out.set(name, { name, def: confineSecrets(name, def, out.has(name), projectSecretId(paths)), scope: "project" });
     }
   }
 
@@ -115,8 +176,9 @@ export function listProviders(paths: MultiFoxPaths): ScopedProvider[] {
 
 /**
  * Save a provider. A pasted key never lands in the YAML file: it goes to the secret store (keychain
- * or encrypted file) and the file gets `${secret:provider:<name>}`. Keys written in plain text by
- * older versions move the same way the next time the file is written. The file is owner-only.
+ * or encrypted file) and the file gets `${secret:provider:<name>}` (with the project's id at project
+ * scope). A key someone typed into the file by hand moves the same way the next time the file is
+ * written. The file is owner-only.
  */
 export function saveProvider(paths: MultiFoxPaths, name: string, def: ProviderDef, scope: Scope = "global"): string {
   if (!PROVIDER_NAME_RE.test(name) || !isSafeKey(name)) {
@@ -125,14 +187,19 @@ export function saveProvider(paths: MultiFoxPaths, name: string, def: ProviderDe
 
   const file = scope === "global" ? paths.global.providers : paths.project.providers;
 
+  // Project keys are stored per project, so they never replace another project's or the global key.
+  const project = scope === "project" ? projectSecretId(paths) : undefined;
+
   const write = () => {
-    const current = load(file);
+    const current = writable(file);
 
     current[name] = ProviderDefSchema.parse(def);
 
     for (const [n, d] of Object.entries(current)) {
-      if (isLiteralSecret(d.apiKey)) {
-        current[n] = { ...d, apiKey: storeProviderKey(n, d.apiKey) };
+      const key = (d as { apiKey?: unknown } | null)?.apiKey;
+
+      if (typeof key === "string" && isLiteralSecret(key)) {
+        current[n] = { ...(d as object), apiKey: storeProviderKey(n, key, project) };
       }
     }
 
@@ -148,22 +215,28 @@ export function removeProvider(paths: MultiFoxPaths, name: string, scope: Scope 
   const file = scope === "global" ? paths.global.providers : paths.project.providers;
 
   const write = () => {
-    const current = load(file);
+    const current = writable(file);
 
     if (!Object.hasOwn(current, name)) {
       return false;
     }
 
-    const ownKey = current[name]!.apiKey === providerSecretRef(name);
+    const project = scope === "project" ? projectSecretId(paths) : undefined;
+    const apiKey  = (current[name] as { apiKey?: unknown } | null)?.apiKey;
 
     delete current[name];
     writeYaml(file, { providers: current }, 0o600);
 
-    // The other scope may still reference the same stored key.
-    const other = load(scope === "global" ? paths.project.providers : paths.global.providers);
+    // A key saved for this provider in this scope goes with it.
+    if (project && apiKey === providerSecretRef(name, project)) {
+      forgetProviderKey(name, project);
+    } else if (apiKey === providerSecretRef(name)) {
+      // A bare-name key may still be used by the other scope.
+      const other = load(scope === "global" ? paths.project.providers : paths.global.providers);
 
-    if (ownKey && other[name]?.apiKey !== providerSecretRef(name)) {
-      forgetProviderKey(name);
+      if (other[name]?.apiKey !== providerSecretRef(name)) {
+        forgetProviderKey(name);
+      }
     }
 
     return true;

@@ -1,5 +1,14 @@
 import type { SandboxProcess } from "./backend";
 
+/** Calls in a row that time out before the runner is taken for stuck and started again. */
+const RESTART_AFTER_TIMEOUTS = 3;
+
+/** How long a cancelled call may take to answer (the guest itself gives up after 2 s). */
+const CANCEL_GRACE_MS = 5000;
+
+/** The largest reply line the host accepts from the guest (characters). */
+const MAX_REPLY_CHARS = 64 * 1024 * 1024;
+
 /**
  * The tool runner: one long-lived Node process inside the sandbox that does the file, shell and
  * script-tool work of sandboxed agents. It speaks line-delimited JSON
@@ -21,10 +30,19 @@ const crypto = require("crypto");
 
 const NODE_DIR = path.dirname(process.execPath);
 const children = new Set();
+// Running shells by request id, so a "cancel" message can end one.
+const stops = new Map();
 const modules = new Map();
 
+// stdout carries the protocol only. Anything else that writes there (a script tool's console.log)
+// goes to stderr instead, so it cannot break a reply.
+const protocolWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = function (chunk, encoding, cb) {
+  return process.stderr.write(chunk, encoding, cb);
+};
+
 function send(msg) {
-  process.stdout.write(JSON.stringify(msg) + "\n");
+  protocolWrite(JSON.stringify(msg) + "\n");
 }
 
 function killTree(child) {
@@ -90,7 +108,7 @@ async function glob(p) {
   return out;
 }
 
-function shell(p) {
+function shell(p, id) {
   return new Promise((resolve) => {
     let out = "";
     let timedOut = false;
@@ -100,6 +118,7 @@ function shell(p) {
     const finish = (res) => {
       if (!done) {
         done = true;
+        stops.delete(id);
         resolve(res);
       }
     };
@@ -123,10 +142,24 @@ function shell(p) {
 
     child.stdout.on("data", onData);
     child.stderr.on("data", onData);
+    const stop = () => {
+      killTree(child);
+      // Something the command started in its own session can keep the output open: stop waiting.
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish({ output: out, code: null, timedOut });
+      }, 2000);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      killTree(child);
+      stop();
     }, p.timeoutMs);
+
+    stops.set(id, () => {
+      clearTimeout(timer);
+      stop();
+    });
 
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -250,6 +283,15 @@ const handlers = {
   walk: (p) => walk(p.path, p.ignore || [], p.limit || 20000, []),
   glob,
   shell,
+  cancel: async (p) => {
+    const stop = stops.get(p.id);
+
+    if (stop) {
+      stop();
+    }
+
+    return !!stop;
+  },
   scriptInfo: async (p) => {
     const exp = await loadScript(p);
     return { description: exp.description, schema: describeSchema(exp.inputSchema) };
@@ -277,7 +319,7 @@ async function handle(line) {
       throw new Error("unknown method " + req.m);
     }
 
-    send({ id: req.id, r: await h(req.p || {}) });
+    send({ id: req.id, r: await h(req.p || {}, req.id) });
   } catch (e) {
     send({ id: req.id, e: { message: e && e.message ? e.message : String(e), code: e && e.code } });
   }
@@ -322,10 +364,16 @@ export class RunnerError extends Error {
   }
 }
 
+/** A call ended by its abort signal without an answer from the runner. */
+export class CallCancelled extends Error {
+  constructor() {
+    super("cancelled");
+  }
+}
+
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
-  timer?: NodeJS.Timeout;
 }
 
 /**
@@ -339,23 +387,75 @@ export class SandboxRunner {
   private next = 1;
   private stderr = "";
 
+  /** Calls that timed out since the last answer (see RESTART_AFTER_TIMEOUTS). */
+  private unanswered = 0;
+
   constructor(private readonly spawnRunner: () => Promise<SandboxProcess>) {}
 
-  /** Send one call. A `timeoutMs` that passes ends the runner (it is started again by the next call). */
-  async call<T>(method: string, params: object, timeoutMs?: number): Promise<T> {
+  /**
+   * Send one call. It fails when `timeoutMs` passes. Aborting `signal` ends a running shell command
+   * (which then answers as killed); a call not sent yet fails with CallCancelled and never runs.
+   */
+  async call<T>(method: string, params: object, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) {
+      throw new CallCancelled();
+    }
+
     const proc = await this.ensure();
-    const id   = this.next++;
+
+    // Starting the sandbox can take a while: the call may have been cancelled meanwhile.
+    if (signal?.aborted) {
+      throw new CallCancelled();
+    }
+
+    const id = this.next++;
 
     return new Promise<T>((resolve, reject) => {
+      let grace: NodeJS.Timeout | undefined;
+
+      const cancel = () => {
+        proc.stdin.write(`${JSON.stringify({ id: this.next++, m: "cancel", p: { id } })}\n`);
+
+        // Only this call gives up: the runner serves the other agents too.
+        grace = setTimeout(() => {
+          this.pending.delete(id);
+          settled();
+          reject(new CallCancelled());
+        }, CANCEL_GRACE_MS);
+      };
+
+      const settled = () => {
+        clearTimeout(timer);
+        clearTimeout(grace);
+        signal?.removeEventListener("abort", cancel);
+      };
+
       const timer = timeoutMs
         ? setTimeout(() => {
             this.pending.delete(id);
+            settled();
             reject(new Error(`the sandbox did not answer within ${Math.round(timeoutMs / 1000)} s (${method})`));
-            void this.close();
+
+            // One slow call fails alone: the runner serves the other agents too. Only a runner
+            // that answers nothing any more (several calls in a row) is started again.
+            if (++this.unanswered >= RESTART_AFTER_TIMEOUTS) {
+              void this.close();
+            }
           }, timeoutMs)
         : undefined;
 
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
+      this.pending.set(id, {
+        resolve: (v) => {
+          settled();
+          resolve(v as T);
+        },
+        reject: (err) => {
+          settled();
+          reject(err);
+        },
+      });
+
+      signal?.addEventListener("abort", cancel, { once: true });
       proc.stdin.write(`${JSON.stringify({ id, m: method, p: params })}\n`);
     });
   }
@@ -382,6 +482,15 @@ export class SandboxRunner {
 
     proc.stdout.on("data", (d: string) => {
       buf += d;
+
+      // A reply line that never ends is dropped instead of filling the host's memory.
+      if (buf.length > MAX_REPLY_CHARS && buf.indexOf("\n") < 0) {
+        buf = "";
+        this.failAll(new Error("the sandbox sent a reply larger than 64 MB; the call was dropped"));
+        void this.close();
+
+        return;
+      }
 
       let nl: number;
 
@@ -421,7 +530,6 @@ export class SandboxRunner {
 
   private failAll(err: Error): void {
     for (const p of this.pending.values()) {
-      clearTimeout(p.timer);
       p.reject(err);
     }
 
@@ -437,6 +545,9 @@ export class SandboxRunner {
       return;
     }
 
+    // Any reply (also a late one) shows the runner is alive.
+    this.unanswered = 0;
+
     const p = msg.id === undefined ? undefined : this.pending.get(msg.id);
 
     if (!p) {
@@ -444,7 +555,6 @@ export class SandboxRunner {
     }
 
     this.pending.delete(msg.id!);
-    clearTimeout(p.timer);
 
     if (msg.e) {
       p.reject(new RunnerError(msg.e.message ?? "the sandbox tool runner failed", msg.e.code ?? undefined));

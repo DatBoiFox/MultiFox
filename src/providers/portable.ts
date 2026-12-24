@@ -11,7 +11,11 @@ export function toJsonSchema(tool: PortableTool): Record<string, unknown> {
 }
 
 /** Validate args with the tool's zod shape and run it, never throwing. */
-export async function runPortable(tool: PortableTool, args: unknown): Promise<{ output: string; isError: boolean }> {
+export async function runPortable(
+  tool: PortableTool,
+  args: unknown,
+  signal?: AbortSignal,
+): Promise<{ output: string; isError: boolean }> {
   const parsed = z.object(tool.shape).safeParse(args ?? {});
 
   if (!parsed.success) {
@@ -32,7 +36,7 @@ export async function runPortable(tool: PortableTool, args: unknown): Promise<{ 
   }
 
   try {
-    return { output: await tool.handler(data), isError: false };
+    return { output: await tool.handler(data, signal), isError: false };
   } catch (err) {
     return { output: `Error: ${(err as Error).message}`, isError: true };
   }

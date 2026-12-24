@@ -1,0 +1,4 @@
+# Text files are stored with LF; checkouts follow the platform unless a file says otherwise.
+* text=auto eol=lf
+*.png binary
+*.ico binary

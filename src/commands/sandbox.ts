@@ -307,7 +307,7 @@ export const sandboxCommand: Command = {
       : [],
   async run({ positional, flags }, ctx) {
     const [sub = "status"] = positional;
-    const yes              = !!flags.yes || !!flags.y;
+    const yes              = !!flags.yes;
 
     switch (sub) {
       case "status":

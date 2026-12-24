@@ -47,7 +47,7 @@ steps:
 
 Every agent step ends with a structured result: `status`, `summary`, `findings` (a list) and `artifacts`. Later steps read them in templates and conditions (`{{steps.review.summary}}`, `steps.review.findings.count`) and receive each earlier step's summary instead of its whole transcript, which keeps handoffs small. A reply without the result block counts as `ok` with the reply as the summary. A step that reports `status: failed`, an agent that errors, or a shell command with a non-zero exit fails the run.
 
-Values placed in a `run` command lose shell characters (quotes, `$`, backticks, `;`, `&`, `|`, `<`, `>`, parentheses and braces), so a step result cannot inject commands.
+Values placed in a `run` command are passed to the shell as environment variables, never as command text, so a step result cannot add commands (on cmd.exe, which has no safe way to do that, a value is quoted and one it cannot quote is refused).
 
 ## Running
 
@@ -55,11 +55,11 @@ Values placed in a `run` command lose shell characters (quotes, `$`, backticks, 
 - `/workflow run <name> [text]`: the text fills the first input; `--<input> value` fills the others. Missing inputs are asked for.
 - `/workflow runs` lists runs. `/workflow status [run]` shows the step graph with live state (✔ done, ● running, ✋ waiting, ✖ failed, ⊘ skipped) and opens a menu to approve, reject, cancel or resume.
 - At a gate the run waits and a notice appears. `/workflow approve [run]` passes it, `/workflow reject [run]` fails the run.
-- `/workflow cancel <run>` stops a run and the agents it started. `/workflow resume <run>` continues a run that was interrupted (the session ended) or retries a failed one from the failed step.
+- `/workflow cancel [run]` stops a run, the agents it started and a running `run:` step. `/workflow resume [run]` continues a run that was interrupted (the session ended) or retries a failed one from the failed step. Without a run, these commands take the latest one.
 
 Agents started by a workflow appear in the rail under the group `wf:<name>` and keep their transcripts, so you can open them to see what a step did.
 
-Run state is saved to `.multifox/runs/<id>.json` after every change.
+Run state is saved to `.multifox/state/runs/<id>.json` after every change. A run resumes only if its file is still the one MultiFox wrote (the hash is kept outside the repository), so an agent cannot mark a gate as passed by editing it.
 
 ## Trust and limits
 

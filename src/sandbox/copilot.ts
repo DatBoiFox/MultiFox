@@ -125,6 +125,7 @@ export function copilotHostView(
   }
 
   if (Array.isArray(req.fileEdits)) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the runtime's own request shape
     out.fileEdits = req.fileEdits.map((e: Record<string, any>) => ({
       ...e,
       ...(e?.before ? { before: { ...e.before, path: map(e.before.path) } } : {}),

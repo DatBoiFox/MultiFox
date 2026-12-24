@@ -11,7 +11,7 @@ import { namedEnv, scrubbedEnv, envOptions, type BashSettings } from "../core/en
 import { shellKind } from "../core/shell-args";
 import type { ExecOptions, Mount, SandboxProcess } from "./backend";
 import type { GuestLayout } from "./manager";
-import { RunnerError, SandboxRunner, runnerArgv } from "./runner";
+import { CallCancelled, RunnerError, SandboxRunner, runnerArgv } from "./runner";
 
 /**
  * Where agent tools do their work: the file and shell tools of the BYOM
@@ -58,6 +58,9 @@ export interface ShellRun {
 
   /** Variables set on top (custom tool arguments, workflow values). */
   extra?: Record<string, string>;
+
+  /** Ends the command (and what it started) early, e.g. when a workflow run is cancelled. */
+  signal?: AbortSignal;
 }
 
 export interface ShellResult {
@@ -117,6 +120,9 @@ export interface ToolHost {
 }
 
 const MAX_OUTPUT = 200_000;
+
+/** The result of a command that was cancelled before it ran. */
+const CANCELLED: ShellResult = { output: "", code: null, timedOut: false };
 
 /** The arguments that make `shell` run one command line. */
 export function shellArgs(shell: string, command: string): { args: string[]; verbatim: boolean } {
@@ -297,6 +303,10 @@ export class LocalToolHost implements ToolHost {
   }
 
   shell(run: ShellRun): Promise<ShellResult> {
+    if (run.signal?.aborted) {
+      return Promise.resolve(CANCELLED);
+    }
+
     return new Promise((resolvePromise) => {
       const { args, verbatim } = shellArgs(run.shell, run.command);
       let out                  = "";
@@ -306,6 +316,7 @@ export class LocalToolHost implements ToolHost {
       const finish = (r: ShellResult) => {
         if (!done) {
           done = true;
+          run.signal?.removeEventListener("abort", stop);
           resolvePromise(r);
         }
       };
@@ -315,7 +326,12 @@ export class LocalToolHost implements ToolHost {
         env:                      shellEnvFor(run),
         windowsHide:              true,
         windowsVerbatimArguments: verbatim,
+
+        // Its own process group on POSIX, so a timeout ends what the command started too.
+        detached: process.platform !== "win32",
       });
+
+      track(child);
 
       const onData = (d: Buffer) => {
         out += d.toString();
@@ -328,9 +344,23 @@ export class LocalToolHost implements ToolHost {
       child.stdout.on("data", onData);
       child.stderr.on("data", onData);
 
+      const stop = () => {
+        clearTimeout(timer);
+        killTree(child);
+
+        // A grandchild that keeps the output pipe open would hold the call forever: stop waiting.
+        setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          finish({ output: out, code: null, timedOut });
+        }, KILL_GRACE_MS).unref();
+      };
+
+      run.signal?.addEventListener("abort", stop, { once: true });
+
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill();
+        stop();
       }, run.timeoutMs);
 
       child.on("close", (code) => {
@@ -364,7 +394,7 @@ export class LocalToolHost implements ToolHost {
     return {
       description: exp.description,
       shape:       scriptShape(exp.inputSchema),
-      run:         async (args, ctx) => scriptOutput(await run(args, ctx)),
+      run:         async (args, ctx) => scriptOutput(await withTimeout(Promise.resolve(run(args, ctx)), SCRIPT_TIMEOUT_MS)),
     };
   }
 }
@@ -379,6 +409,63 @@ function shellEnvFor(run: Pick<ShellRun, "bash" | "extra">): NodeJS.ProcessEnv {
 }
 
 export const localToolHost = new LocalToolHost();
+
+/** How long a script tool may run before its call fails (10 minutes, like the longest shell command). */
+const SCRIPT_TIMEOUT_MS = 600_000;
+
+/** A script tool's call that never settles fails after `ms` (the script itself is not stopped). */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the script tool did not finish within ${ms / 1000} s`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** How long a timed-out command's output pipe may stay open after it was killed. */
+const KILL_GRACE_MS = 2000;
+
+/** Shells still running; they have their own process group, so MultiFox ends them when it exits. */
+const running = new Set<ReturnType<typeof spawn>>();
+let exitHook  = false;
+
+function track(child: ReturnType<typeof spawn>): void {
+  running.add(child);
+  child.once("close", () => running.delete(child));
+
+  if (!exitHook) {
+    exitHook = true;
+
+    process.once("exit", () => {
+      for (const c of running) {
+        killTree(c);
+      }
+    });
+  }
+}
+
+/** End a shell and everything it started: its process group on POSIX, `taskkill /T` on Windows. */
+function killTree(child: ReturnType<typeof spawn>): void {
+  if (child.pid === undefined) {
+    return;
+  }
+
+  try {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on(
+        "error",
+        () => child.kill(),
+      );
+    } else {
+      process.kill(-child.pid, "SIGKILL");
+    }
+  } catch {
+    child.kill("SIGKILL");
+  }
+}
 
 // ── sandbox ───────────────────────────────────────────────────────────
 
@@ -472,7 +559,12 @@ export class SandboxToolHost implements ToolHost {
 
   /** The guest path of a host path; refused when the sandbox does not have that folder. */
   guest(hostPath: string): string {
-    const g = this.mount(hostPath) ? this.opts.toGuest(hostPath) : undefined;
+    const m = this.mount(hostPath);
+
+    // The mount's own spelling for the part it covers: on Windows `c:\work\x` lies in the mount
+    // `C:\Work`, but the guest (Linux) only knows `/c/Work/x`.
+    const base = m ? resolve(m.host) : "";
+    const g    = m ? this.opts.toGuest(base + resolve(hostPath).slice(base.length)) : undefined;
 
     if (!g) {
       throw new RunnerError(
@@ -485,9 +577,15 @@ export class SandboxToolHost implements ToolHost {
   }
 
   /** A runner call whose error message names host paths, not guest ones. */
-  private async call<T>(method: string, params: object, paths: string[], timeoutMs?: number): Promise<T> {
+  private async call<T>(
+    method: string,
+    params: object,
+    paths: string[],
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
     try {
-      return await this.runner.call<T>(method, params, timeoutMs);
+      return await this.runner.call<T>(method, params, timeoutMs, signal);
     } catch (err) {
       if (!(err instanceof RunnerError)) {
         throw err;
@@ -533,10 +631,11 @@ export class SandboxToolHost implements ToolHost {
       120_000,
     );
 
+    // Only what lies in the sandbox's folders: the guest decides what it reports.
     return found.flatMap((f) => {
       const h = this.opts.toHost(f.path);
 
-      return h ? [{ path: h, size: f.size }] : [];
+      return h && this.mount(h) ? [{ path: h, size: f.size }] : [];
     });
   }
 
@@ -556,8 +655,17 @@ export class SandboxToolHost implements ToolHost {
       120_000,
     );
 
-    // Relative matches stay relative; absolute ones (from an absolute pattern) become host paths.
-    return found.map((f) => (f.startsWith("/") ? (this.opts.toHost(f) ?? f) : f));
+    // Relative matches stay relative; absolute ones (from an absolute pattern) become host paths,
+    // and only those in the sandbox's folders are kept.
+    return found.flatMap((f) => {
+      if (!f.startsWith("/")) {
+        return [f];
+      }
+
+      const h = this.opts.toHost(f);
+
+      return h && this.mount(h) ? [h] : [];
+    });
   }
 
   async shell(run: ShellRun): Promise<ShellResult> {
@@ -578,7 +686,14 @@ export class SandboxToolHost implements ToolHost {
       },
       [run.cwd],
       run.timeoutMs + 30_000,
-    );
+      run.signal,
+    ).catch((err: unknown) => {
+      if (err instanceof CallCancelled) {
+        return CANCELLED;
+      }
+
+      throw err;
+    });
   }
 
   async loadScript(file: string): Promise<ScriptTool> {
@@ -601,6 +716,7 @@ export class SandboxToolHost implements ToolHost {
           "scriptRun",
           { ...where, args: args ?? {}, ctx: { ...ctx, cwd: this.opts.toGuest(ctx.cwd) ?? ctx.cwd } },
           [file, ctx.cwd],
+          SCRIPT_TIMEOUT_MS,
         ),
     };
   }
@@ -616,9 +732,10 @@ export class SandboxToolHost implements ToolHost {
         isAbsolute(a) && !a.startsWith("/") && this.mount(a) ? (this.opts.toGuest(a) ?? a) : a,
       );
 
+      // Values (tokens) go to the host-side process by name, never onto its command line.
       return this.opts.spawn(wrap(guestBinPath(g), argv), {
-        cwd: this.guest(cwd),
-        env: Object.entries(server.env ?? {}).map(([k, v]) => `${k}=${v}`),
+        cwd:     this.guest(cwd),
+        hostEnv: { ...(server.env ?? {}) },
       });
     });
   }

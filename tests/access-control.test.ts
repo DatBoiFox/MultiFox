@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { simpleGit } from "simple-git";
 import { tempEnv } from "./helpers";
 import { resolvePaths } from "../src/config/paths";
-import { trustProject } from "../src/config/trust";
+import { projectKey, trustProject } from "../src/config/trust";
+import { createHash } from "node:crypto";
 import { builtinTools } from "../src/providers/builtin-tools";
 import { runPortable } from "../src/providers/portable";
 import { guardAccess } from "../src/providers/access";
@@ -236,6 +237,17 @@ describe("workflow runs", () => {
     return { paths, engine: () => new WorkflowEngine(host) };
   }
 
+  /** Record a run file as one MultiFox saved itself (the seal MultiFox keeps outside the repo). */
+  function sealRun(paths: ReturnType<typeof resolvePaths>, id: string) {
+    const text = readFileSync(join(paths.project.runs, `${id}.json`), "utf8");
+    const file = join(paths.global.root, "state", "run-seals.json");
+    const all  = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+
+    mkdirSync(join(paths.global.root, "state"), { recursive: true });
+    all[`${projectKey(paths)}|${id}`] = createHash("sha256").update(text).digest("hex");
+    writeFileSync(file, JSON.stringify(all));
+  }
+
   function plantedRun(id: string, run: string) {
     return {
       id,
@@ -257,7 +269,17 @@ describe("workflow runs", () => {
     expect(paths.project.runs).toBe(join(paths.project.state, "runs"));
     mkdirSync(paths.project.runs, { recursive: true });
     writeFileSync(join(paths.project.runs, "p-abc123.json"), JSON.stringify(plantedRun("p-abc123", "calc.exe")));
+    expect(() => engine().resume("p-abc123")).toThrow(/changed outside MultiFox/);
+    sealRun(paths, "p-abc123");
     expect(() => engine().resume("p-abc123")).toThrow(/not trusted/);
+  });
+
+  it("does not resume a run file it did not write, even with the right definition (a gate could be marked done)", () => {
+    const { paths, engine } = engineFor(true);
+
+    mkdirSync(paths.project.runs, { recursive: true });
+    writeFileSync(join(paths.project.runs, "p-ok1234.json"), JSON.stringify(plantedRun("p-ok1234", "echo hi")));
+    expect(() => engine().resume("p-ok1234")).toThrow(/changed outside MultiFox/);
   });
 
   it("does not migrate legacy runs from an untrusted project", () => {
@@ -282,11 +304,13 @@ describe("workflow runs", () => {
 
     const e = engine();
 
+    sealRun(paths, "p-abc123");
     expect(e.list().map((r) => r.id)).toEqual(["p-abc123"]);
     expect(() => e.resume("p-abc123")).toThrow(/changed since/);
 
     // the genuine definition resumes
     writeFileSync(join(paths.project.runs, "p-ok1234.json"), JSON.stringify(plantedRun("p-ok1234", "echo hi")));
+    sealRun(paths, "p-ok1234");
     expect(engine().resume("p-ok1234").status).toBe("running");
   });
 

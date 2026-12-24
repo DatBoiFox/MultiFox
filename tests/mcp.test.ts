@@ -3,7 +3,7 @@ import { writeFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tempEnv } from "./helpers";
 import { loadConfig, initProject } from "../src/config/loader";
-import { isTrusted } from "../src/config/trust";
+import { isTrusted, trustProject } from "../src/config/trust";
 import { listMcp, mcpProblems, removeMcp, saveMcp } from "../src/registry/mcp";
 import { AgentManager } from "../src/core/agent-manager";
 import { McpPool } from "../src/mcp/client";
@@ -50,7 +50,7 @@ describe("MCP registry", () => {
       }),
     );
 
-    paths.trusted = true; // edited outside MultiFox, so trust is re-granted by hand here
+    trustProject(paths); // edited outside MultiFox, so the user trusts it again
 
     const byName = Object.fromEntries(listMcp(paths).map((m) => [m.name, m.def]));
 
@@ -76,7 +76,7 @@ describe("MCP registry", () => {
     const trusted = loadConfig(env!.project, { defaultProvider: "mock" });
 
     expect(isTrusted(trusted.paths)).toBe(false);
-    trusted.paths.trusted = true;
+    trustProject(trusted.paths);
 
     const names = listMcp(trusted.paths)
       .map((m) => m.name)

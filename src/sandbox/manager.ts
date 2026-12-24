@@ -11,6 +11,7 @@ import { toGuest, toHost } from "./paths";
 import { SandboxToolHost } from "./tool-host";
 import { supportReason } from "./support";
 import type { SandboxAgentHost } from "./claude";
+import { GitGuard, hooksPathIn } from "./git-guard";
 
 /**
  * One sandbox per project (an sbx microVM, or a Docker container with the `docker` backend),
@@ -206,6 +207,7 @@ export class SandboxManager extends EventEmitter {
   /** The idle session that keeps an sbx sandbox from stopping by itself (see keepAwake). */
   private keeper?: SandboxProcess;
   private tools?: SandboxToolHost;
+  private gitGuard?: GitGuard;
   private readonly pid: number;
   private readonly alive: (pid: number) => boolean;
   private readonly platform: NodeJS.Platform;
@@ -427,6 +429,13 @@ export class SandboxManager extends EventEmitter {
           out.push({ host: p, readOnly: true });
         }
       }
+
+      // A hooks folder set with core.hooksPath (`.husky/`, `.githooks/`) runs on the host like `.git/hooks`.
+      const hooks = hooksPathIn(w.dir);
+
+      if (hooks && existsSync(hooks) && !out.some((m) => m.host === hooks)) {
+        out.push({ host: hooks, readOnly: true });
+      }
     }
 
     const root      = list.find((w) => w.source === "root");
@@ -442,9 +451,11 @@ export class SandboxManager extends EventEmitter {
   /** Folders created on the host before `create`, so the overlays have something to cover. */
   private prepareHost(): void {
     for (const w of this.opts.workspaces().filter((x) => x.access === "read-write")) {
-      for (const part of CREATE_FIRST) {
+      const hooks = hooksPathIn(w.dir);
+
+      for (const part of [...CREATE_FIRST.map((p) => join(w.dir, p)), ...(hooks ? [hooks] : [])]) {
         try {
-          mkdirSync(join(w.dir, part), { recursive: true });
+          mkdirSync(part, { recursive: true });
         } catch {
           // a read-only file system or a file of that name: it just gets no overlay
         }
@@ -687,6 +698,7 @@ export class SandboxManager extends EventEmitter {
       this.startedAt = Date.now();
       this.setState("running");
       this.keepAwake();
+      this.guardGit();
     } catch (err) {
       this.setState("error", (err as Error).message);
 
@@ -828,8 +840,28 @@ export class SandboxManager extends EventEmitter {
     return this.stale;
   }
 
+  /** Watch the read-write workspaces' git folders while the sandbox runs (see GitGuard). */
+  private guardGit(): void {
+    this.unguardGit();
+
+    const dirs = this.opts
+      .workspaces()
+      .filter((w) => w.access === "read-write")
+      .map((w) => w.dir);
+
+    this.gitGuard = new GitGuard(dirs, (m) => this.opts.notify(`⚠ ${m}`));
+    this.gitGuard.start();
+  }
+
+  private unguardGit(): void {
+    this.gitGuard?.stop();
+    this.gitGuard = undefined;
+  }
+
   /** Stop the sandbox now (other windows' agents lose it too). */
   async stop(): Promise<void> {
+    this.unguardGit();
+
     await this.killProcs();
 
     if ((await this.opts.backend.status(this.name))?.state === "running") {
@@ -871,10 +903,12 @@ export class SandboxManager extends EventEmitter {
     if (info?.state === "running") {
       // The idle session ended (sbx was restarted, …): open a new one before sbx stops the sandbox.
       this.keepAwake();
+      this.gitGuard?.check();
 
       return false;
     }
 
+    this.unguardGit();
     this.startedAt = undefined;
 
     if (!info) {
@@ -892,6 +926,8 @@ export class SandboxManager extends EventEmitter {
 
   /** Delete the sandbox; host files are kept. */
   async remove(): Promise<void> {
+    this.unguardGit();
+
     await this.killProcs();
 
     if (await this.opts.backend.status(this.name)) {
@@ -924,6 +960,7 @@ export class SandboxManager extends EventEmitter {
     }
 
     this.owned = false;
+    this.unguardGit();
 
     await this.killProcs();
 

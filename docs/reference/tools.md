@@ -10,7 +10,7 @@ Every agent gets these, whatever its provider. `delegate_task` and `wait_for_age
 | `list_agents` | List the other agents in this MultiFox session (name, role, provider, state, purpose, current task). |  |
 | `multifox_docs` | Search MultiFox's own documentation (commands, config, modes, agents, skills, tools, workflows). Use it before answering questions about how MultiFox works or how to set something up. Returns the best matching sections with their file. | `query` |
 | `context_reset` | Checkpoint your work and clear your own context. Call it after finishing a subtask or task-board item, or when told your context is getting full. Put everything you will need in 'summary': the goal, decisions and why, files changed (paths), what is left to do, and open problems. After this turn ends your conversation is dropped and the summary is all you start from. | `summary` |
-| `spawn_agent` | Run a defined agent on one self-contained task in its own fresh context and get back only its summary. Use it for side work that would fill your context (searching, reviewing, researching); give the task everything the agent needs, since it does not see your conversation. Available agents: none. | `agent`, `task` |
+| `spawn_agent` | Run a defined agent on one self-contained task in its own fresh context and get back only its summary. Use it for side work that would fill your context (searching, reviewing, researching); give the task everything the agent needs, since it does not see your conversation. Available agents: coder (General coding agent); reviewer (Reviews changes for bugs; read-only); scout (Explores a codebase and answers questions; read-only). | `agent`, `task` |
 | `send_message` | Send a message to another agent by name, or to '*' to broadcast. Use 'user' to message the human. | `to`, `text` |
 | `read_inbox` | Read (and clear) pending messages sent to you by other agents. |  |
 | `list_tasks` | List tasks on the shared task board. | `status` |
@@ -43,3 +43,12 @@ Agents on Claude and Copilot bring their own. MultiFox provides these for OpenAI
 | `glob` | Find files by glob pattern, e.g. src/**/*.ts | `pattern` |
 | `grep` | Search file contents with a JavaScript regex. Returns file:line: text. | `pattern`, `path`, `ignore_case` |
 | `bash` | Run a shell command in the workspace and return stdout/stderr. | `command`, `timeout_ms` |
+
+## Context tools (BYOM)
+
+OpenAI-compatible agents also get these. `recall` brings back output the harness cleared to save context; `mcp_load_tools` appears when the MCP servers have many tools, whose schemas are then loaded on request.
+
+| Tool | What it does | Arguments |
+|---|---|---|
+| `recall` | Get back tool output or older conversation that the harness cleared from your context to save space. Cleared items show an id like c3. Call with `id` to read one (long ones come in parts: use `offset`), with `query` to search all of them, or with nothing to list them. | `id`, `query`, `offset`, `limit` |
+| `mcp_load_tools` | Load the full schemas of MCP tools by name (or a short search query); they become callable on the next step. Its description lists the tools there are. | `names`, `query` |

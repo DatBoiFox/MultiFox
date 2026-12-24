@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { GROUP_MODES, type GroupBy } from "../commands/types";
-import { readJson, writeJson } from "../registry/fs-utils";
+import { readJson, selfIgnoringDir, writeJson } from "../registry/fs-utils";
 
 /** Rail settings that outlive the session (agent ids don't, so folds stay out). */
 export interface RailState {
@@ -31,6 +31,7 @@ export function loadRailState(stateDir: string): RailState {
 
 export function saveRailState(stateDir: string, state: RailState): void {
   try {
+    selfIgnoringDir(stateDir);
     writeJson(file(stateDir), state);
   } catch {
     // best effort

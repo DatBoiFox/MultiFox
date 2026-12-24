@@ -44,7 +44,7 @@ multifox skill add tdd -d "Use when writing new features" -b "Write a failing te
 
 Besides MCP servers, an agent can call tools you define in `.multifox/tools/` (project) or `~/.multifox/tools/` (global). Two kinds:
 
-**Shell tools** are a YAML file. `{{name}}` in the command is replaced with the argument, quoted for the shell, so a value cannot add commands:
+**Shell tools** are a YAML file. `{{name}}` in the command stands for the argument, which the shell gets as an environment variable (never as command text), so a value cannot add commands. On cmd.exe a value is quoted instead, and one it cannot quote is refused:
 
 ```yaml
 # .multifox/tools/run_tests.yaml
@@ -70,7 +70,9 @@ export default {
 };
 ```
 
-Tools load when an agent starts. Agents ask before running them unless permissions allow it; an agent with a `tools: [...]` allowlist must list them by name. Project tools run code from the repository, so they load only after you run `multifox trust`, and editing one revokes trust. `/tools` lists them, `/tools new` creates a shell tool, `/tools show <name>` and `/tools rm <name>` inspect and remove. Files that fail to load show under the list.
+Tools load when an agent starts. Agents ask before running them unless permissions allow it; an agent with a `tools: [...]` allowlist must list them by name. MultiFox checks a custom tool's arguments as paths whatever the tool is called, so one that names a file outside the working folders asks every time. Project tools run code from the repository, so they load only after you run `multifox trust`, and editing one revokes trust.
+
+A project script tool may import Node's built-in modules, files inside `.multifox/tools/` and packages installed there (`.multifox/tools/node_modules`, so trust covers them); the files it imports follow the same rule. A package from the repository's own `node_modules` is refused, because an agent could change it. A script tool call, like a shell command, ends after 10 minutes at most. `/tools` lists them, `/tools new` creates a shell tool, `/tools show <name>` and `/tools rm <name>` inspect and remove. Files that fail to load show under the list.
 
 ## Subagents
 

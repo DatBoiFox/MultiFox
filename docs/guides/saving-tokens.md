@@ -5,6 +5,7 @@ Input tokens are most of the bill: every step of a turn sends the whole conversa
 ## See it
 
 - The footer shows `ctx 42%` for the agent on screen: green below 60%, yellow from 60%, red from 80%. Click it to run `/compact`.
+- `/context [agent]` (or `/ctx`) draws the window as a grid, one colour per category (system prompt, tools, messages and so on), with free space and the part kept free for compaction, and lists the MCP servers with their state and cost. It works on a new agent too, before the first message. `a` (or `/context all`) adds every skill, memory file and server, `r` refreshes, `c` compacts, `h` hands off. Claude and Copilot report their own figures; for OpenAI-compatible agents MultiFox estimates them from the text length.
 - The session header shows `cache 87%`, the share of input served from the prompt cache (providers that report it). The Den shows the same for a provider under "This session".
 - The `↑` figure counts input tokens and is much larger than `↓` (output) because of the resending.
 
@@ -28,7 +29,7 @@ Agents (except helpers) have a `context_reset(summary)` tool. They are told to c
 
 ## Shared notes
 
-All agents of a project share a short notes file, `.multifox/state/memory.md` (gitignored, capped at 6000 characters, about 1500 tokens). `memory_read` returns it and `memory_write` adds a one-line note signed with the agent's name (`mode: replace` rewrites it, to condense). Agents are told to read it when they start a task and to note decisions, conventions and findings, not progress. The notes are put in front of an agent after a `context_reset`, a `/handoff` and a provider switch, so what the team learned survives a fresh context. Helpers can read and write them too.
+All agents of a project share a short notes file, `.multifox/state/memory.md` (the state folder ignores itself in git; capped at 6000 characters, about 1500 tokens). `memory_read` returns it and `memory_write` adds a one-line note signed with the agent's name (`mode: replace` rewrites it, to condense). Agents are told to read it when they start a task and to note decisions, conventions and findings, not progress. The notes are put in front of an agent after a `context_reset`, a `/handoff` and a provider switch, so what the team learned survives a fresh context. Helpers can read and write them too.
 
 ## Small briefs for helpers
 
@@ -46,4 +47,4 @@ All agents of a project share a short notes file, `.multifox/state/memory.md` (g
 
 Helpers do one focused job, so they get a smaller context budget than the lead. With `limits.helperContextShare` (default `0.5`) a helper may use half of its model's window: pruning, compaction and the `ctx` percentage all count against that smaller number. Set it to `0` or `1` to give helpers the whole window. The budget applies to OpenAI-compatible providers, where MultiFox runs the agent loop; Claude and Copilot manage their own context and are not limited.
 
-The status board (`S`) has a `CTX` column for every agent and a line naming the agents that hold the most context right now, so you can see which one to `/compact`, `/handoff` or `/clear`. A `*` after a percentage means that agent has a budget below the model's window.
+The status board (`Ctrl+S`) has a `CTX` column for every agent and a line naming the agents that hold the most context right now, so you can see which one to `/compact`, `/handoff` or `/clear`. A `*` after a percentage means that agent has a budget below the model's window.

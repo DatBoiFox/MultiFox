@@ -38,8 +38,8 @@ const ok = (stdout: string): ExecResult => ({ code: 0, stdout, stderr: "" });
 
 describe("docker command lines", () => {
   it("mounts host folders at the same guest paths as sbx, read-only when asked", () => {
-    expect(mountArg({ host: "D:\\Projects\\X", readOnly: false }, "win32")).toBe(
-      "type=bind,source=D:\\Projects\\X,target=/d/Projects/X",
+    expect(mountArg({ host: "C:\\Work\\X", readOnly: false }, "win32")).toBe(
+      "type=bind,source=C:\\Work\\X,target=/c/Work/X",
     );
 
     expect(mountArg({ host: "/home/me/p/.git/hooks", readOnly: true }, "linux")).toBe(
@@ -129,7 +129,10 @@ describe("docker support check", () => {
     expect(w.state).toBe("setup");
     expect(w.backend).toBe("docker");
     expect(w.steps[0]!.command).toBe("winget install -e Docker.DockerDesktop");
-    expect(interpretDocker(LINUX, undefined, undefined, "allowlist").steps[0]!.admin).toBe(true);
+
+    // No `curl … | sh`: the install guide.
+    expect(interpretDocker(LINUX, undefined, undefined, "allowlist").steps[0]!.label).toMatch(/docs\.docker\.com/);
+    expect(interpretDocker(LINUX, undefined, undefined, "allowlist").steps[0]!.command).toBeUndefined();
   });
 
   it("asks to start the daemon, fix permissions or switch to Linux containers", () => {
@@ -173,7 +176,7 @@ describe("egress proxy", () => {
   });
 
   /** Start the proxy script with a free port (its port is fixed in the script, so it is swapped). */
-  async function startProxy(allow: string, deny = ""): Promise<number> {
+  async function startProxy(allow: string, deny = "", ports?: string): Promise<number> {
     const port = await new Promise<number>((r) => {
       const s = createServer().listen(0, "127.0.0.1", () => {
         const p = (s.address() as AddressInfo).port;
@@ -183,7 +186,7 @@ describe("egress proxy", () => {
     });
 
     proxy = spawn(process.execPath, ["-e", PROXY_SCRIPT.replace(/listen\(\d+/, `listen(${port}`)], {
-      env:   { ...process.env, MFOX_ALLOW: allow, MFOX_DENY: deny },
+      env:   { ...process.env, MFOX_ALLOW: allow, MFOX_DENY: deny, ...(ports ? { MFOX_PORTS: ports } : {}) },
       stdio: ["ignore", "pipe", "inherit"],
     });
 
@@ -220,7 +223,7 @@ describe("egress proxy", () => {
     await new Promise((r) => upstream!.once("listening", r));
 
     const up   = (upstream.address() as AddressInfo).port;
-    const port = await startProxy("127.0.0.1,*.example.test", "bad.example.test");
+    const port = await startProxy("127.0.0.1,*.example.test", "bad.example.test", `443,${up}`);
 
     expect(await viaProxy(port, `http://127.0.0.1:${up}/x`)).toEqual({ status: 200, body: "upstream ok" });
 
@@ -231,6 +234,9 @@ describe("egress proxy", () => {
     expect(await tunnel(port, `127.0.0.1:${up}`)).toBe("HTTP/1.1 200 Connection Established");
     expect(await tunnel(port, "evil.test:443")).toBe("HTTP/1.1 403 Forbidden");
     expect(await tunnel(port, "bad.example.test:443")).toBe("HTTP/1.1 403 Forbidden");
+
+    // An allowed host on a port that is not listed: refused.
+    expect(await tunnel(port, "127.0.0.1:22")).toBe("HTTP/1.1 403 Forbidden");
   });
 });
 

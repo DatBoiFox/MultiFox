@@ -10,7 +10,7 @@ import {
   patternReachesOutside,
   type WorkRoots,
 } from "../core/workspace";
-import { categorize, pathFromInput, type ToolCategory } from "./policy";
+import { categoryFor, pathFromInput, type ToolCategory } from "./policy";
 
 export type Verdict = "allow" | "deny" | "ask";
 
@@ -20,6 +20,18 @@ export interface AccessContext {
 
   /** Folders agents may not write (MultiFox/Claude/Copilot config, .git); `extra` = added working directories. */
   protectedRoots?: ProtectedRoots;
+
+  /**
+   * Names of user-defined tools (YAML shell, scripts): they run code whatever they are called, so a
+   * custom `run_tests` or `search` is checked like an unknown tool (every path argument), never by
+   * its name.
+   */
+  customTools?: string[];
+}
+
+/** The category the access checks use: by origin for custom tools (see categoryFor). */
+export function accessCategory(toolName: string, ctx: Pick<AccessContext, "customTools">): ToolCategory {
+  return categoryFor(toolName, { customTools: ctx.customTools });
 }
 
 /** The message a model gets when it tries to write in a read-only workspace. */
@@ -44,8 +56,8 @@ function rootsOf(ctx: Pick<AccessContext, "cwd" | "protectedRoots">): WorkRoots 
 export function readOnlyReach(
   toolName: string,
   input: unknown,
-  ctx: Pick<AccessContext, "cwd" | "protectedRoots">,
-  cat: ToolCategory = categorize(toolName),
+  ctx: Pick<AccessContext, "cwd" | "protectedRoots" | "customTools">,
+  cat: ToolCategory = accessCategory(toolName, ctx),
 ): { root?: string; word?: string } | undefined {
   if (!ctx.protectedRoots?.readOnly?.length) {
     return undefined;
@@ -69,9 +81,6 @@ export function readOnlyReach(
 
   return undefined;
 }
-
-/** Tell the user, and the model, why a call outside the working folders needs approval each time. */
-export const OUTSIDE_NOTE = "outside the working folders: asked every time";
 
 /** The message a model gets when it tries to write a protected path. */
 export const PROTECTED_MESSAGE =
@@ -102,8 +111,8 @@ export function commandOf(input: unknown): string | undefined {
 export function outsideReach(
   toolName: string,
   input: unknown,
-  ctx: Pick<AccessContext, "cwd" | "protectedRoots">,
-  cat: ToolCategory = categorize(toolName),
+  ctx: Pick<AccessContext, "cwd" | "protectedRoots" | "customTools">,
+  cat: ToolCategory = accessCategory(toolName, ctx),
 ): string | undefined {
   const w = rootsOf(ctx);
   const o = (input ?? {}) as Record<string, unknown>;
@@ -165,7 +174,7 @@ export function guardAccess(
     return { verdict };
   }
 
-  const cat = categorize(toolName);
+  const cat = accessCategory(toolName, ctx);
 
   if (cat === "edit") {
     const p = pathFromInput(input);
@@ -181,13 +190,19 @@ export function guardAccess(
     }
   }
 
-  const outside = outsideReach(toolName, input, ctx, cat);
+  // A tool of no known kind that takes a command line (Claude's Monitor, a custom tool) gets the
+  // shell checks as well as the argument checks.
+  const shellLike = cat === "bash" || (cat === "other" && commandOf(input) !== undefined);
+
+  const outside =
+    outsideReach(toolName, input, ctx, cat) ??
+    (cat === "other" && shellLike ? outsideReach(toolName, input, ctx, "bash") : undefined);
 
   if (outside !== undefined) {
     return { verdict: "ask", outside };
   }
 
-  if (cat === "bash") {
+  if (shellLike) {
     const cmd = commandOf(input);
 
     if (verdict === "allow" && cmd && mentionsProtectedPath(cmd)) {
@@ -195,7 +210,7 @@ export function guardAccess(
     }
 
     // A shell can write anywhere: a command naming a read-only workspace is asked, even in yolo.
-    if (verdict === "allow" && readOnlyReach(toolName, input, ctx, cat)) {
+    if (verdict === "allow" && readOnlyReach(toolName, input, ctx, "bash")) {
       return { verdict: "ask" };
     }
   }

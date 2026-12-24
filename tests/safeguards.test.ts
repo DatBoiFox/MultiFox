@@ -15,10 +15,11 @@ import { renderWithEnv } from "../src/core/shell-args";
 import { approvalScope, scopeCovers } from "../src/core/approval-scope";
 import { findOnPath, spawnPlan } from "../src/core/which";
 import { SecretStore } from "../src/auth/store";
-import { buildCustomTools, quoteArg, renderCommand } from "../src/registry/tools";
+import { buildCustomTools, renderCommand } from "../src/registry/tools";
 import { renderShell } from "../src/registry/workflows";
 import { insecureBaseURL } from "../src/registry/providers";
-import { builtinTools, touchesOutside } from "../src/providers/builtin-tools";
+import { builtinTools } from "../src/providers/builtin-tools";
+import { patternReachesOutside } from "../src/core/workspace";
 import { decide } from "../src/providers/policy";
 import { runPortable } from "../src/providers/portable";
 import { describeInput, parseMouse } from "../src/tui/mouse";
@@ -62,13 +63,15 @@ describe("custom tool arguments never become shell syntax", () => {
 
     expect(ps.command).toBe(`a "\${env:MF_ARG_X}" "b \${env:MF_ARG_X}" 'c '"\${env:MF_ARG_X}"''`);
 
-    // cmd.exe expands %VAR% before parsing: values are quoted inline, and unquotable ones refused.
-    expect(renderCommand(def, { x: "v" }, "cmd.exe").command).toBe(`a "v" "b "v"" 'c "v"'`);
-    expect(() => renderCommand(def, { x: "100%" }, "cmd.exe")).toThrow(/cmd.exe cannot quote/);
-  });
+    // cmd.exe expands %VAR% before parsing: values are quoted inline (inside "…" the template's own
+    // quotes do it: quoting again would leave the value bare), and unquotable ones refused.
+    expect(renderCommand(def, { x: "v" }, "cmd.exe").command).toBe(`a "v" "b v" 'c "v"'`);
 
-  it("PowerShell quoting also doubles the typographic single quotes", () => {
-    expect(quoteArg("it\u2019s \u2018x\u2019", "powershell.exe")).toBe("'it\u2019\u2019s \u2018\u2018x\u2019\u2019'");
+    expect(renderCommand({ ...def, command: 'type "{{x}}"' }, { x: "a & calc" }, "cmd.exe").command).toBe(
+      'type "a & calc"',
+    );
+
+    expect(() => renderCommand(def, { x: "100%" }, "cmd.exe")).toThrow(/cmd.exe cannot quote/);
   });
 
   it("a hostile value is echoed back literally by the real shell", async () => {
@@ -134,9 +137,31 @@ describe("workflow values in run: lines", () => {
 
 describe("glob stays in the workspace", () => {
   it("treats any .. (also inside braces) as outside", () => {
-    expect(touchesOutside("/w", "glob", { pattern: "{..,src}/*.ts" })).toBe(true);
-    expect(touchesOutside("/w", "glob", { pattern: "src/[.][.]/x" })).toBe(false);
-    expect(touchesOutside("/w", "glob", { pattern: "src/**/*.ts" })).toBe(false);
+    const outside = (pattern: string) => patternReachesOutside(pattern, undefined, { cwd: process.cwd() });
+
+    for (const p of [
+      "{..,src}/*.ts",
+      "{../x,src}/*.ts",
+      "src/{a,../..}/*.ts",
+      "{src,/etc}/*",
+      "{src,~}/*",
+      "{src,{a,..}}/*.ts",
+      "{.,x}./*.ts",
+      "{src,{1..3},..}/*.ts",
+      "{a,b}".repeat(9),
+    ]) {
+      expect(outside(p), p).toBe(true);
+    }
+
+    for (const p of [
+      "src/[.][.]/x",
+      "src/**/*.ts",
+      "src/{a,b}/*.ts",
+      "{src,tests/{a,b}}/**/*.{ts,tsx}",
+      "f{1..3}.ts",
+    ]) {
+      expect(outside(p), p).toBe(false);
+    }
   });
 
   it("drops matches reached through a link out of the workspace", async (t) => {

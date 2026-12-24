@@ -173,8 +173,15 @@ export function importClaudeSkills(paths: MultiFoxPaths, scope: Scope = "project
   const copy = () => {
     for (const entry of readdirSync(dir).sort()) {
       const src = join(dir, entry);
+      let isDir = false;
 
-      if (!statSync(src).isDirectory()) {
+      try {
+        isDir = statSync(src).isDirectory();
+      } catch {
+        res.notes.push(`${entry}: cannot be read (a broken link?)`);
+      }
+
+      if (!isDir) {
         continue;
       }
 

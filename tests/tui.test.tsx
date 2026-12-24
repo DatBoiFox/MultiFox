@@ -1,8 +1,9 @@
 import { describe, it, expect, afterEach, beforeAll, vi } from "vitest";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { saveSkill } from "../src/registry/skills";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { render, cleanup } from "ink-testing-library";
+import { render as inkRender, cleanup } from "ink-testing-library";
 import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { trustProject } from "../src/config/trust";
@@ -34,7 +35,35 @@ const snap = (over: Partial<AgentSnapshot> & { id: string }): AgentSnapshot => (
   ...over,
 });
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The app rendered last, watched by `wait`. */
+let screen: ReturnType<typeof inkRender> | undefined;
+const render: typeof inkRender = (tree) => (screen = inkRender(tree));
+
+/**
+ * Wait at least `ms`, and until the screen has stopped changing for a few turns of the event loop.
+ * Counting turns instead of time keeps this right on a busy machine, where a render or an effect
+ * (which registers what can be clicked) may take longer than any fixed sleep.
+ */
+const wait = async (ms: number) => {
+  const start = Date.now();
+  let frame   = screen?.lastFrame();
+
+  for (let quiet = 0; (quiet < 3 || Date.now() - start < ms) && Date.now() - start < ms + 2000;) {
+    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setImmediate(r));
+
+    const now = screen?.lastFrame();
+
+    quiet = now === frame ? quiet + 1 : 0;
+    frame = now;
+  }
+};
+
+/** Retry an assertion until it holds: for what appears after a click or a key. */
+const see = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 20 });
+
+/** Long on purpose: tests click twice with checks in between, however slow the machine. */
+const DOUBLE_CLICK_MS = 10_000;
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 
@@ -743,6 +772,54 @@ describe("App", () => {
     expect(lastFrame()).toContain("MultiFox v0.1.0 · mock:mock-fox-1 (beta)"); // nothing ran: still in beta
   });
 
+  it("interrupts the agent with Ctrl+C, keeps the typed text, and quits on a second press", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { icons: "ascii" });
+
+    manager = new AgentManager(config, paths, env.project);
+
+    const agent  = await manager.spawn({ agent: "mock", name: "alpha" });
+    const onExit = vi.fn();
+
+    const { lastFrame, stdin } = render(
+      <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={onExit} />,
+    );
+
+    await wait(50);
+    stdin.write("/open alpha");
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("message alpha"));
+
+    // Idle: Ctrl+C clears the line and doesn't count towards quitting.
+    stdin.write("scrap this");
+    await see(() => expect(lastFrame()).toContain("scrap this"));
+    stdin.write("\u0003");
+    await see(() => expect(lastFrame()).not.toContain("scrap this"));
+    expect(lastFrame()).not.toContain("again to quit");
+
+    stdin.write("half typed");
+    await see(() => expect(lastFrame()).toContain("half typed"));
+
+    const interrupt = vi.spyOn(manager, "interrupt").mockResolvedValue(undefined);
+    const busy      = vi.spyOn(agent, "busy", "get").mockReturnValue(true); // an agent that doesn't react
+    const clock     = vi.spyOn(Date, "now").mockReturnValue(Date.now()); // both presses within the 1.5 s
+
+    stdin.write("\u0003");
+    await see(() => expect(lastFrame()).toContain("Interrupted alpha"));
+    expect(interrupt).toHaveBeenCalledWith(agent.id);
+    expect(lastFrame()).toContain("half typed");
+    expect(onExit).not.toHaveBeenCalled();
+    stdin.write("\u0003");
+    await see(() => expect(onExit).toHaveBeenCalledTimes(1));
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    clock.mockRestore();
+    busy.mockRestore();
+    interrupt.mockRestore();
+  });
+
   it("completes @file mentions from the working directory", async () => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
@@ -1112,17 +1189,22 @@ describe("Mouse", () => {
     const events = new EventEmitter();
 
     const r = render(
-      <MouseProvider events={events}>
+      <MouseProvider events={events} doubleClickMs={DOUBLE_CLICK_MS}>
         <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />
       </MouseProvider>,
     );
 
     /** Click the first cell of `text` on screen (on the first line that also contains `on`). */
     const click = async (text: string, on = text) => {
-      const lines = strip(r.lastFrame()!).split("\n");
-      const y     = lines.findIndex((l) => l.includes(text) && l.includes(on));
+      let lines: string[] = [];
+      let y               = -1;
 
-      expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      await see(() => {
+        lines = strip(r.lastFrame()!).split("\n");
+        y     = lines.findIndex((l) => l.includes(text) && l.includes(on));
+        expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      });
+
       events.emit("mouse", { kind: "down", button: "left", x: lines[y]!.indexOf(text), y });
       await wait(40);
     };
@@ -1141,11 +1223,11 @@ describe("Mouse", () => {
     const { lastFrame, click } = await setup();
 
     await click("S status");
-    expect(lastFrame()).toContain("No agents yet");
+    await see(() => expect(lastFrame()).toContain("No agents yet"));
     await click("T tasks");
-    expect(lastFrame()).toContain("Task board");
+    await see(() => expect(lastFrame()).toContain("Task board"));
     await click("0 home");
-    expect(lastFrame()).toContain("Welcome to the den");
+    await see(() => expect(lastFrame()).toContain("Welcome to the den"));
   });
 
   it("imports .claude agents from the manager hint and shows broken files", async () => {
@@ -1164,10 +1246,10 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(300);
-    expect(lastFrame()).toContain("broken.md");
+    await see(() => expect(lastFrame()).toContain("broken.md"));
     await click("import .claude");
     await wait(100);
-    expect(lastFrame()).toContain("Imported 1 agents: doc-writer");
+    await see(() => expect(lastFrame()).toContain("Imported 1 agents: doc-writer"));
   });
 
   it("cycles the thinking display with Ctrl+O and saves it", async () => {
@@ -1188,18 +1270,18 @@ describe("Mouse", () => {
 
     stdin.write("\u000f"); // Ctrl+O: expanded
     await wait(80);
-    expect(strip(lastFrame()!)).toContain("Planning how to handle: hello");
+    await see(() => expect(strip(lastFrame()!)).toContain("Planning how to handle: hello"));
     expect(saved()).toMatch(/thinking: expanded/);
 
     stdin.write("\u000f"); // hidden
     await wait(80);
-    expect(strip(lastFrame()!)).not.toContain("Planning how to handle");
-    expect(strip(lastFrame()!)).not.toContain("thinking… (");
+    await see(() => expect(strip(lastFrame()!)).not.toContain("Planning how to handle"));
+    await see(() => expect(strip(lastFrame()!)).not.toContain("thinking… ("));
     expect(saved()).toMatch(/thinking: hidden/);
 
     stdin.write("\u000f"); // back to collapsed
     await wait(80);
-    expect(strip(lastFrame()!)).toContain("thinking… (");
+    await see(() => expect(strip(lastFrame()!)).toContain("thinking… ("));
   });
 
   it("sets the thinking display and progress notes from the /thinking picker", async () => {
@@ -1209,11 +1291,11 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(500); // the picker's rows register after it mounts
-    expect(lastFrame()).toContain("What the session window shows");
+    await see(() => expect(lastFrame()).toContain("What the session window shows"));
     await click("Thinking: expanded");
     await click("Thinking: expanded");
     await wait(100);
-    expect(manager!.config.display.thinking).toBe("expanded");
+    await see(() => expect(manager!.config.display.thinking).toBe("expanded"));
 
     stdin.write("/thinking");
     await wait(30);
@@ -1222,8 +1304,8 @@ describe("Mouse", () => {
     await click("Progress notes: on");
     await click("Progress notes: on");
     await wait(100);
-    expect(manager!.config.display.progress).toBe(false);
-    expect(readFileSync(manager!.paths.global.config, "utf8")).toMatch(/progress: false/);
+    await see(() => expect(manager!.config.display.progress).toBe(false));
+    await see(() => expect(readFileSync(manager!.paths.global.config, "utf8")).toMatch(/progress: false/));
   });
 
   it("sets the mode from the footer chip and the picker, and cycles it with Shift+Tab", async () => {
@@ -1235,27 +1317,27 @@ describe("Mouse", () => {
     await wait(60);
     stdin.write("\r"); // the form: Enter starts it
     await wait(400);
-    expect(lastFrame()).toContain("no mode");
+    await see(() => expect(lastFrame()).toContain("no mode"));
 
     // the chip opens the picker; a click on a row picks the mode
     await click("no mode");
     await wait(500); // the picker's rows register after it mounts
-    expect(lastFrame()).toContain("Mode · mock");
+    await see(() => expect(lastFrame()).toContain("Mode · mock"));
     await click("review", "Reads code");
     await click("review", "Reads code");
     await wait(100);
-    expect(strip(lastFrame()!)).toMatch(/review/);
-    expect(strip(lastFrame()!)).not.toContain("no mode");
-    expect(manager!.list()[0]!.mode?.name).toBe("review");
+    await see(() => expect(strip(lastFrame()!)).toMatch(/review/));
+    await see(() => expect(strip(lastFrame()!)).not.toContain("no mode"));
+    await see(() => expect(manager!.list()[0]!.mode?.name).toBe("review"));
 
     // Shift+Tab (and the ⇧Tab button) walk the cycle: review → research → off
     stdin.write("\u001b[Z");
     await wait(100);
-    expect(manager!.list()[0]!.mode?.name).toBe("research");
+    await see(() => expect(manager!.list()[0]!.mode?.name).toBe("research"));
     await click("⇧Tab");
     await wait(100);
-    expect(manager!.list()[0]!.mode).toBeUndefined();
-    expect(lastFrame()).toContain("no mode");
+    await see(() => expect(manager!.list()[0]!.mode).toBeUndefined());
+    await see(() => expect(lastFrame()).toContain("no mode"));
   });
 
   it("shows the context chip in the footer and runs /compact when clicked", async () => {
@@ -1267,19 +1349,75 @@ describe("Mouse", () => {
     await wait(60);
     stdin.write("\r"); // the form: Enter starts it
     await wait(400);
-    expect(strip(lastFrame()!)).not.toContain("ctx ");
+    await see(() => expect(strip(lastFrame()!)).not.toContain("ctx "));
 
     const agent = manager!.list()[0]!;
 
     agent.contextWindow = () => 1000;
     agent.handleEvent({ type: "context", tokens: 850 });
     await wait(300);
-    expect(strip(lastFrame()!)).toContain("ctx 85%");
+    await see(() => expect(strip(lastFrame()!)).toContain("ctx 85%"));
     await click("ctx 85%");
     await wait(100);
 
     // the mock provider has no compaction of its own, so the command explains the options
-    expect(strip(lastFrame()!)).toContain("compacts its own history");
+    await see(() => expect(strip(lastFrame()!)).toContain("compacts its own history"));
+  });
+
+  it("shows /ctx with working buttons, and goes back to the agent", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const agent                       = await manager!.spawn({ agent: "mock" });
+    let tokens                        = 3000;
+
+    agent.session!.contextInfo = async () => ({
+      total:  tokens,
+      window: 10_000,
+      parts:  [{ label: "System prompt", tokens }],
+      mcp:    [{ name: "github", status: "connected", tools: 4, loaded: 4, tokens: 900 }],
+      lists:  [{ title: "Memory files", items: [{ name: "guide.md", tokens: 12 }] }],
+    });
+
+    stdin.write(`/ctx ${agent.name}`);
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(strip(lastFrame()!)).toContain("3.0k / 10.0k tokens (30%)"));
+    expect(strip(lastFrame()!)).toMatch(/github +connected +4 tools · 900 tokens/);
+
+    await wait(500); // the buttons register after the page mounts
+    expect(strip(lastFrame()!)).not.toContain("guide.md");
+    await click("a show all");
+    await see(() => expect(strip(lastFrame()!)).toContain("a show less"));
+    expect(strip(lastFrame()!), "the title stays on screen").toContain("Context · mock");
+    stdin.write("\u001b[6~"); // PgDn
+    await see(() => expect(strip(lastFrame()!)).toContain("guide.md"));
+    await click("a show less");
+    await see(() => expect(strip(lastFrame()!)).toContain("a show all"));
+    expect(strip(lastFrame()!)).not.toContain("guide.md");
+
+    tokens = 4000;
+    await click("r refresh");
+    await see(() => expect(strip(lastFrame()!)).toContain("4.0k / 10.0k tokens"));
+    tokens = 5000;
+    stdin.write("r"); // the key does the same
+    await see(() => expect(strip(lastFrame()!)).toContain("5.0k / 10.0k tokens"));
+
+    // the mock provider has no compaction of its own, so the command explains the options
+    await click("c compact");
+    await see(() => expect(strip(lastFrame()!)).toContain("compacts its own history"));
+    await click("s MCP", "r refresh");
+    await see(() => expect(strip(lastFrame()!)).not.toContain("5.0k / 10.0k tokens"));
+
+    stdin.write(`/open ${agent.name}`);
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(strip(lastFrame()!)).toContain(`message ${agent.name}`));
+    stdin.write("/context");
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(strip(lastFrame()!)).toContain("5.0k / 10.0k tokens"));
+    await wait(500);
+    await click("Esc back");
+    await see(() => expect(strip(lastFrame()!)).toContain(`message ${agent.name}`));
   });
 
   it("offers a fresh chat for an unrelated prompt and starts it from the option button", async () => {
@@ -1308,7 +1446,7 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(300);
-    expect(strip(lastFrame()!)).toContain("Start a fresh chat?");
+    await see(() => expect(strip(lastFrame()!)).toContain("Start a fresh chat?"));
     await click("New chat (nothing carried over)");
     await wait(600);
 
@@ -1322,22 +1460,22 @@ describe("Mouse", () => {
     const { lastFrame, stdin, click } = await setup();
 
     await click("/new mock");
-    expect(strip(lastFrame()!)).toMatch(/> \/new mock/);
+    await see(() => expect(strip(lastFrame()!)).toMatch(/> \/new mock/));
     stdin.write("\r");
     await wait(60);
     stdin.write("\r"); // the form: Enter starts it
     await wait(300);
-    expect(lastFrame()).toMatch(/1\s+· mock/);
+    await see(() => expect(lastFrame()).toMatch(/1\s+· mock/));
     await click("S status");
-    expect(lastFrame()).toContain("mock:mock-fox-1");
+    await see(() => expect(lastFrame()).toContain("mock:mock-fox-1"));
 
     // Double click on a row opens its window, like Enter.
     await click("mock:mock-fox-1");
     await click("mock:mock-fox-1");
-    expect(lastFrame()).toContain("message mock");
+    await see(() => expect(lastFrame()).toContain("message mock"));
     await click("S status");
     await click("Esc back");
-    expect(lastFrame()).toContain("Welcome to the den");
+    await see(() => expect(lastFrame()).toContain("Welcome to the den"));
   });
 
   it("selects manager rows with a click and the wheel", async () => {
@@ -1363,7 +1501,7 @@ describe("Mouse", () => {
 
     const first = await viewSelected();
 
-    expect(lastFrame()).toContain("start agent");
+    await see(() => expect(lastFrame()).toContain("start agent"));
     await wheel("down");
 
     const second = await viewSelected();
@@ -1377,6 +1515,24 @@ describe("Mouse", () => {
 
     await click(name, "  ");
     expect(await viewSelected()).toBe(second);
+  });
+
+  it("asks before the manager's delete hint deletes anything", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const file                        = saveSkill(manager!.paths, { name: "notes", description: "d", body: "b" });
+
+    stdin.write("/skills");
+    await wait(30);
+    stdin.write("\r");
+    await wait(80);
+    await click("notes", "  ");
+    await click("d delete");
+    await wait(60);
+    await see(() => expect(strip(lastFrame()!)).toMatch(/Delete the project skill notes\?/));
+    expect(existsSync(file)).toBe(true);
+    await click("no", "yes");
+    await wait(60);
+    expect(existsSync(file)).toBe(true);
   });
 
   it("opens agents by clicking them in the rail", async () => {
@@ -1393,9 +1549,9 @@ describe("Mouse", () => {
     ).not.toContain("beta");
 
     await click("beta", "│");
-    expect(lastFrame()).toContain("message beta");
+    await see(() => expect(lastFrame()).toContain("message beta"));
     await click("alpha", "│");
-    expect(lastFrame()).toContain("message alpha");
+    await see(() => expect(lastFrame()).toContain("message alpha"));
   });
 
   it("picks agents in the switcher with clicks and opens it from the rail header", async () => {
@@ -1405,17 +1561,17 @@ describe("Mouse", () => {
     await manager!.spawn({ agent: "mock", name: "beta" });
     await click("0 home"); // re-render with the new agents
     await click("^K");
-    expect(lastFrame()).toContain("Switch agent");
+    await see(() => expect(lastFrame()).toContain("Switch agent"));
 
     // A click selects (the preview follows), a double click opens.
     await click("beta mock:");
-    expect(strip(lastFrame()!)).toMatch(/› · beta/);
+    await see(() => expect(strip(lastFrame()!)).toMatch(/› · beta/));
     await click("beta mock:");
-    expect(lastFrame()).toContain("message beta");
-    expect(lastFrame()).not.toContain("Switch agent");
+    await see(() => expect(lastFrame()).toContain("message beta"));
+    await see(() => expect(lastFrame()).not.toContain("Switch agent"));
     await click("^K");
     await click("Esc close");
-    expect(lastFrame()).not.toContain("Switch agent");
+    await see(() => expect(lastFrame()).not.toContain("Switch agent"));
   });
 
   it("completes arguments and picks from a picker with clicks", async () => {
@@ -1428,7 +1584,7 @@ describe("Mouse", () => {
     stdin.write("/open ");
     await wait(50);
     await click("beta", "Agents · mock");
-    expect(strip(lastFrame()!)).toContain("/open beta");
+    await see(() => expect(strip(lastFrame()!)).toContain("/open beta"));
     stdin.write("\u001b"); // clear the line
     await wait(50);
 
@@ -1437,12 +1593,12 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(80);
-    expect(lastFrame()).toContain("Open agent");
+    await see(() => expect(lastFrame()).toContain("Open agent"));
     await click("   beta");
-    expect(strip(lastFrame()!)).toMatch(/› +beta/);
+    await see(() => expect(strip(lastFrame()!)).toMatch(/› +beta/));
     await click("   beta");
-    expect(lastFrame()).toContain("message beta");
-    expect(lastFrame()).not.toContain("Open agent");
+    await see(() => expect(lastFrame()).toContain("message beta"));
+    await see(() => expect(lastFrame()).not.toContain("Open agent"));
 
     // The footer hints are buttons.
     stdin.write("/open");
@@ -1450,7 +1606,7 @@ describe("Mouse", () => {
     stdin.write("\r");
     await wait(80);
     await click("Esc cancel");
-    expect(lastFrame()).not.toContain("Open agent");
+    await see(() => expect(lastFrame()).not.toContain("Open agent"));
   });
 
   it("rewinds from the /rewind picker with a click, and cancels with the footer hint", async () => {
@@ -1471,9 +1627,9 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(500); // the picker's rows register after it mounts
-    expect(strip(lastFrame()!)).toContain("Rewind alpha to before");
+    await see(() => expect(strip(lastFrame()!)).toContain("Rewind alpha to before"));
     await click("Esc cancel");
-    expect(strip(lastFrame()!)).not.toContain("Rewind alpha to before");
+    await see(() => expect(strip(lastFrame()!)).not.toContain("Rewind alpha to before"));
 
     stdin.write("/rewind");
     await wait(30);
@@ -1485,7 +1641,7 @@ describe("Mouse", () => {
     await click("Turn 2");
     await wait(300);
     expect(agent.transcript.filter((e) => e.kind === "user").map((e) => e.text)).toEqual(["first prompt"]);
-    expect(strip(lastFrame()!)).toContain("Rewound alpha to before turn 2");
+    await see(() => expect(strip(lastFrame()!)).toContain("Rewound alpha to before turn 2"));
   });
 
   it("opens the model picker from the status chip and stars with the footer hint", async () => {
@@ -1494,13 +1650,13 @@ describe("Mouse", () => {
     await manager!.spawn({ agent: "mock", name: "alpha" });
     await click("0 home"); // re-render with the new agent
     await click("claude/claude-sonnet-5-5"); // chip on the default model
-    expect(lastFrame()).toContain("Default model for new agents");
+    await see(() => expect(lastFrame()).toContain("Default model for new agents"));
     await click("Ctrl+F favorite");
-    expect(manager!.models.favorites().length).toBe(1);
+    await see(() => expect(manager!.models.favorites().length).toBe(1));
     await click("Esc cancel");
-    expect(lastFrame()).not.toContain("Default model for new agents");
+    await see(() => expect(lastFrame()).not.toContain("Default model for new agents"));
     await click("^P next model"); // nothing to cycle yet without an agent window
-    expect(lastFrame()).toContain("Open an agent window first");
+    await see(() => expect(lastFrame()).toContain("Open an agent window first"));
   });
 
   it("jumps to the agent that needs you from the rail header", async () => {
@@ -1511,7 +1667,7 @@ describe("Mouse", () => {
     alpha.unread = 0; // only beta has a reply waiting
     await click("0 home"); // re-render with the new agents
     await click("^G");
-    expect(lastFrame()).toContain("message beta");
+    await see(() => expect(lastFrame()).toContain("message beta"));
   });
 
   it("cycles the rail grouping, expands archived agents and pins with clicks", async () => {
@@ -1524,18 +1680,18 @@ describe("Mouse", () => {
     manager!.find("beta")!.organize({ archived: true });
     await click("0 home"); // re-render with the new agents
     await click("team", "AGENTS");
-    expect(lastFrame()).toMatch(/AGENTS 1\s+state/);
-    expect(lastFrame()).not.toContain("beta");
+    await see(() => expect(lastFrame()).toMatch(/AGENTS 1\s+state/));
+    await see(() => expect(lastFrame()).not.toContain("beta"));
     await click("ARCHIVED 1");
-    expect(lastFrame()).toContain("beta");
+    await see(() => expect(lastFrame()).toContain("beta"));
 
     // With the rail focused, a click selects a row and the hints act on it.
     await click("^B");
     await click("alpha", "│");
-    expect(lastFrame()).not.toContain("message alpha");
+    await see(() => expect(lastFrame()).not.toContain("message alpha"));
     await click("p pin");
-    expect(manager!.find("alpha")!.pinned).toBe(true);
-    expect(lastFrame()).toContain("PINNED 1");
+    await see(() => expect(manager!.find("alpha")!.pinned).toBe(true));
+    await see(() => expect(lastFrame()).toContain("PINNED 1"));
   });
 
   it("folds and unfolds a team by clicking its arrow in the rail", async () => {
@@ -1544,17 +1700,17 @@ describe("Mouse", () => {
 
     await manager!.spawn({ agent: "mock", name: "minion", role: "helper", parentId: boss.id });
     await click("0 home"); // re-render with the new agents
-    expect(strip(lastFrame()!)).toMatch(/> · boss\s+\+1/);
-    expect(lastFrame()).not.toContain("minion");
+    await see(() => expect(strip(lastFrame()!)).toMatch(/> · boss\s+\+1/));
+    await see(() => expect(lastFrame()).not.toContain("minion"));
     await click(">", "boss");
-    expect(strip(lastFrame()!)).toMatch(/v · boss/);
-    expect(lastFrame()).toContain("minion");
+    await see(() => expect(strip(lastFrame()!)).toMatch(/v · boss/));
+    await see(() => expect(lastFrame()).toContain("minion"));
     await click("v", "boss");
-    expect(lastFrame()).not.toContain("minion");
+    await see(() => expect(lastFrame()).not.toContain("minion"));
 
     // A click on the name opens the agent.
     await click("boss", "+1");
-    expect(lastFrame()).toContain("message boss");
+    await see(() => expect(lastFrame()).toContain("message boss"));
   });
 
   it("picks wizard options with a click", async () => {
@@ -1564,7 +1720,7 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(60);
-    expect(strip(lastFrame()!)).toContain("options: ");
+    await see(() => expect(strip(lastFrame()!)).toContain("options: "));
 
     const before = strip(lastFrame()!);
 
@@ -1576,8 +1732,8 @@ describe("Mouse", () => {
       .trim();
 
     await click(option, "options: ");
-    expect(strip(lastFrame()!)).not.toBe(before);
-    expect(strip(lastFrame()!)).toContain("(2/");
+    await see(() => expect(strip(lastFrame()!)).not.toBe(before));
+    await see(() => expect(strip(lastFrame()!)).toContain("(2/"));
   });
 
   it("drives the /new form with clicks: lists, more, switch and Save as agent", async () => {
@@ -1587,18 +1743,18 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(60);
-    expect(strip(lastFrame()!)).toContain("New agent · mock");
+    await see(() => expect(strip(lastFrame()!)).toContain("New agent · mock"));
 
     // A list row opens its list; Esc goes back to the form.
     await click("Provider");
-    expect(strip(lastFrame()!)).toContain("type to search");
+    await see(() => expect(strip(lastFrame()!)).toContain("type to search"));
     stdin.write("\u001b");
     await wait(60);
-    expect(strip(lastFrame()!)).toContain("New agent · mock");
+    await see(() => expect(strip(lastFrame()!)).toContain("New agent · mock"));
     await click("more: group");
-    expect(strip(lastFrame()!)).toContain("Own worktree");
+    await see(() => expect(strip(lastFrame()!)).toContain("Own worktree"));
     await click("[ ] no");
-    expect(strip(lastFrame()!)).toContain("[x] yes");
+    await see(() => expect(strip(lastFrame()!)).toContain("[x] yes"));
     await click("[x] yes");
 
     // Name it and save it as an agent: it starts, and /new planner starts from it later.
@@ -1609,44 +1765,92 @@ describe("Mouse", () => {
     await wait(50);
     await click("[ Save as agent ]");
     await wait(150);
-    expect(manager!.find("planner")!.providerName).toBe("mock");
+    await see(() => expect(manager!.find("planner")!.providerName).toBe("mock"));
 
     const file = readFileSync(join(manager!.paths.project.agents, "planner.md"), "utf8");
 
     expect(file).toMatch(/provider: mock/);
     expect(file).toMatch(/model: mock-fox-1/);
-    expect(strip(lastFrame()!)).toContain("Saved as agent planner");
+    await see(() => expect(strip(lastFrame()!)).toContain("Saved as agent planner"));
     stdin.write("/new planner");
     await wait(30);
     stdin.write("\r");
     await wait(60);
-    expect(strip(lastFrame()!)).toContain("New agent · from planner");
-    expect(strip(lastFrame()!)).toContain("planner-2");
+    await see(() => expect(strip(lastFrame()!)).toContain("New agent · from planner"));
+    await see(() => expect(strip(lastFrame()!)).toContain("planner-2"));
     await click("[ Cancel ]");
-    expect(strip(lastFrame()!)).not.toContain("New agent · from planner");
+    await see(() => expect(strip(lastFrame()!)).not.toContain("New agent · from planner"));
+  });
+
+  it("loads every model of the provider into the /new form's list, and searches them", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    let answer = () => {};
+    const asked: Array<string | undefined> = [];
+
+    manager!.models.refresh = async (provider) => {
+      asked.push(provider);
+      await new Promise<void>((r) => (answer = r));
+      vi.spyOn(manager!.models, "hasListed").mockReturnValue(true);
+      vi.spyOn(manager!.models, "modelsOf").mockReturnValue(["alpha-1", "mock-fox-1", "zeta-9"]);
+    };
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(60);
+    await click("Model");
+    await see(() => expect(strip(lastFrame()!)).toContain("loading more…"));
+    expect(asked).toEqual(["mock"]);
+    expect(strip(lastFrame()!)).not.toContain("zeta-9");
+
+    answer();
+    await see(() => expect(strip(lastFrame()!)).toContain("zeta-9"));
+    expect(strip(lastFrame()!)).not.toContain("loading more…");
+
+    // The highlight stays on the model it was on, though a new one is listed above it.
+    expect(strip(lastFrame()!)).toMatch(/› ✓ mock-fox-1/);
+
+    stdin.write("zeta");
+    await see(() => expect(strip(lastFrame()!)).toContain("1 matching"));
+    await click("zeta-9");
+    await click("zeta-9");
+    await see(() => expect(strip(lastFrame()!)).toMatch(/Model\s+zeta-9/));
+  });
+
+  it("says so when the provider's models cannot be loaded, and keeps the known ones", async () => {
+    const { lastFrame, stdin, click } = await setup(); // refresh() learns nothing here
+
+    stdin.write("/new mock");
+    await wait(30);
+    stdin.write("\r");
+    await wait(60);
+    await click("Model");
+    await see(() => expect(strip(lastFrame()!)).toContain("Could not load the models of mock"));
+    expect(strip(lastFrame()!)).toContain("mock-fox-1");
+    expect(strip(lastFrame()!)).not.toContain("loading more…");
   });
 
   it("drives the Den with clicks: tab, rows, details and connect presets", async () => {
     const { lastFrame, click } = await setup();
 
     await click("D den");
-    expect(lastFrame()).toContain("Den · Providers");
+    await see(() => expect(lastFrame()).toContain("Den · Providers"));
     await wait(150); // let the provider checks finish
     // A click selects a provider row and the detail pane follows it.
     await click("copilot", "not signed in");
-    expect(strip(lastFrame()!)).toContain("copilot · copilot · builtin");
+    await see(() => expect(strip(lastFrame()!)).toContain("copilot · copilot · builtin"));
 
     // A double click opens the details page, like Enter.
     await click("copilot", "not signed in");
-    expect(lastFrame()).toContain("Den · copilot");
+    await see(() => expect(lastFrame()).toContain("Den · copilot"));
     await click("Esc", "to close");
-    expect(lastFrame()).toContain("Den · Providers");
+    await see(() => expect(lastFrame()).toContain("Den · Providers"));
 
     // The connect row shows presets; clicking one starts the wizard with it picked.
     await click("+ Connect provider");
-    expect(lastFrame()).toContain("Connect a provider");
+    await see(() => expect(lastFrame()).toContain("Connect a provider"));
     await click("[ollama]");
-    expect(lastFrame()).toContain("Connect provider · ollama");
+    await see(() => expect(lastFrame()).toContain("Connect provider · ollama"));
   });
 
   /** Sign-ins that never run a real CLI or touch the keychain. */
@@ -1679,12 +1883,12 @@ describe("Mouse", () => {
     await click("D den");
     await wait(150);
     await click("copilot", "not signed in");
-    expect(strip(lastFrame()!)).toContain("c sign in");
-    expect(strip(lastFrame()!)).not.toContain("o log out");
+    await see(() => expect(strip(lastFrame()!)).toContain("c sign in"));
+    await see(() => expect(strip(lastFrame()!)).not.toContain("o log out"));
     stdin.write("c");
     await wait(80);
-    expect(strip(lastFrame()!)).toContain("Sign in to GitHub Copilot");
-    expect(strip(lastFrame()!)).not.toContain("What do you want to connect?");
+    await see(() => expect(strip(lastFrame()!)).toContain("Sign in to GitHub Copilot"));
+    await see(() => expect(strip(lastFrame()!)).not.toContain("What do you want to connect?"));
     await click("Official copilot login"); // a click selects the row
     stdin.write("\r");
     await wait(80);
@@ -1693,7 +1897,7 @@ describe("Mouse", () => {
     // n (or the hint) still asks which provider to add.
     await click("n add provider");
     await wait(80);
-    expect(strip(lastFrame()!)).toContain("What do you want to connect?");
+    await see(() => expect(strip(lastFrame()!)).toContain("What do you want to connect?"));
   });
 
   it("c on another provider reconnects it with its settings as defaults", async () => {
@@ -1710,11 +1914,11 @@ describe("Mouse", () => {
     await click("D den");
     await wait(150);
     await click("lab");
-    expect(strip(lastFrame()!)).toContain("c reconnect");
+    await see(() => expect(strip(lastFrame()!)).toContain("c reconnect"));
     stdin.write("c");
     await wait(80);
-    expect(strip(lastFrame()!)).toContain("Reconnect · lab");
-    expect(strip(lastFrame()!)).toContain("http://localhost:9999/v1");
+    await see(() => expect(strip(lastFrame()!)).toContain("Reconnect · lab"));
+    await see(() => expect(strip(lastFrame()!)).toContain("http://localhost:9999/v1"));
   });
 
   it("toggles the live quota probe and refreshes from the Den", async () => {
@@ -1726,17 +1930,17 @@ describe("Mouse", () => {
       const { lastFrame, click, wheel } = await setup();
 
       await click("D den");
-      expect(strip(lastFrame()!)).toMatch(/claude · claude/);
+      await see(() => expect(strip(lastFrame()!)).toMatch(/claude · claude/));
       await wheel("down");
-      expect(strip(lastFrame()!)).toContain("copilot · copilot");
+      await see(() => expect(strip(lastFrame()!)).toContain("copilot · copilot"));
       await wheel("up");
-      expect(strip(lastFrame()!)).toMatch(/claude · claude/);
+      await see(() => expect(strip(lastFrame()!)).toMatch(/claude · claude/));
       await click("[l]");
-      expect(manager!.config.den.liveQuota).toContain("claude");
+      await see(() => expect(manager!.config.den.liveQuota).toContain("claude"));
       await click("l live quota");
-      expect(manager!.config.den.liveQuota).not.toContain("claude");
+      await see(() => expect(manager!.config.den.liveQuota).not.toContain("claude"));
       await click("r refresh");
-      expect(lastFrame()).toContain("Den · Providers");
+      await see(() => expect(lastFrame()).toContain("Den · Providers"));
     } finally {
       if (prev === undefined) {
         delete process.env.CLAUDE_CONFIG_DIR;
@@ -1762,7 +1966,7 @@ describe("Mouse", () => {
     expect(frame).not.toContain("c sign in");
     await click("o log out");
     await wait(80);
-    expect(strip(lastFrame()!)).toContain("Log out of GitHub Copilot");
+    await see(() => expect(strip(lastFrame()!)).toContain("Log out of GitHub Copilot"));
     await click("yes", "no");
     await wait(80);
     expect(logout).toHaveBeenCalledTimes(1);
@@ -1779,7 +1983,7 @@ describe("Mouse", () => {
     await wait(50);
 
     // The /new form, filled in for Copilot: Start runs it there.
-    expect(strip(lastFrame()!)).toContain("New agent · copilot");
+    await see(() => expect(strip(lastFrame()!)).toContain("New agent · copilot"));
     await click("[ Start ]");
     await wait(50);
     expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ provider: "copilot" }));
@@ -1787,7 +1991,7 @@ describe("Mouse", () => {
     await click("[ Cancel ]");
     await click("[s] make default");
     await wait(50);
-    expect(strip(lastFrame()!)).toContain("New agents start on copilot");
+    await see(() => expect(strip(lastFrame()!)).toContain("New agents start on copilot"));
     expect(readFileSync(join(env!.home, "config.yaml"), "utf8")).toMatch(/defaultProvider: copilot/);
   });
 
@@ -1801,31 +2005,31 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(100);
-    expect(strip(lastFrame()!)).toContain("Workspaces");
+    await see(() => expect(strip(lastFrame()!)).toContain("Workspaces"));
 
     await click("api", "session");
     await click("rw/ro");
-    expect(manager!.findWorkspace("api")!.access).toBe("read-only");
-    expect(strip(lastFrame()!)).toMatch(/api\s+ro/);
+    await see(() => expect(manager!.findWorkspace("api")!.access).toBe("read-only"));
+    await see(() => expect(strip(lastFrame()!)).toMatch(/api\s+ro/));
     await click("primary", "rw/ro");
-    expect(manager!.findWorkspace("api")!.primary).toBe(true);
+    await see(() => expect(manager!.findWorkspace("api")!.primary).toBe(true));
 
     await click("edit", "rw/ro");
-    expect(lastFrame()).toContain('Edit workspace "api"');
+    await see(() => expect(lastFrame()).toContain('Edit workspace "api"'));
     stdin.write("\x1b");
     await wait(60);
 
     await click("add", "rw/ro");
-    expect(lastFrame()).toContain("Add a workspace");
+    await see(() => expect(lastFrame()).toContain("Add a workspace"));
     stdin.write("\x1b");
     await wait(60);
 
     await click("api", "session");
     await click("remove", "rw/ro");
-    expect(lastFrame()).toContain("Remove workspace");
+    await see(() => expect(lastFrame()).toContain("Remove workspace"));
     await click("yes", "no");
     await wait(60);
-    expect(manager!.findWorkspace("api")).toBeUndefined();
+    await see(() => expect(manager!.findWorkspace("api")).toBeUndefined());
   });
 
   it("moves config.yaml folders into workspaces.json from the panel hint", async () => {
@@ -1846,9 +2050,9 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(100);
-    expect(strip(lastFrame()!)).toContain("config.yaml");
+    await see(() => expect(strip(lastFrame()!)).toContain("config.yaml"));
     await click("move config");
-    expect(manager!.hasConfigDirs).toBe(false);
+    await see(() => expect(manager!.hasConfigDirs).toBe(false));
     expect(readFileSync(join(env!.project, ".multifox", "workspaces.json"), "utf8")).toContain("../api");
   });
 
@@ -1902,16 +2106,21 @@ describe("Mouse", () => {
     const events = new EventEmitter();
 
     const r = render(
-      <MouseProvider events={events}>
+      <MouseProvider events={events} doubleClickMs={DOUBLE_CLICK_MS}>
         <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />
       </MouseProvider>,
     );
 
     const click = async (text: string, on = text) => {
-      const lines = strip(r.lastFrame()!).split("\n");
-      const y     = lines.findIndex((l) => l.includes(text) && l.includes(on));
+      let lines: string[] = [];
+      let y               = -1;
 
-      expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      await see(() => {
+        lines = strip(r.lastFrame()!).split("\n");
+        y     = lines.findIndex((l) => l.includes(text) && l.includes(on));
+        expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      });
+
       events.emit("mouse", { kind: "down", button: "left", x: lines[y]!.indexOf(text), y });
       await wait(60);
     };
@@ -1924,14 +2133,14 @@ describe("Mouse", () => {
   it("opens the sandbox panel from the badge and starts, stops and turns off the sandbox by clicking", async () => {
     const { lastFrame, stdin, click } = await sandboxSetup();
 
-    expect(strip(lastFrame()!)).toContain("sandbox: stopped");
+    await see(() => expect(strip(lastFrame()!)).toContain("sandbox: stopped"));
     await click("sandbox: stopped");
     await wait(100);
-    expect(strip(lastFrame()!)).toContain("Sandbox available (sbx 0.56.0, microVM)");
+    await see(() => expect(strip(lastFrame()!)).toContain("Sandbox available (sbx 0.56.0, microVM)"));
     await click("start", "restart");
     await wait(200);
-    expect(manager!.sandbox.state).toBe("running");
-    expect(strip(lastFrame()!)).toContain("sandbox: running");
+    await see(() => expect(manager!.sandbox.state).toBe("running"));
+    await see(() => expect(strip(lastFrame()!)).toContain("sandbox: running"));
 
     // An agent in the sandbox: the rail marks it, and stopping asks first.
     stdin.write("/new mock");
@@ -1940,33 +2149,33 @@ describe("Mouse", () => {
     await wait(60);
     stdin.write("\r"); // the form: Enter starts it
     await wait(300);
-    expect(manager!.list()[0]!.sandboxed).toBe(true);
-    expect(strip(lastFrame()!)).toMatch(/mock\S* #/);
+    await see(() => expect(manager!.list()[0]!.sandboxed).toBe(true));
+    await see(() => expect(strip(lastFrame()!)).toMatch(/mock\S* #/));
     stdin.write("/sandbox");
     await wait(30);
     stdin.write("\r");
     await wait(150);
     await click("stop", "restart");
-    expect(strip(lastFrame()!)).toContain("1 agent is running in the sandbox, stop it?");
+    await see(() => expect(strip(lastFrame()!)).toContain("1 agent is running in the sandbox, stop it?"));
     await click("yes", "no");
     await wait(200);
-    expect(manager!.list()[0]!.paused).toBe("sandbox stopped");
-    expect(strip(lastFrame()!)).toContain("paused");
-    expect(strip(lastFrame()!)).toContain("sandbox: stopped");
+    await see(() => expect(manager!.list()[0]!.paused).toBe("sandbox stopped"));
+    await see(() => expect(strip(lastFrame()!)).toContain("paused"));
+    await see(() => expect(strip(lastFrame()!)).toContain("sandbox: stopped"));
 
     await click("turn sandbox mode off");
-    expect(strip(lastFrame()!)).toContain("Turn sandbox mode off for this session?");
+    await see(() => expect(strip(lastFrame()!)).toContain("Turn sandbox mode off for this session?"));
     await click("yes", "no");
     await wait(300);
-    expect(manager!.sandbox.enabled).toBe(false);
-    expect(manager!.list()[0]!.paused).toBeUndefined();
-    expect(manager!.list()[0]!.sandboxed).toBe(false);
+    await see(() => expect(manager!.sandbox.enabled).toBe(false));
+    await see(() => expect(manager!.list()[0]!.paused).toBeUndefined());
+    await see(() => expect(manager!.list()[0]!.sandboxed).toBe(false));
   });
 
   it("labels a Docker container sandbox in the badge and the panel, and opens the panel by clicking", async () => {
     const { lastFrame, click } = await sandboxSetup({ state: "ready", summary: "docker 26.1.1, container" }, "docker");
 
-    expect(strip(lastFrame()!)).toContain("sandbox (container): stopped");
+    await see(() => expect(strip(lastFrame()!)).toContain("sandbox (container): stopped"));
     await click("sandbox (container): stopped");
     await wait(100);
 
@@ -1995,9 +2204,9 @@ describe("Mouse", () => {
 
     const a = manager!.list()[0]!;
 
-    expect(strip(lastFrame()!)).not.toContain("waits for the sandbox");
+    await see(() => expect(strip(lastFrame()!)).not.toContain("waits for the sandbox"));
     expect(a.paused).toBeUndefined();
-    expect(manager!.sandbox.state).toBe("running");
+    await see(() => expect(manager!.sandbox.state).toBe("running"));
     expect(a.transcript.some((t) => t.kind === "user" && t.text === "hello there")).toBe(true);
   });
 
@@ -2013,12 +2222,12 @@ describe("Mouse", () => {
     mkdirSync(join(env!.project, "..", "extra"));
     manager!.addWorkspace({ path: join(env!.project, "..", "extra") }, { session: true });
     await wait(100);
-    expect(strip(lastFrame()!)).toContain("The sandbox still has the old folders. Rebuild it now?");
+    await see(() => expect(strip(lastFrame()!)).toContain("The sandbox still has the old folders. Rebuild it now?"));
     await click("Rebuild now", "options:");
     await wait(400);
-    expect(manager!.sandbox.state).toBe("running");
-    expect(manager!.sandbox.isStale).toBe(false);
-    expect(manager!.list()[0]!.sandboxed && !manager!.list()[0]!.paused).toBe(true);
+    await see(() => expect(manager!.sandbox.state).toBe("running"));
+    await see(() => expect(manager!.sandbox.isStale).toBe(false));
+    await see(() => expect(manager!.list()[0]!.sandboxed && !manager!.list()[0]!.paused).toBe(true));
   });
 
   it("shows setup steps when sbx is not ready and offers a clicked command", async () => {
@@ -2031,13 +2240,13 @@ describe("Mouse", () => {
     await wait(30);
     stdin.write("\r");
     await wait(150);
-    expect(strip(lastFrame()!)).toContain("Sandbox can run here, but needs setup");
-    expect(strip(lastFrame()!)).not.toContain("s start");
+    await see(() => expect(strip(lastFrame()!)).toContain("Sandbox can run here, but needs setup"));
+    await see(() => expect(strip(lastFrame()!)).not.toContain("s start"));
     await click("winget install -h Docker.sbx");
-    expect(strip(lastFrame()!)).toContain("Run: winget install -h Docker.sbx");
+    await see(() => expect(strip(lastFrame()!)).toContain("Run: winget install -h Docker.sbx"));
     await click("check again");
     await wait(50);
-    expect(strip(lastFrame()!)).toContain("cannot run here yet");
+    await see(() => expect(strip(lastFrame()!)).toContain("cannot run here yet"));
   });
 
   it("answers the sandbox start-failure prompt by clicking an option", async () => {
@@ -2080,16 +2289,21 @@ describe("Mouse", () => {
     const events = new EventEmitter();
 
     const r = render(
-      <MouseProvider events={events}>
+      <MouseProvider events={events} doubleClickMs={DOUBLE_CLICK_MS}>
         <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />
       </MouseProvider>,
     );
 
     const click = async (text: string) => {
-      const lines = strip(r.lastFrame()!).split("\n");
-      const y     = lines.findIndex((l) => l.includes(text) && l.includes("options:"));
+      let lines: string[] = [];
+      let y               = -1;
 
-      expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      await see(() => {
+        lines = strip(r.lastFrame()!).split("\n");
+        y     = lines.findIndex((l) => l.includes(text) && l.includes("options:"));
+        expect(y, `"${text}" on screen`).toBeGreaterThanOrEqual(0);
+      });
+
       events.emit("mouse", { kind: "down", button: "left", x: lines[y]!.indexOf(text), y });
       await wait(40);
     };
@@ -2101,7 +2315,7 @@ describe("Mouse", () => {
     await wait(60);
     r.stdin.write("\r"); // the form: Enter starts it
     await wait(300);
-    expect(strip(r.lastFrame()!)).toContain("disk full");
+    await see(() => expect(strip(r.lastFrame()!)).toContain("disk full"));
     await click("Retry");
     await wait(300);
     expect(creates).toBe(2);

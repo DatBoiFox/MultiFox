@@ -7,11 +7,12 @@ import { expandRecord, expandSecret } from "../config/secrets";
 import { builtinTools, OUTSIDE_APPROVED } from "./builtin-tools";
 import { guardAccess } from "./access";
 import { runPortable, toJsonSchema } from "./portable";
-import { decide, denyReason } from "./policy";
+import { decide, denyReason, HARNESS_TOOLS } from "./policy";
+import type { SessionContext } from "../core/context-report";
 import { McpPool, LAZY_SCHEMA_CHARS, mcpCatalog, matchMcpTools } from "../mcp/client";
 import { z } from "zod";
 import { stripUnsafeKeys } from "../registry/fs-utils";
-import { trimOutput, COMPACT_AT, PRUNE_AT } from "../core/tokens";
+import { estimateTokens, trimOutput, COMPACT_AT, PRUNE_AT } from "../core/tokens";
 import {
   compactionCut,
   renderForSummary,
@@ -26,8 +27,20 @@ import { pruneToolResults } from "../core/prune";
 import { ContextStore, recallTool } from "../core/context-store";
 import { join } from "node:path";
 import { ThinkTagSplitter } from "./think-tags";
+import { insecureBaseURL } from "../registry/providers";
 
+/**
+ * The API client. Plain http to another machine only for a provider the user accepted it for
+ * (`allowHttp`): the key, prompts and code would travel unencrypted. Every use goes through here:
+ * sessions, model lists and `/den test`.
+ */
 function client(def: ProviderDef): OpenAI {
+  if (insecureBaseURL(def.baseURL) && !def.allowHttp) {
+    throw new Error(
+      `Provider uses plain http to another machine (${def.baseURL}): its API key, prompts and code would travel unencrypted. Use https, or re-add it with --allow-http.`,
+    );
+  }
+
   return new OpenAI({
     baseURL:        def.baseURL,
     apiKey:         expandSecret(def.apiKey) || "not-needed",
@@ -77,14 +90,18 @@ class OpenAICompatSession implements ProviderSession {
   }
 
   private toolDefs(): ChatCompletionTool[] {
+    // Which tools exist at all. A mode's `editFiles` depends on the path of each call, so it is
+    // checked when a call comes, not here (it would hide every edit tool).
+    const listing = { ...this.ctx.toolPolicy, editFiles: undefined };
+
     const defs: ChatCompletionTool[] = this.tools
-      .filter((t) => decide(t.name, "yolo", this.ctx.toolPolicy) !== "deny")
+      .filter((t) => decide(t.name, "yolo", listing) !== "deny")
       .map((t) => ({
         type:     "function",
         function: { name: t.name, description: t.description, parameters: toJsonSchema(t) },
       }));
 
-    const mcpTools = this.mcp.tools.filter((t) => decide(t.name, "yolo", this.ctx.toolPolicy) !== "deny");
+    const mcpTools = this.mcp.tools.filter((t) => decide(t.name, "yolo", listing) !== "deny");
 
     if (this.lazyMcp && mcpTools.length) {
       defs.push({
@@ -254,11 +271,11 @@ ${mcpCatalog(mcpTools)}`,
       }
 
       for (const call of toolCalls) {
-        if (this.abort.signal.aborted) {
-          break;
-        }
-
-        const result = await this.runTool(call.id, call.name, call.args);
+        // Every tool call needs a result in the history, or each later request is refused: calls
+        // that an interrupt skipped are answered as such.
+        const result = this.abort.signal.aborted
+          ? "Not run: the user interrupted the turn."
+          : await this.runTool(call.id, call.name, call.args);
 
         this.messages.push({ role: "tool", tool_call_id: call.id, content: result });
       }
@@ -291,6 +308,7 @@ ${mcpCatalog(mcpTools)}`,
       cwd:            ctx.cwd,
       permissions:    ctx.permissions,
       protectedRoots: ctx.protectedRoots,
+      customTools:    ctx.toolPolicy.customTools,
     });
 
     const verdict = guarded.verdict;
@@ -332,14 +350,17 @@ ${mcpCatalog(mcpTools)}`,
     const portable = this.tools.find((t) => t.name === name);
 
     const res = portable
-      ? await runPortable(portable, args)
+      ? await runPortable(portable, args, this.abort.signal)
       : name.startsWith("mcp__")
         ? await this.mcp.call(name, args).then((r) => ({ ...r, output: trimOutput(r.output, { max: 20_000 }) }))
         : { output: `Unknown tool ${name}`, isError: true };
 
-    ctx.emit({ type: "tool_result", id, name, output: res.output, isError: res.isError });
+    // The model reads this in the next turn: the output may stop halfway.
+    const output = this.abort.signal.aborted ? `${res.output}\n[the user interrupted the turn]` : res.output;
 
-    return res.output;
+    ctx.emit({ type: "tool_result", id, name, output, isError: res.isError });
+
+    return output;
   }
 
   /** Keep the context under the window: clear old tool output first, summarize older turns if that is not enough. */
@@ -444,6 +465,72 @@ ${mcpCatalog(mcpTools)}`,
     this.ctx.emit({ type: "context", tokens: after });
 
     return note;
+  }
+
+  /** MultiFox runs this loop, so it knows every part; sizes are estimated from the text length. */
+  async contextInfo(): Promise<SessionContext> {
+    const sizes = new Map<string, number>();
+    const mcp   = new Map<string, { loaded: number; tokens: number }>();
+    const add   = (label: string, tokens: number) => sizes.set(label, (sizes.get(label) ?? 0) + tokens);
+
+    this.messages.forEach((m, i) => {
+      const label =
+        m.role === "system"
+          ? "System prompt"
+          : i === 1 && summaryOf(m) !== undefined
+            ? "Summary of earlier turns"
+            : m.role === "tool"
+              ? "Tool results"
+              : "Messages and tool calls";
+
+      add(label, messageTokens(m));
+    });
+
+    for (const def of this.toolDefs()) {
+      if (def.type !== "function") {
+        continue;
+      }
+
+      const name   = def.function.name;
+      const tokens = estimateTokens(JSON.stringify(def));
+      const server = this.mcp.tools.find((t) => t.name === name)?.server;
+
+      if (server) {
+        const s = mcp.get(server) ?? { loaded: 0, tokens: 0 };
+
+        mcp.set(server, { loaded: s.loaded + 1, tokens: s.tokens + tokens });
+        add("MCP tools", tokens);
+      } else if (name === "mcp_load_tools") {
+        add("MCP tool list (names only)", tokens);
+      } else if (this.tools.find((t) => t.name === name)?.custom) {
+        add("Custom tools", tokens);
+      } else {
+        add(HARNESS_TOOLS.has(name) ? "MultiFox tools (messages, tasks, docs)" : "File and shell tools", tokens);
+      }
+    }
+
+    const parts  = [...sizes].map(([label, tokens]) => ({ label, tokens }));
+    const window = this.ctx.contextWindow?.();
+
+    return {
+      total: this.lastPrompt || parts.reduce((n, p) => n + p.tokens, 0),
+      window,
+      estimated: true,
+      parts,
+      compactsAt: window && Math.floor(window * (this.ctx.compactAt ?? COMPACT_AT)),
+      mcp: Object.keys(this.ctx.mcpServers).map((name) => {
+        const error = this.mcp.errors.find((e) => e.startsWith(`${name}: `));
+
+        return error
+          ? { name, status: "failed", error: error.slice(name.length + 2) }
+          : {
+              name,
+              status: "connected",
+              tools:  this.mcp.tools.filter((t) => t.server === name).length,
+              ...(mcp.get(name) ?? { loaded: 0, tokens: 0 }),
+            };
+      }),
+    };
   }
 
   async setModel(model: string): Promise<void> {

@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, lstatSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { isAbsolute, join } from "node:path";
-import type { ExecOptions, ExecResult, SandboxProcess } from "./backend";
+import { namesOnly, type ExecOptions, type ExecResult, type SandboxProcess } from "./backend";
 import type { GuestLayout } from "./manager";
 import { guestBinPath, withGuestPath } from "./tool-host";
 import { readClaudeCredentials } from "../usage/probes/claude";
@@ -292,15 +292,18 @@ export function sandboxClaudeSpawner(o: SpawnerOptions): (options: SpawnOptions)
     const dirs   = writableDirs(options.cwd, options.args);
     const before = placeholderSnapshot(dirs);
 
+    // Values go to the host-side process by name, never onto its command line.
+    const passed = namesOnly([
+      ...guestClaudeEnv(options.env, o.allow),
+
+      // Keeps the login out of Claude's Bash tool, hooks and MCP servers.
+      "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+    ]);
+
     const proc = o.host.spawn(withGuestPath(guestBinPath(guest), ["claude", ...args]), {
       cwd,
-      env: [
-        ...guestClaudeEnv(options.env, o.allow),
-
-        // Keeps the login out of Claude's Bash tool, hooks and MCP servers.
-        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
-      ],
-      hostEnv: o.login.env,
+      env:     passed.env,
+      hostEnv: { ...passed.hostEnv, ...o.login.env },
     });
 
     if (o.onStderr) {

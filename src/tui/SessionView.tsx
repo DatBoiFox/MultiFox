@@ -13,31 +13,89 @@ export interface Line {
   bold?: boolean;
 }
 
-/** Hard-wrap text to a width, preserving explicit newlines. */
+/** Terminal cells a character takes: 2 for East Asian wide and emoji, 0 for combining marks. */
+export function cellWidth(ch: string): number {
+  const c = ch.codePointAt(0)!;
+
+  if (
+    (c >= 0x300 && c <= 0x36f) ||
+    (c >= 0x200b && c <= 0x200f) ||
+    (c >= 0xfe00 && c <= 0xfe0f) ||
+    (c >= 0x20d0 && c <= 0x20ff)
+  ) {
+    return 0;
+  }
+
+  const wide =
+    (c >= 0x1100 && c <= 0x115f) ||
+    (c >= 0x2e80 && c <= 0x303e) ||
+    (c >= 0x3041 && c <= 0x33ff) ||
+    (c >= 0x3400 && c <= 0x4dbf) ||
+    (c >= 0x4e00 && c <= 0x9fff) ||
+    (c >= 0xa000 && c <= 0xa4cf) ||
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xfe30 && c <= 0xfe4f) ||
+    (c >= 0xff00 && c <= 0xff60) ||
+    (c >= 0xffe0 && c <= 0xffe6) ||
+    (c >= 0x1f300 && c <= 0x1f64f) ||
+    (c >= 0x1f900 && c <= 0x1f9ff) ||
+    (c >= 0x20000 && c <= 0x3fffd);
+
+  return wide ? 2 : 1;
+}
+
+/**
+ * Hard-wrap text to a width in terminal cells (a CJK character or an emoji takes two), preserving
+ * explicit newlines; breaks at a space when there is one in the second half of the line.
+ */
 export function wrap(text: string, width: number): string[] {
   const out: string[] = [];
+  const w             = Math.max(1, width);
 
   for (const raw of text.split(/\r?\n/)) {
-    if (raw.length <= width) {
-      out.push(raw);
+    let line       = "";
+    let cells      = 0;
+    let space      = -1; // index in `line` of the last space, and the cells before it
+    let spaceCells = 0;
 
-      continue;
-    }
+    for (const ch of raw) {
+      const cw = cellWidth(ch);
 
-    let rest = raw;
+      // A space that would overflow ends the line right here.
+      if (ch === " " && cells + cw > w && line) {
+        out.push(line);
+        line  = "";
+        cells = 0;
+        space = -1;
 
-    while (rest.length > width) {
-      let cut = rest.lastIndexOf(" ", width);
-
-      if (cut < width * 0.5) {
-        cut = width;
+        continue;
       }
 
-      out.push(rest.slice(0, cut));
-      rest = rest.slice(cut).replace(/^ /, "");
+      if (cells + cw > w && line) {
+        if (space >= 0 && spaceCells >= w * 0.5) {
+          out.push(line.slice(0, space));
+          line = line.slice(space + 1);
+          cells -= spaceCells + 1;
+        } else {
+          out.push(line);
+          line  = "";
+          cells = 0;
+        }
+
+        space = -1;
+      }
+
+      if (ch === " ") {
+        space      = line.length;
+        spaceCells = cells;
+      }
+
+      line += ch;
+      cells += cw;
     }
 
-    out.push(rest);
+    out.push(line);
   }
 
   return out;
@@ -138,8 +196,43 @@ export function toLines(entries: TranscriptEntry[], width: number, opts: Transcr
 }
 
 /** Transcript rows a session view of this height has, below its two header lines. */
-export function transcriptRows(height: number, pendingPermission: boolean): number {
-  return Math.max(3, height - 2 - (pendingPermission ? 4 : 0));
+/** At most this many lines of a tool call's input in the approval box. */
+const APPROVAL_LINES = 4;
+
+type Pending = NonNullable<ReturnType<AgentRuntime["snapshot"]>["pendingPermission"]>;
+
+/**
+ * The tool call's input as the approval box shows it: every character, wrapped, at most
+ * APPROVAL_LINES lines; what does not fit is counted on the last line, so nothing is cut silently.
+ */
+export function approvalDetail(input: unknown, width: number): string[] {
+  const full            = summarize(input, 1_000_000);
+  const w               = Math.max(20, width - 6);
+  const lines: string[] = [];
+
+  for (let i = 0; i < full.length && lines.length < APPROVAL_LINES; i += w) {
+    lines.push(full.slice(i, i + w));
+  }
+
+  const shown = lines.reduce((n, l) => n + l.length, 0);
+
+  if (shown < full.length) {
+    const last = lines.pop() ?? "";
+    const keep = last.slice(0, Math.max(0, w - 24));
+
+    lines.push(`${keep} … +${full.length - shown + last.length - keep.length} more characters`);
+  }
+
+  return lines;
+}
+
+/** Rows of the approval box: border, title, the input, the outside warning, the buttons. */
+function approvalRows(pending: Pending | undefined, width: number): number {
+  return pending ? 4 + approvalDetail(pending.input, width).length + (pending.outside !== undefined ? 1 : 0) : 0;
+}
+
+export function transcriptRows(height: number, pending: Pending | undefined, width: number): number {
+  return Math.max(3, height - 2 - approvalRows(pending, width));
 }
 
 export interface SessionViewProps {
@@ -173,7 +266,7 @@ export function SessionView({
 }: SessionViewProps) {
   const s          = agent.snapshot();
   const lines      = given ?? toLines(agent.transcript, width - 2, { thinking, progress, nameOf });
-  const bodyHeight = transcriptRows(height, Boolean(s.pendingPermission));
+  const bodyHeight = transcriptRows(height, s.pendingPermission, width);
   const maxScroll  = Math.max(0, lines.length - bodyHeight);
   const offset     = Math.min(scroll, maxScroll);
   const visible    = lines.slice(Math.max(0, lines.length - bodyHeight - offset), lines.length - offset);
@@ -218,12 +311,14 @@ export function SessionView({
       </Box>
       {s.pendingPermission ? (
         <Box borderStyle="round" borderColor={theme.warn} flexDirection="column" paddingX={1}>
-          <Text>
-            <Text color={theme.warn} bold>
-              Allow {cleanLabel(s.pendingPermission.toolName)}?{" "}
-            </Text>
-            <Text color={theme.muted}>{summarize(s.pendingPermission.input, width - 30)}</Text>
+          <Text color={theme.warn} bold wrap="truncate">
+            Allow {cleanLabel(s.pendingPermission.toolName)}?
           </Text>
+          {approvalDetail(s.pendingPermission.input, width).map((l, i) => (
+            <Text key={i} color={theme.muted} wrap="truncate">
+              {l || " "}
+            </Text>
+          ))}
           {s.pendingPermission.outside !== undefined ? (
             <Text color={theme.warn} wrap="truncate">
               ⚠ outside the working folders ({cleanLabel(s.pendingPermission.outside)}): asked every time

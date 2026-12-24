@@ -9,7 +9,14 @@ import { ModelCatalog } from "./core/model-catalog";
 import { listAgents, getAgent, saveAgent, removeAgent, agentProblems } from "./registry/agents";
 import { listSkills, saveSkill, removeSkill, skillProblems } from "./registry/skills";
 import { listMcp, saveMcp, removeMcp, mcpProblems } from "./registry/mcp";
-import { insecureBaseURL, listProviders, saveProvider, removeProvider, resolveProviderRef } from "./registry/providers";
+import {
+  insecureBaseURL,
+  listProviders,
+  providerProblems,
+  saveProvider,
+  removeProvider,
+  resolveProviderRef,
+} from "./registry/providers";
 import { readJson } from "./registry/fs-utils";
 import { untrustProject, isTrusted, trustReview, trustReviewed, formatTrustReview } from "./config/trust";
 import { createInterface } from "node:readline/promises";
@@ -159,6 +166,10 @@ program.action(async () => {
     manager.notify(startupNotice);
   }
 
+  for (const p of loaded.problems ?? []) {
+    manager.notify(`⚠ ${p}`);
+  }
+
   icons.loadIconOverrides(loaded.paths);
 
   const iconMode    = icons.detectIconMode(loaded.config.icons);
@@ -178,6 +189,7 @@ program.action(async () => {
           listSkills(loaded.paths).map((s) => s.name),
         ),
         ...skillProblems(loaded.paths),
+        ...providerProblems(loaded.paths),
       ];
 
       const key = problems.join("|");
@@ -198,18 +210,16 @@ program.action(async () => {
 
   watcher.on("change", reload);
 
-  let shuttingDown = false;
+  // One shutdown, however many ways ask for it (/quit, Ctrl+C twice, the exit path): every caller
+  // waits for the same run, so nothing exits while the sandbox is still being stopped.
+  let shuttingDown: Promise<void> | undefined;
 
-  const shutdown = async () => {
-    if (shuttingDown) {
-      return;
-    }
+  const shutdown = () =>
+    (shuttingDown ??= (async () => {
+      watcher.close();
 
-    shuttingDown = true;
-    watcher.close();
-
-    await manager.shutdown();
-  };
+      await manager.shutdown();
+    })());
 
   onShutdown(shutdown, () => manager.sandbox.exitFallback());
 
@@ -442,6 +452,8 @@ program
       leadId = lead.id;
 
       if (lead.state === "error") {
+        // Said once more, and flushed before exiting: an unflushed pipe would drop the reason.
+        await writeOut(process.stderr, `✖ ${lead.name} could not start: ${lead.detail ?? "unknown error"}\n`);
         await runShutdown();
 
         process.exit(1);
@@ -534,6 +546,36 @@ function isAlive(pid: number): boolean {
 }
 
 const scopeOpt = (o: { global?: boolean }) => (o.global ? "global" : "project");
+
+/** Write and wait until it is handed to the OS, so a following process.exit keeps it. */
+function writeOut(stream: NodeJS.WriteStream, text: string): Promise<void> {
+  return new Promise((resolve) => stream.write(text, () => resolve()));
+}
+
+/** Ask a yes/no question on the terminal; without one, refuse and point at --yes. */
+async function confirmCli(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) {
+    throw new Error(`${question} Run it again with --yes to confirm.`);
+  }
+
+  const { createInterface } = await import("node:readline/promises");
+  const rl                  = createInterface({ input: process.stdin, output: process.stdout });
+
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
+/** Report an `rm`: a name that was not there is an error (exit code 1), so scripts notice. */
+function removed(ok: boolean, name: string): void {
+  if (!ok) {
+    throw new Error(`Not found: ${name}`);
+  }
+
+  console.log("Removed");
+}
 
 // ── workspace ─────────────────────────────────────────────────────────
 const workspace = program
@@ -776,7 +818,8 @@ sandbox
   .alias("remove")
   .description("delete this project's sandbox; files on the host are kept (--all: every MultiFox sandbox)")
   .option("--all", "every MultiFox sandbox on this machine")
-  .action((o: { all?: boolean }) =>
+  .option("-y, --yes", "do not ask before deleting every sandbox")
+  .action((o: { all?: boolean; yes?: boolean }) =>
     withSandbox(async (m) => {
       await readySandbox(m);
 
@@ -785,6 +828,16 @@ sandbox
 
       if (!o.all && !(await backend.status(m.sandbox.name))) {
         return console.log(`${m.sandbox.name} does not exist`);
+      }
+
+      // Other projects' sandboxes (and what was installed in them) go too: ask first.
+      if (
+        o.all &&
+        names.length &&
+        !o.yes &&
+        !(await confirmCli(`Delete ${names.length} sandbox(es): ${names.join(", ")}?`))
+      ) {
+        return console.log("Kept");
       }
 
       for (const n of names) {
@@ -844,14 +897,20 @@ agent
   .action(() => {
     for (const a of listAgents(paths())) {
       console.log(
-        `${a.name.padEnd(16)} ${a.scope.padEnd(8)} ${(a.provider ?? "(default)").padEnd(14)} ${a.role.padEnd(7)} ${a.description ?? ""}`,
+        `${cleanLabel(a.name).padEnd(16)} ${a.scope.padEnd(8)} ${cleanLabel(a.provider ?? "(default)").padEnd(14)} ${a.role.padEnd(7)} ${cleanLabel(a.description ?? "")}`,
       );
     }
   });
 
-agent
-  .command("show <name>")
-  .action((name: string) => console.log(YAML.stringify(getAgent(paths(), name) ?? `No agent ${name}`)));
+agent.command("show <name>").action((name: string) => {
+  const found = getAgent(paths(), name);
+
+  if (!found) {
+    throw new Error(`No agent ${name}`);
+  }
+
+  console.log(sanitizeTerminal(YAML.stringify(found), { keepSgr: false }));
+});
 
 agent
   .command("add <name>")
@@ -902,9 +961,7 @@ agent
 agent
   .command("rm <name>")
   .option("-g, --global")
-  .action((name: string, o: { global?: boolean }) =>
-    console.log(removeAgent(paths(), name, scopeOpt(o)) ? "Removed" : "Not found"),
-  );
+  .action((name: string, o: { global?: boolean }) => removed(removeAgent(paths(), name, scopeOpt(o)), name));
 
 // ── skill ─────────────────────────────────────────────────────────────
 const skill = program.command("skill").description("manage skills (SKILL.md)");
@@ -914,7 +971,7 @@ skill
   .alias("ls")
   .action(() => {
     for (const s of listSkills(paths())) {
-      console.log(`${s.name.padEnd(20)} ${s.scope.padEnd(8)} ${s.description}`);
+      console.log(`${cleanLabel(s.name).padEnd(20)} ${s.scope.padEnd(8)} ${cleanLabel(s.description)}`);
     }
   });
 
@@ -930,9 +987,7 @@ skill
 skill
   .command("rm <name>")
   .option("-g, --global")
-  .action((name: string, o: { global?: boolean }) =>
-    console.log(removeSkill(paths(), name, scopeOpt(o)) ? "Removed" : "Not found"),
-  );
+  .action((name: string, o: { global?: boolean }) => removed(removeSkill(paths(), name, scopeOpt(o)), name));
 
 // ── mcp ───────────────────────────────────────────────────────────────
 const mcp = program.command("mcp").description("manage MCP servers");
@@ -943,12 +998,14 @@ mcp
   .action(() => {
     for (const m of listMcp(paths())) {
       console.log(
-        `${m.name.padEnd(20)} ${m.scope.padEnd(8)} ${m.def.disabled ? "disabled " : ""}${"command" in m.def ? `${m.def.command} ${(m.def.args ?? []).join(" ")}` : `${m.def.type} ${m.def.url}`}`,
+        cleanLabel(
+          `${m.name.padEnd(20)} ${m.scope.padEnd(8)} ${m.def.disabled ? "disabled " : ""}${"command" in m.def ? `${m.def.command} ${(m.def.args ?? []).join(" ")}` : `${m.def.type} ${m.def.url}`}`,
+        ),
       );
     }
 
     for (const p of mcpProblems(paths())) {
-      console.error(`! ${p}`);
+      console.error(`! ${cleanLabel(p)}`);
     }
   });
 
@@ -983,9 +1040,7 @@ mcp
 mcp
   .command("rm <name>")
   .option("-g, --global")
-  .action((name: string, o: { global?: boolean }) =>
-    console.log(removeMcp(paths(), name, scopeOpt(o)) ? "Removed" : "Not found"),
-  );
+  .action((name: string, o: { global?: boolean }) => removed(removeMcp(paths(), name, scopeOpt(o)), name));
 
 // ── provider ──────────────────────────────────────────────────────────
 const provider = program.command("provider").description("manage model providers (Claude, Copilot, BYOM)");
@@ -1042,7 +1097,7 @@ provider
   .command("rm <name>")
   .option("--project")
   .action((name: string, o: { project?: boolean }) =>
-    console.log(removeProvider(paths(), name, o.project ? "project" : "global") ? "Removed" : "Not found"),
+    removed(removeProvider(paths(), name, o.project ? "project" : "global"), name),
   );
 
 provider
@@ -1057,7 +1112,11 @@ provider
 
     const adapter = await getAdapter(ref.def.type);
 
-    console.log(adapter.test ? await adapter.test(ref.def, model ?? ref.model) : "No test available");
+    console.log(
+      adapter.test
+        ? sanitizeTerminal(await adapter.test(ref.def, model ?? ref.model), { keepSgr: false })
+        : "No test available",
+    );
 
     const { shutdownCopilot } = await import("./providers/copilot");
 

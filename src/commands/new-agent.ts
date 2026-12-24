@@ -1,6 +1,7 @@
 import type { CommandContext, FormSpec, Suggestion } from "./types";
 import { AGENT_NAME_RE } from "../config/schema";
 import { describeModel } from "../core/model-catalog";
+import { freeName } from "../core/names";
 import { resolveProviderRef } from "../registry/providers";
 import { listModes } from "../registry/modes";
 import { saveAgent } from "../registry/agents";
@@ -34,15 +35,10 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
   const template = (v: Record<string, string>) => (v.from && v.from !== BLANK ? manager.agentDef(v.from) : undefined);
   const taken    = () => new Set(manager.list().map((a) => a.name));
 
-  const freeName = (base: string) => {
+  const freeAgentName = (base: string) => {
     const used = taken();
-    let name   = base;
 
-    for (let i = 2; used.has(name); i++) {
-      name = `${base}-${i}`;
-    }
-
-    return name;
+    return freeName(base, (n) => used.has(n));
   };
 
   const baseName = (v: Record<string, string>) =>
@@ -60,8 +56,11 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
     return (p?.model ?? (p?.name === cfg.defaultProvider ? cfg.defaultModel : undefined) ?? p?.def.defaultModel) || "";
   };
 
+  /** The provider field can be typed by hand, so "Ollama" counts as "ollama". */
+  const providerOf = (v: Record<string, string>) => manager.canonicalRef(v.provider ?? "") ?? v.provider ?? "";
+
   const modelChoices = (v: Record<string, string>): Suggestion[] => {
-    const provider = v.provider ?? "";
+    const provider = providerOf(v);
     const catalog  = manager.models;
 
     const mine = (refs: string[]) =>
@@ -81,6 +80,21 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
     });
   };
 
+  /** Until the provider is asked, only its configured, default and recent models are known. */
+  const loadModels = async (v: Record<string, string>): Promise<Suggestion[]> => {
+    const provider = providerOf(v);
+
+    await manager.models.refresh(provider, 10_000);
+
+    if (!manager.models.hasListed(provider)) {
+      throw new Error(
+        `Could not load the models of ${provider || "this provider"}. Check its sign-in in /den, or type the model in the field`,
+      );
+    }
+
+    return modelChoices(v);
+  };
+
   // Start values: the saved agent or provider named on the line, then any flags.
   const refProvider            = ref && !refDef && resolveProviderRef(manager.paths, ref) ? ref : undefined;
   const [refHead, ...refModel] = (refProvider ?? "").split(":");
@@ -91,7 +105,7 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
 
   values.provider = start.provider ?? (refProvider ? refHead! : (template(values)?.provider ?? cfg.defaultProvider));
   values.model    = start.model ?? (refModel.length ? refModel.join(":") : defaultModel(values));
-  values.name     = start.name ?? freeName(baseName(values));
+  values.name     = start.name ?? freeAgentName(baseName(values));
   values.purpose  = start.purpose ?? template(values)?.description ?? "";
   values.group    = start.group ?? "";
   values.mode     = start.mode ?? template(values)?.mode ?? "";
@@ -143,7 +157,14 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
         kind:    "choice",
         choices: () => manager.models.providerNames().map((value) => ({ value })),
       },
-      { key: "model", label: "Model", kind: "choice", placeholder: "provider default", choices: modelChoices },
+      {
+        key:         "model",
+        label:       "Model",
+        kind:        "choice",
+        placeholder: "provider default",
+        choices:     modelChoices,
+        reload:      loadModels,
+      },
       { key: "purpose", label: "Purpose", kind: "text", placeholder: "what is this agent for? (optional)" },
       {
         key:         "group",
@@ -195,7 +216,7 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
         }
 
         if (!keep("name")) {
-          next.name = freeName(baseName(next));
+          next.name = freeAgentName(baseName(next));
         }
       }
 
@@ -238,19 +259,27 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
           const base                       = template(v);
           const { scope: _scope, ...copy } = base ?? { scope: undefined };
 
-          const file = saveAgent(manager.paths, {
-            role:   "solo",
-            skills: [],
-            mcp:    [],
-            tools:  {},
-            ...copy,
-            name:        v.name!,
-            description: v.purpose || undefined,
-            provider:    manager.canonicalRef(v.provider!) ?? v.provider,
-            model:       v.model || undefined,
-            mode:        v.mode || undefined,
-            workspace:   v.worktree ? { mode: "worktree" } : (base?.workspace ?? { mode: "shared" }),
-          });
+          // A copy of a global agent stays global: its instructions are the user's own, and the
+          // project folder may be shared.
+          const scope = base?.scope === "global" ? "global" : "project";
+
+          const file = saveAgent(
+            manager.paths,
+            {
+              role:   "solo",
+              skills: [],
+              mcp:    [],
+              tools:  {},
+              ...copy,
+              name:        v.name!,
+              description: v.purpose || undefined,
+              provider:    manager.canonicalRef(v.provider!) ?? v.provider,
+              model:       v.model || undefined,
+              mode:        v.mode || undefined,
+              workspace:   v.worktree ? { mode: "worktree" } : (base?.workspace ?? { mode: "shared" }),
+            },
+            scope,
+          );
 
           return `${started(await spawn(v, v.name!))}. Saved as agent ${v.name}: start it again with /new ${v.name}; add instructions in ${file}`;
         },

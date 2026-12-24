@@ -1,7 +1,33 @@
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import type { Task } from "./types";
+import { z } from "zod";
 import { readJson, writeJson } from "../registry/fs-utils";
+import { cleanLabel } from "./sanitize";
+
+const TaskSchema = z.object({
+  id:          z.string().max(64),
+  title:       z.string().max(500),
+  description: z.string().optional(),
+  owner:       z.string().optional(),
+  createdBy:   z.string().optional(),
+  status:      z.enum(["open", "claimed", "in_progress", "done", "failed"]),
+  progress:    z.number().min(0).max(100),
+  result:      z.string().optional(),
+  createdAt:   z.number(),
+  updatedAt:   z.number(),
+});
+
+const SavedSchema = z.object({ seq: z.number().int().min(0), tasks: z.array(TaskSchema) });
+
+/** readJson that treats a damaged file as missing. */
+function safeRead(file: string): unknown {
+  try {
+    return readJson<unknown>(file);
+  } catch {
+    return undefined;
+  }
+}
 
 /** Shared task board. Persisted to state/tasks.json so it survives restarts. */
 export class TaskBoard extends EventEmitter {
@@ -15,13 +41,15 @@ export class TaskBoard extends EventEmitter {
     if (stateDir) {
       this.file = join(stateDir, "tasks.json");
 
-      const saved = readJson<{ seq: number; tasks: Task[] }>(this.file);
+      // The file sits in the project, where anyone (an agent too) can write: a damaged one starts
+      // an empty board, and only well-formed tasks are kept, with their texts cleaned.
+      const parsed = SavedSchema.safeParse(safeRead(this.file));
 
-      if (saved) {
-        this.seq = saved.seq;
+      if (parsed.success) {
+        this.seq = parsed.data.seq;
 
-        for (const t of saved.tasks) {
-          this.tasks.set(t.id, t);
+        for (const t of parsed.data.tasks) {
+          this.tasks.set(t.id, { ...t, title: cleanLabel(t.title) } as Task);
         }
       }
     }

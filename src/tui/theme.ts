@@ -68,7 +68,8 @@ export function progressBar(percent: number | undefined, width = 10, ascii = fal
     return (ascii ? "-" : "·").repeat(width);
   }
 
-  const filled = Math.round((percent / 100) * width);
+  // Clamped: over 100% (extra usage) or a bad value would make String.repeat throw.
+  const filled = Math.max(0, Math.min(width, Math.round(((Number.isFinite(percent) ? percent : 0) / 100) * width)));
 
   return ascii ? "#".repeat(filled) + "-".repeat(width - filled) : "▓".repeat(filled) + "░".repeat(width - filled);
 }
@@ -76,7 +77,14 @@ export function progressBar(percent: number | undefined, width = 10, ascii = fal
 /** Shorten a path for display, keeping the tail. */
 export function shortPath(path: string, max = 50): string {
   const home = process.env.USERPROFILE ?? process.env.HOME;
-  let p      = home && path.toLowerCase().startsWith(home.toLowerCase()) ? `~${path.slice(home.length)}` : path;
+
+  // The home folder itself, or a path inside it (`/home/anna/x` is not inside `/home/ann`).
+  const under =
+    !!home &&
+    path.toLowerCase().startsWith(home.toLowerCase()) &&
+    (path.length === home.length || /[\\/]/.test(path[home.length]!));
+
+  let p = under ? `~${path.slice(home!.length)}` : path;
 
   if (p.length > max) {
     p = `…${p.slice(-(max - 1))}`;

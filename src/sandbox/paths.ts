@@ -3,7 +3,7 @@ import { posix, win32 } from "node:path";
 /**
  * Host ↔ guest path mapping for the sandbox. The guest is always Linux.
  *
- * - Windows: `D:\Projects\X` → `/d/Projects/X` (drive letter lower-cased, `\` → `/`, everything else
+ * - Windows: `C:\Work\X` → `/c/Work/X` (drive letter lower-cased, `\` → `/`, everything else
  *   kept as is). Guest paths are case-sensitive.
  * - macOS and Linux: the host path appears at the same absolute path.
  */
@@ -55,17 +55,4 @@ export function toHost(guestPath: string, platform: HostPlatform = process.platf
   }
 
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
-}
-
-/** Whether two host paths name the same folder: no case on Windows and macOS (APFS default). */
-export function sameHostPath(a: string, b: string, platform: HostPlatform = process.platform): boolean {
-  const lib = platform === "win32" ? win32 : posix;
-
-  const norm = (p: string) => {
-    const n = lib.normalize(p).replace(/[\\/]+$/, "");
-
-    return platform === "win32" || platform === "darwin" ? n.toLowerCase() : n;
-  };
-
-  return norm(a) === norm(b);
 }

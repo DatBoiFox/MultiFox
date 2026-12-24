@@ -4,6 +4,7 @@ import { theme, stateColor, formatDuration, formatTokens, progressBar, contextCh
 import { contextPercent } from "../core/tokens";
 import { agentIcon, stateBadge, type IconMode } from "./icons";
 import { Clickable, Hints, type Press } from "./Clickable";
+import { fit } from "./shared";
 
 export interface StatusBoardProps {
   agents: AgentSnapshot[];
@@ -57,8 +58,6 @@ export function contextBurners(agents: AgentSnapshot[], max = 3): string | undef
     .join(" · ");
 }
 
-const pad = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
-
 /** Live table of every agent: icon, name, provider/model, state, task, progress, time, tokens. */
 export function StatusBoard({ agents, selected, iconMode, frame, width, nameOf, onSelect, press }: StatusBoardProps) {
   const ascii     = iconMode === "ascii";
@@ -84,8 +83,8 @@ export function StatusBoard({ agents, selected, iconMode, frame, width, nameOf, 
     <Box flexDirection="column">
       <Text color={theme.muted} bold wrap="truncate">
         {"   "}
-        {pad("AGENT", 22)} {pad("PROVIDER:MODEL", provWidth)} {pad("STATE", 16)} {pad("CTX", 5)}{" "}
-        {pad("TASK", taskWidth)} {pad("PROGRESS", 15)} {pad("TIME", 8)}
+        {fit("AGENT", 22)} {fit("PROVIDER:MODEL", provWidth)} {fit("STATE", 16)} {fit("CTX", 5)}{" "}
+        {fit("TASK", taskWidth)} {fit("PROGRESS", 15)} {fit("TIME", 8)}
         {wide ? " TOKENS" : ""}
       </Text>
       {ordered.map((a, i) => {
@@ -111,12 +110,12 @@ export function StatusBoard({ agents, selected, iconMode, frame, width, nameOf, 
           <Clickable key={a.id} onClick={() => onSelect?.(i)} onDoubleClick={() => press?.("", { return: true })}>
             <Text inverse={i === selected} wrap="truncate">
               {"   "}
-              <Text bold>{pad(name, 22)}</Text>{" "}
-              <Text color={theme.muted}>{pad(`${a.provider}:${a.model}`, provWidth)}</Text>{" "}
-              <Text color={a.pendingPermission ? theme.warn : stateColor[a.state]}>{pad(state, 16)}</Text>{" "}
-              <Text color={ctx?.color}>{pad(ctx ? `${ctx.text.slice(4)}${a.contextBudgeted ? "*" : ""}` : "", 5)}</Text>{" "}
-              {pad(task, taskWidth)} <Text color={theme.fox}>{progressBar(a.progress, 10, ascii)}</Text>{" "}
-              {pad(a.progress !== undefined ? `${a.progress}%` : "", 4)} {pad(formatDuration(a.activeMs), 8)}
+              <Text bold>{fit(name, 22)}</Text>{" "}
+              <Text color={theme.muted}>{fit(`${a.provider}:${a.model}`, provWidth)}</Text>{" "}
+              <Text color={a.pendingPermission ? theme.warn : stateColor[a.state]}>{fit(state, 16)}</Text>{" "}
+              <Text color={ctx?.color}>{fit(ctx ? `${ctx.text.slice(4)}${a.contextBudgeted ? "*" : ""}` : "", 5)}</Text>{" "}
+              {fit(task, taskWidth)} <Text color={theme.fox}>{progressBar(a.progress, 10, ascii)}</Text>{" "}
+              {fit(a.progress !== undefined ? `${a.progress}%` : "", 4)} {fit(formatDuration(a.activeMs), 8)}
               {wide ? <Text color={theme.muted}> {formatTokens(a.inputTokens + a.outputTokens)}</Text> : null}
             </Text>
           </Clickable>

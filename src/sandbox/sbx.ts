@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type {
   CreateSpec,
@@ -13,6 +12,7 @@ import type {
   VmInfo,
   VmState,
 } from "./backend";
+import { findBinary, mustSucceed, runCli, type CliOptions } from "./cli";
 import { hostInfo, interpretDiagnose, type DiagnoseCheck, type HostInfo } from "./support";
 
 /**
@@ -45,20 +45,7 @@ function knownLocations(): string[] {
 
 /** The absolute path of the sbx binary, or undefined when it is not installed. Relative PATH entries are skipped. */
 export function findSbx(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const exe  = process.platform === "win32" ? "sbx.exe" : "sbx";
-  const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter((d) => d && isAbsolute(d));
-
-  for (const file of [...dirs.map((d) => join(d, exe)), ...knownLocations()]) {
-    try {
-      if (existsSync(file) && statSync(file).isFile()) {
-        return file;
-      }
-    } catch {
-      // unreadable PATH entry
-    }
-  }
-
-  return undefined;
+  return findBinary("sbx", knownLocations(), env);
 }
 
 /** The `create` arguments for a spec (exported for tests). */
@@ -126,47 +113,13 @@ export class SbxBackend implements SandboxBackend {
   }
 
   /** Run sbx to the end and collect its output. */
-  private run(args: string[], opts: { input?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
-    const bin = this.require();
-
-    return new Promise((resolve, reject) => {
-      const child = spawn(bin, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-      let stdout  = "";
-      let stderr  = "";
-
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(new Error(`sbx ${args[0]} timed out`));
-      }, opts.timeoutMs ?? 120_000);
-
-      child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-      child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
-
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        resolve({ code: code ?? 1, stdout, stderr });
-      });
-
-      child.stdin.end(opts.input ?? "");
-    });
+  private async run(args: string[], opts?: CliOptions): Promise<ExecResult> {
+    return runCli("sbx", this.require(), args, opts);
   }
 
   /** Run sbx and fail with its own message when it exits non-zero. */
-  private async must(args: string[], opts: { input?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
-    const r = await this.run(args, opts);
-
-    if (r.code !== 0) {
-      const msg = (r.stderr || r.stdout).trim().split("\n").slice(-3).join(" ");
-
-      throw new Error(`sbx ${args[0]} failed (${r.code}): ${msg || "no output"}`);
-    }
-
-    return r;
+  private async must(args: string[], opts?: CliOptions): Promise<ExecResult> {
+    return mustSucceed("sbx", args, await this.run(args, opts));
   }
 
   async support(): Promise<SupportResult> {

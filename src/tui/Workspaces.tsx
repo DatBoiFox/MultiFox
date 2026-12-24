@@ -2,6 +2,7 @@ import { Box, Text } from "ink";
 import type { Workspace } from "../config/workspaces";
 import { theme, shortPath } from "./theme";
 import { Clickable, Hints, type Press } from "./Clickable";
+import { fit } from "./shared";
 
 /**
  * The Workspaces panel (`/workspace`): every folder agents may use, its access level and the
@@ -15,8 +16,6 @@ const SOURCE: Record<Workspace["source"], string> = {
   config:  "config.yaml",
   session: "session",
 };
-
-const fit = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
 
 export interface WorkspacesViewProps {
   rows: Workspace[];

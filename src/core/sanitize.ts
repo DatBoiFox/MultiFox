@@ -27,8 +27,10 @@ export interface SanitizeOptions {
 }
 
 /**
- * An SGR code without "conceal" (8), which hides the text that follows: kept, it would let model
- * output hide lines in the transcript. Colour arguments (`38;5;8`, `48;2;8;8;8`) are left alone.
+ * An SGR code without "conceal" (8), which hides the text that follows, and without background
+ * colours (40-47, 48;…, 100-107), with which text could be drawn in its own colour: kept, they
+ * would let model output hide lines in the transcript. Foreground colour arguments (`38;5;8`) are
+ * left alone.
  */
 function withoutConceal(sgr: string): string {
   const params        = sgr.slice(2, -1).split(/[;:]/);
@@ -40,13 +42,19 @@ function withoutConceal(sgr: string): string {
     if (p === "38" || p === "48" || p === "58") {
       const n = params[i + 1] === "5" ? 2 : params[i + 1] === "2" ? 4 : 0;
 
-      out.push(...params.slice(i, i + 1 + n));
+      if (p !== "48") {
+        out.push(...params.slice(i, i + 1 + n));
+      }
+
       i += n;
 
       continue;
     }
 
-    if (p !== "8") {
+    const code       = Number(p);
+    const background = (code >= 40 && code <= 47) || (code >= 100 && code <= 107);
+
+    if (p !== "8" && !background) {
       out.push(p);
     }
   }

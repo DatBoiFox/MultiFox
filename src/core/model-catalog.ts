@@ -141,6 +141,9 @@ export class ModelCatalog {
     ];
   }
 
+  /** Whether the provider has answered with its model list since the start. */
+  hasListed = (provider: string): boolean => this.listed.has(provider);
+
   info(provider: string, model: string): ModelInfo {
     const ref   = `${provider}/${model}`;
     const over  = this.host.config.modelInfo[ref];

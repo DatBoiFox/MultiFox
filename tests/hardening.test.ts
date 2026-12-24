@@ -6,9 +6,10 @@ import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
 import { isUncOrDevicePath, isInside, resolveInside, isProtectedPath, realPath } from "../src/core/path-guard";
 import { sanitizeTerminal } from "../src/core/sanitize";
-import { deepMerge, stripUnsafeKeys, nullObject } from "../src/registry/fs-utils";
+import { deepMerge, stripUnsafeKeys } from "../src/registry/fs-utils";
 import { minPermission } from "../src/providers/policy";
-import { builtinTools, insideWorkspace, touchesOutside } from "../src/providers/builtin-tools";
+import { builtinTools } from "../src/providers/builtin-tools";
+import { insideRoots, patternReachesOutside } from "../src/core/workspace";
 import { runPortable } from "../src/providers/portable";
 
 let env: ReturnType<typeof tempEnv> | undefined;
@@ -35,10 +36,9 @@ describe("path guard", () => {
     env = tempEnv();
     mkdirSync(env.project, { recursive: true });
     expect(isInside(env.project, "\\\\1.2.3.4\\s\\a")).toBe(false);
-    expect(insideWorkspace(env.project, "\\\\1.2.3.4\\s\\a")).toBe(false);
+    expect(insideRoots({ cwd: env.project }, "\\\\1.2.3.4\\s\\a")).toBe(false);
     expect(resolveInside(env.project, "//1.2.3.4/s/a")).toBeUndefined();
-    expect(touchesOutside(env.project, "read_file", { path: "\\\\1.2.3.4\\s\\a" })).toBe(true);
-    expect(touchesOutside(env.project, "glob", { pattern: "//1.2.3.4/s/*" })).toBe(true);
+    expect(patternReachesOutside("//1.2.3.4/s/*", undefined, { cwd: env.project })).toBe(true);
   });
 
   it("resolves paths inside and outside the workspace", () => {
@@ -64,8 +64,7 @@ describe("path guard", () => {
     }
 
     expect(realPath(join(env.project, "dangle"))).toBeUndefined();
-    expect(insideWorkspace(env.project, "dangle/x.txt")).toBe(false);
-    expect(touchesOutside(env.project, "write_file", { path: "dangle/x.txt" })).toBe(true);
+    expect(insideRoots({ cwd: env.project }, "dangle/x.txt")).toBe(false);
 
     const tools = builtinTools({ cwd: env.project, checkWrite: () => ({ ok: true }), bash: { timeoutMs: 5000 } });
 
@@ -91,7 +90,7 @@ describe("path guard", () => {
       t.skip(); // file symlinks need Developer Mode or admin on Windows
     }
 
-    expect(insideWorkspace(env.project, "notes.md")).toBe(false);
+    expect(insideRoots({ cwd: env.project }, "notes.md")).toBe(false);
 
     const tools = builtinTools({ cwd: env.project, checkWrite: () => ({ ok: true }), bash: { timeoutMs: 5000 } });
 
@@ -240,13 +239,5 @@ describe("prototype-safe objects", () => {
     const raw = JSON.parse('{"a": [{"__proto__": {"x": 1}, "ok": 1}], "b": {"prototype": 1, "c": 2}}');
 
     expect(stripUnsafeKeys(raw)).toEqual({ a: [{ ok: 1 }], b: { c: 2 } });
-  });
-
-  it("nullObject cannot reach Object.prototype", () => {
-    const m = nullObject<number>();
-
-    m["__proto__"] = 7;
-    expect(({} as Record<string, unknown>)["__proto__"]).toBe(Object.prototype);
-    expect(m["__proto__"]).toBe(7);
   });
 });

@@ -121,7 +121,9 @@ const SAFE_PATTERNS = [
   /^LC_/i,
   /^XDG_/i,
   /^PROCESSOR_/i,
-  /^GIT_(AUTHOR|COMMITTER|CONFIG|EDITOR|PAGER|SSH_COMMAND$|EXEC_PATH$)/i,
+
+  // Not GIT_CONFIG_COUNT / KEY_n / VALUE_n: CI sets tokens through them (http.extraHeader).
+  /^GIT_(AUTHOR|COMMITTER|CONFIG_(GLOBAL|SYSTEM|NOSYSTEM)$|EDITOR|PAGER|SSH_COMMAND$|EXEC_PATH$)/i,
   /_HOME$/i,
 ];
 
@@ -149,6 +151,11 @@ export function namedEnv(allow: string[] | undefined, env: NodeJS.ProcessEnv = p
   }
 
   return out;
+}
+
+/** A proxy setting with a user and password in it (`http://user:pass@proxy:8080`). */
+function carriesCredentials(name: string, value: string): boolean {
+  return /PROXY$/i.test(name) && /:\/\/[^/@\s]+@/.test(value);
 }
 
 /** Whether a variable passes the default allowlist (before the credential check). */
@@ -186,7 +193,7 @@ export function scrubbedEnv(opts: ScrubOptions = {}, env: NodeJS.ProcessEnv = pr
 
       // Named by the user: passed even when the name looks like a credential.
       inAllowList(k, allow) ||
-      (isSafeEnvName(k) && !isSecretName(k));
+      (isSafeEnvName(k) && !isSecretName(k) && !carriesCredentials(k, v));
 
     if (pass) {
       out[k] = v;
@@ -234,5 +241,9 @@ export function claudeKeeps(env: NodeJS.ProcessEnv = process.env): (name: string
     (vertex && /^(GOOGLE_|CLOUD_ML_|GCLOUD_)/i.test(name));
 }
 
-/** The Copilot runtime gets its token from the SDK; it keeps only its own settings and the GitHub host. */
-export const copilotKeeps = (name: string): boolean => /^(COPILOT_|GH_HOST$)/i.test(name);
+/**
+ * The Copilot runtime gets its token from the SDK (COPILOT_GITHUB_TOKEN included, see copilotToken);
+ * it keeps only its own settings and the GitHub host, so its shell tool never sees a token.
+ */
+export const copilotKeeps = (name: string): boolean =>
+  /^(COPILOT_|GH_HOST$)/i.test(name) && !/(_TOKEN|_SECRET|_PASSWORD|_KEY)$/i.test(name);

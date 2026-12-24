@@ -88,15 +88,19 @@ export function envRef(name: string, kind: Exclude<ShellKind, "cmd">, q: Quote):
   return `"${ref}"`;
 }
 
-/** Quote one value inline for cmd.exe; refuses what cmd would still interpret. */
-export function cmdQuote(value: string): string {
+/**
+ * Quote one value inline for cmd.exe; refuses what cmd would still interpret. Inside a "…" the
+ * template already opened, the value goes in as it is: quoting it again would close that quote and
+ * leave the value bare (`type "{{file}}"` with `a & calc` would become `type ""a & calc""`).
+ */
+export function cmdQuote(value: string, q: Quote = "none"): string {
   if (/["%!^\r\n]/.test(value)) {
     throw new Error(
       `The value ${JSON.stringify(value.slice(0, 40))} has characters cmd.exe cannot quote safely (" % ! ^ or a line break)`,
     );
   }
 
-  return `"${value}"`;
+  return q === "double" ? value : `"${value}"`;
 }
 
 export interface Rendered {
@@ -139,7 +143,7 @@ export function renderWithEnv(
     check?.(value, startsWord(template, m.index));
 
     if (kind === "cmd") {
-      out += cmdQuote(value);
+      out += cmdQuote(value, quoteAt(template, m.index, kind));
 
       continue;
     }

@@ -15,6 +15,9 @@ export interface PickerProps {
   current?: string;
   empty?: string;
 
+  /** More entries are on their way. */
+  loading?: boolean;
+
   /** Extra Ctrl+<letter> keys; shown as hints and clickable. */
   actions?: PickerAction[];
   width: number;
@@ -52,6 +55,7 @@ export function Picker({
   query,
   current,
   empty,
+  loading,
   actions = [],
   width,
   height,
@@ -79,6 +83,7 @@ export function Picker({
           {" "}
           · {items.length} {query ? "matching" : items.length === 1 ? "choice" : "choices"} · type to search
         </Text>
+        {loading ? <Text color={theme.accent}> · loading more…</Text> : null}
       </Text>
       <Box height={listRows} flexDirection="column" overflow="hidden">
         {items.length ? null : (

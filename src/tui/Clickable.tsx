@@ -87,11 +87,19 @@ export interface MouseProviderProps {
 
   /** Alternate screen: the app starts at the top row. Otherwise it sits at the bottom of the terminal. */
   altScreen?: boolean;
+
+  /** Two clicks on the same element within this time are a double click. */
+  doubleClickMs?: number;
   children: React.ReactNode;
 }
 
 /** Routes terminal clicks to the most specific <Clickable> under the pointer and highlights it on hover. */
-export function MouseProvider({ events, altScreen = true, children }: MouseProviderProps) {
+export function MouseProvider({
+  events,
+  altScreen = true,
+  doubleClickMs = DOUBLE_CLICK_MS,
+  children,
+}: MouseProviderProps) {
   const targets  = useRef(new Map<string, Target>());
   const root     = useRef<DOMElement>(null);
   const { rows } = useWindowSize();
@@ -173,7 +181,7 @@ export function MouseProvider({ events, altScreen = true, children }: MouseProvi
       }
 
       const now    = Date.now();
-      const double = last.current?.id === best.id && now - last.current.at < DOUBLE_CLICK_MS;
+      const double = last.current?.id === best.id && now - last.current.at < doubleClickMs;
 
       last.current = double ? undefined : { id: best.id, at: now };
 
@@ -193,7 +201,7 @@ export function MouseProvider({ events, altScreen = true, children }: MouseProvi
       clearTimeout(recheck.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events, altScreen]);
+  }, [events, altScreen, doubleClickMs]);
 
   const registry = useRef<MouseRegistry>({
     events,

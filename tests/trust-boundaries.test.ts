@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll, vi } from "vitest";
-import { mkdirSync, writeFileSync, symlinkSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
@@ -160,7 +160,7 @@ describe(".mcp.json and the Claude SDK", () => {
 
 function rmMultifox(projectDir: string) {
   mkdirSync(projectDir, { recursive: true });
-  require("node:fs").rmSync(join(projectDir, ".multifox"), { recursive: true, force: true });
+  rmSync(join(projectDir, ".multifox"), { recursive: true, force: true });
 }
 
 describe("untrusted project modes", () => {
@@ -309,6 +309,7 @@ describe("trust covers linked folders and tool imports", () => {
       [
         'import fs from "node:fs";',
         'import x from "zod";',
+        'import p from "mine";',
         'import { a } from "./lib/a.mjs";',
         'import b from "../../scripts/lib.mjs";',
         'const c = require("../outside.cjs");',
@@ -317,6 +318,11 @@ describe("trust covers linked folders and tool imports", () => {
       ].join("\n"),
     );
 
+    // A package installed under the tools folder is pinned by trust; one from elsewhere is not.
+    mkdirSync(join(tools, "node_modules", "mine"), { recursive: true });
+    writeFileSync(join(tools, "node_modules", "mine", "package.json"), '{"name":"mine","main":"index.js"}');
+    writeFileSync(join(tools, "node_modules", "mine", "index.js"), "module.exports = 1;");
+
     const bad = outsideImports(file, tools);
 
     expect(bad).toContain("../../scripts/lib.mjs");
@@ -324,7 +330,9 @@ describe("trust covers linked folders and tool imports", () => {
     expect(bad.some((b) => b.includes("import(n"))).toBe(true);
     expect(bad.some((b) => b.includes("${n}"))).toBe(true);
     expect(bad).not.toContain("./lib/a.mjs");
-    expect(bad).not.toContain("zod");
+    expect(bad).toContain("zod");
+    expect(bad).not.toContain("mine");
+    expect(bad).not.toContain("node:fs");
     expect(bad).not.toContain("node:fs");
   });
 });
@@ -334,7 +342,11 @@ describe("terminal escapes", () => {
     expect(sanitizeTerminal("\x1b[8mhidden\x1b[0m")).toBe("hidden\x1b[0m");
     expect(sanitizeTerminal("\x1b[1;8;31mx")).toBe("\x1b[1;31mx");
     expect(sanitizeTerminal("\x1b[38;5;8mx")).toBe("\x1b[38;5;8mx");
-    expect(sanitizeTerminal("\x1b[48;2;8;8;8mx")).toBe("\x1b[48;2;8;8;8mx");
+
+    // Backgrounds go: text drawn on its own colour would be hidden.
+    expect(sanitizeTerminal("\x1b[48;2;8;8;8mx")).toBe("x");
+    expect(sanitizeTerminal("\x1b[31;41mx")).toBe("\x1b[31mx");
+    expect(sanitizeTerminal("\x1b[1;48;5;1;32mx")).toBe("\x1b[1;32mx");
     expect(cleanLabel("a\x1b]52;c;ZXZpbA==\x07b\nc")).toBe("ab c");
   });
 

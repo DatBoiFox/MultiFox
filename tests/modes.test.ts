@@ -269,6 +269,8 @@ describe("modes in a running agent", () => {
         defaultModel: "fake-model",
       });
 
+      trustProject(m.paths); // the mode file was written outside MultiFox
+
       return m.spawn({ agent: "fake", mode: "docs" });
     })();
 

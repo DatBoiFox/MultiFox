@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll } from "vitest";
-import { mkdirSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv, fakeOpenAI, lastMessage } from "./helpers";
 import { loadConfig } from "../src/config/loader";
@@ -158,6 +158,61 @@ describe("BYOM (OpenAI-compatible) agent loop", () => {
     expect(lastMessage(server.requests[1])).toContain("locked");
     expect(existsSync(join(env!.project, "a.txt"))).toBe(false);
   });
+
+  it("interrupting the turn ends a running shell command and keeps the history valid", async () => {
+    let turn = 0;
+
+    server = await fakeOpenAI(() =>
+      ++turn === 1
+        ? {
+            toolCalls: [
+              { name: "bash", args: { command: "node slow.cjs" } },
+              { name: "write_file", args: { path: "after.txt", content: "x" } },
+            ],
+          }
+        : { text: "ok" },
+    );
+
+    const m    = setup({ permissions: "yolo" });
+    const file = (name: string) => join(env!.project, name);
+
+    writeFileSync(
+      file("slow.cjs"),
+      'const fs = require("fs"); fs.writeFileSync("started", ""); setTimeout(() => fs.writeFileSync("finished", ""), 5000);',
+    );
+
+    saveProvider(m.paths, "fake", {
+      type:         "openai-compat",
+      baseURL:      server.url,
+      apiKey:       "x",
+      defaultModel: "fake-model",
+    });
+
+    const a = await m.spawn({ agent: "fake" });
+
+    a.send("run it");
+
+    for (let i = 0; i < 1000 && !existsSync(file("started")); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const at = Date.now();
+
+    await a.interrupt();
+    a.send("go on"); // waits for the interrupted turn to end
+    expect(await a.waitForIdle()).toBe("ok");
+    expect(Date.now() - at).toBeLessThan(4000);
+
+    const results = server.requests[1].messages.filter((x: any) => x.role === "tool").map((x: any) => x.content);
+
+    expect(results).toHaveLength(2);
+    expect(results[0]).toContain("the user interrupted the turn");
+    expect(results[1]).toContain("Not run");
+    expect(existsSync(file("after.txt"))).toBe(false);
+
+    await new Promise((r) => setTimeout(r, Math.max(0, at + 5500 - Date.now())));
+    expect(existsSync(file("finished"))).toBe(false);
+  }, 25_000);
 
   it("lead delegates to a helper on another provider and gets its result", async () => {
     let turn = 0;

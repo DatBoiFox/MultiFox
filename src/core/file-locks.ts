@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
 import { join, resolve } from "node:path";
+import { toolPath } from "./path-guard";
 import type { FileLock } from "./types";
 import { readJson, writeJson } from "../registry/fs-utils";
 
 export function normalizePath(path: string, cwd = process.cwd()): string {
-  const abs = resolve(cwd, path);
+  const abs = resolve(cwd, toolPath(path) ?? path);
 
   return process.platform === "win32" ? abs.toLowerCase() : abs;
 }
@@ -26,8 +27,25 @@ export class FileLocks extends EventEmitter {
     if (stateDir) {
       this.file = join(stateDir, "locks.json");
 
-      for (const l of readJson<FileLock[]>(this.file) ?? []) {
-        this.locks.set(l.path, l);
+      let saved: unknown;
+
+      try {
+        saved = readJson<unknown>(this.file);
+      } catch {
+        saved = undefined; // a damaged file: no locks
+      }
+
+      for (const l of Array.isArray(saved) ? saved : []) {
+        const ok =
+          l &&
+          typeof l.path === "string" &&
+          typeof l.owner === "string" &&
+          typeof l.acquiredAt === "number" &&
+          typeof l.expiresAt === "number";
+
+        if (ok) {
+          this.locks.set(l.path, { path: l.path, owner: l.owner, acquiredAt: l.acquiredAt, expiresAt: l.expiresAt });
+        }
       }
 
       this.prune();

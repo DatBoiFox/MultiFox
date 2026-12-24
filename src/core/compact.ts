@@ -41,6 +41,12 @@ export function compactionCut(messages: ChatLike[], keepTokens: number): number 
     cut = messages.length - 1;
   }
 
+  // The API refuses a tool result whose call is gone, so the cut moves back to the assistant
+  // message that made the calls.
+  while (cut > 1 && messages[cut]?.role === "tool") {
+    cut--;
+  }
+
   return cut > 1 ? cut : undefined;
 }
 

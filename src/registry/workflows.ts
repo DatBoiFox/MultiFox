@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { MultiFoxPaths } from "../config/paths";
 import { preservingTrust, projectTrusted } from "../config/trust";
 import { MODE_NAME_RE } from "../config/schema";
-import { existsSync, readText, writeText, stripUnsafeKeys } from "./fs-utils";
+import { checkItemName, existsSync, readText, writeText, stripUnsafeKeys } from "./fs-utils";
 import type { Scope } from "./agents";
 import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
 
@@ -94,7 +94,8 @@ export function ancestors(def: WorkflowDef, id: string): Set<string> {
   const walk = (s: string) => {
     for (const n of def.steps[s]?.needs ?? []) {
       if (!out.has(n)) {
-        (out.add(n), walk(n));
+        out.add(n);
+        walk(n);
       }
     }
   };
@@ -330,6 +331,8 @@ export function saveWorkflow(paths: MultiFoxPaths, def: WorkflowDef, scope: Scop
 }
 
 export function removeWorkflow(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {
+  checkItemName("workflow", name);
+
   const dir   = dirFor(paths, scope);
   const files = [join(dir, `${name}.yaml`), join(dir, `${name}.yml`)].filter((f) => existsSync(f));
 
