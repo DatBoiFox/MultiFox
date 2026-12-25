@@ -180,7 +180,8 @@ export class McpPool {
     }
   }
 
-  async call(exposedName: string, args: unknown): Promise<{ output: string; isError: boolean }> {
+  /** Call a tool. Aborting `signal` ends the wait and tells the server to cancel. */
+  async call(exposedName: string, args: unknown, signal?: AbortSignal): Promise<{ output: string; isError: boolean }> {
     const tool   = this.tools.find((t) => t.name === exposedName);
     const client = tool && this.clients.get(tool.server);
 
@@ -189,12 +190,17 @@ export class McpPool {
     }
 
     try {
-      const res     = await client.callTool({ name: tool.toolName, arguments: (args ?? {}) as Record<string, unknown> });
+      const params  = { name: tool.toolName, arguments: (args ?? {}) as Record<string, unknown> };
+      const res     = await client.callTool(params, undefined, { signal });
       const content = (res.content as Array<{ type: string; text?: string }> | undefined) ?? [];
       const text    = content.map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
 
       return { output: truncate(text || JSON.stringify(res.structuredContent ?? "")), isError: Boolean(res.isError) };
     } catch (err) {
+      if (signal?.aborted) {
+        return { output: "Stopped before the MCP server answered.", isError: true };
+      }
+
       return { output: `MCP error: ${(err as Error).message}`, isError: true };
     }
   }

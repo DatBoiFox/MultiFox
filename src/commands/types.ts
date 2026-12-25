@@ -1,6 +1,7 @@
 import type { AgentManager } from "../core/agent-manager";
 import type { Config } from "../config/schema";
 import type { ContextReport } from "../core/context-report";
+import type { KeyPlace } from "./keys";
 
 export type DisplaySettings = Config["display"];
 
@@ -18,6 +19,10 @@ export type View =
   | { kind: "den" }
   | { kind: "manage"; what: ManageKind }
   | { kind: "help" }
+  | { kind: "welcome" }
+
+  /** `?`: the keys of the screen it was opened from, and what to go back to. */
+  | { kind: "keys"; place: KeyPlace; back: { view: View; selected: number; scroll: number; rail: boolean } }
   | { kind: "workspaces" }
   | { kind: "sandbox" }
   | { kind: "context"; agentId: string; report: ContextReport; all?: boolean }

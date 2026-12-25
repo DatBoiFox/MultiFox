@@ -30,7 +30,7 @@ const crypto = require("crypto");
 
 const NODE_DIR = path.dirname(process.execPath);
 const children = new Set();
-// Running shells by request id, so a "cancel" message can end one.
+// Running shells and script tools by request id, so a "cancel" message can end one.
 const stops = new Map();
 const modules = new Map();
 
@@ -296,10 +296,26 @@ const handlers = {
     const exp = await loadScript(p);
     return { description: exp.description, schema: describeSchema(exp.inputSchema) };
   },
-  scriptRun: async (p) => {
-    const exp = await loadScript(p);
-    const out = await exp.run(p.args || {}, p.ctx || {});
-    return typeof out === "string" ? out : JSON.stringify(out === undefined ? "" : out) || "";
+  scriptRun: async (p, id) => {
+    // A script cannot be killed (it shares this process): it gets a signal, and the call ends.
+    const own = new AbortController();
+    const stopped = new Promise((resolve, reject) => {
+      stops.set(id, () => {
+        own.abort();
+        reject(new Error("stopped: the user interrupted the turn"));
+      });
+    });
+
+    stopped.catch(() => {});
+
+    try {
+      const exp = await Promise.race([loadScript(p), stopped]);
+      const ctx = Object.assign({}, p.ctx || {}, { signal: own.signal });
+      const out = await Promise.race([exp.run(p.args || {}, ctx), stopped]);
+      return typeof out === "string" ? out : JSON.stringify(out === undefined ? "" : out) || "";
+    } finally {
+      stops.delete(id);
+    }
   },
 };
 
@@ -394,7 +410,7 @@ export class SandboxRunner {
 
   /**
    * Send one call. It fails when `timeoutMs` passes. Aborting `signal` ends a running shell command
-   * (which then answers as killed); a call not sent yet fails with CallCancelled and never runs.
+   * (which then answers as killed) or script tool call; a call not sent yet fails with CallCancelled and never runs.
    */
   async call<T>(method: string, params: object, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) {

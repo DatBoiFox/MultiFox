@@ -27,6 +27,7 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `limits.compactAt` | number | `0.75` |
 | `limits.pruneAt` | number | `0.5` |
 | `limits.helperContextShare` | number | `0.5` |
+| `cleanup.keepDays` | number | `30` |
 | `keybinds` | map of string | `{}` |
 | `bash.shell` | string |  |
 | `bash.timeoutMs` | number | `120000` |

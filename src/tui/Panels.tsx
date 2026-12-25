@@ -159,33 +159,75 @@ export function TasksView({ manager, width }: { manager: AgentManager; width: nu
   );
 }
 
-export function HelpView({ fill }: { fill?: (text: string) => void }) {
+interface HelpLine {
+  head?: string;
+  command?: { name: string; usage: string; description: string };
+  text?: string;
+}
+
+/** The rows of the /help page: every command by group, then the keys. */
+export function helpLines(width: number): HelpLine[] {
   const groups = [...new Set(commands.map((c) => c.group))];
+  const keys   = KEY_HELP.filter((k) => !k.on || k.on.includes("agent"));
+
+  const text = [
+    keys.map((k) => `${k.keys}: ${k.what}`).join(" · "),
+    "? on any screen (with an empty prompt) shows the keys of that screen.",
+    "/help <topic> explains a command, guide or setting (Tab completes the topic)",
+  ];
+
+  return [
+    ...groups.flatMap((g): HelpLine[] => [
+      { head: g },
+      ...commands.filter((c) => c.group === g).map((command) => ({ command })),
+      {},
+    ]),
+    { head: "Keys" },
+    ...text.flatMap((t) => wrap(t, Math.max(20, width))).map((t) => ({ text: t })),
+  ];
+}
+
+/** Rows of help on screen, above the footer hints. */
+export const helpRows = (height: number): number => Math.max(3, height - 1);
+
+export interface HelpViewProps {
+  width: number;
+  height: number;
+  scroll: number;
+  fill?: (text: string) => void;
+  press?: Press;
+}
+
+export function HelpView({ width, height, scroll, fill, press }: HelpViewProps) {
+  const lines = helpLines(width);
+  const rows  = helpRows(height);
+  const start = Math.min(scroll, Math.max(0, lines.length - rows));
+
+  // Long usages take the room they need, so a description is cut rather than drawn over.
+  const usage = Math.min(58, Math.floor(width / 2));
 
   return (
-    <Box flexDirection="column">
-      {groups.map((g) => (
-        <Box key={g} flexDirection="column" marginBottom={1}>
-          <Text bold color={theme.fox}>
-            {g}
+    <Box flexDirection="column" height={height}>
+      {lines.slice(start, start + rows).map(({ head, command, text }, i) =>
+        command ? (
+          <Clickable key={command.name} onClick={() => fill?.(`/${command.name} `)}>
+            <Text wrap="truncate">
+              <Text color={theme.accent}>{command.usage.padEnd(usage)}</Text>
+              <Text color={theme.muted}> {command.description}</Text>
+            </Text>
+          </Clickable>
+        ) : (
+          <Text key={`line-${i}`} wrap="truncate" bold={Boolean(head)} color={head ? theme.fox : theme.muted}>
+            {head ?? (text || " ")}
           </Text>
-          {commands
-            .filter((c) => c.group === g)
-            .map((c) => (
-              <Clickable key={c.name} onClick={() => fill?.(`/${c.name} `)}>
-                <Text>
-                  <Text color={theme.accent}>{c.usage.padEnd(58)}</Text>
-                  <Text color={theme.muted}>{c.description}</Text>
-                </Text>
-              </Clickable>
-            ))}
-        </Box>
-      ))}
-      <Text bold color={theme.fox}>
-        Keys
-      </Text>
-      <Text color={theme.muted}>{KEY_HELP.map((k) => `${k.keys}: ${k.what}`).join(" · ")}</Text>
-      <Text color={theme.muted}>/help {"<topic>"} explains a command, guide or setting (Tab completes the topic)</Text>
+        ),
+      )}
+      <Hints
+        items={[
+          ...(lines.length > rows ? [{ keys: "↑/↓ PgUp/PgDn", label: "scroll" }] : []),
+          { keys: "Esc", label: "back", onPress: press && (() => press("", { escape: true })) },
+        ]}
+      />
     </Box>
   );
 }

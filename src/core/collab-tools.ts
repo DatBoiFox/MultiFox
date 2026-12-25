@@ -31,7 +31,7 @@ function cleanArgs(v: unknown): unknown {
 function withCleanArgs(t: PortableTool): PortableTool {
   const handler = t.handler;
 
-  return { ...t, handler: (args: never) => handler(cleanArgs(args) as never) } as PortableTool;
+  return { ...t, handler: (args: never, signal) => handler(cleanArgs(args) as never, signal) } as PortableTool;
 }
 
 /** The agents a subagent can be: every definition except leads, listed with what they are for. */
@@ -105,8 +105,8 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
       name:        "spawn_agent",
       description: subagentDescription(manager, self),
       shape:       { agent: z.string(), task: z.string() },
-      async handler(args) {
-        return spawnSubagent(manager, self, args);
+      async handler(args, signal) {
+        return spawnSubagent(manager, self, args, signal);
       },
     },
     {
@@ -273,15 +273,15 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
           wait:      z.boolean().optional(),
           files:     z.array(z.string()).optional(),
         },
-        async handler(args) {
-          return delegate(manager, self, args);
+        async handler(args, signal) {
+          return delegate(manager, self, args, signal);
         },
       },
       {
         name:        "wait_for_agent",
         description: "Wait for a helper agent to finish its current work and return its last answer.",
         shape:       { agent: z.string() },
-        async handler({ agent }) {
+        async handler({ agent }, signal) {
           const a = manager.find(agent);
 
           if (!a) {
@@ -302,11 +302,12 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
           let result: string | undefined;
 
           try {
-            result = await a.waitForIdle();
+            result = await a.waitForIdle(signal);
           } finally {
             self.waitingOn = undefined;
-            self.setState("thinking");
           }
+
+          self.setState("thinking");
 
           self.capTurn(a.permissions, a.name);
 

@@ -344,8 +344,17 @@ export class AgentRuntime extends EventEmitter {
     void this.pump();
   }
 
-  /** Resolves with the last assistant result when the agent next becomes idle. */
-  waitForIdle(): Promise<string | undefined> {
+  /**
+   * Resolves with the last assistant result when the agent next becomes idle. Aborting `signal` (the
+   * waiting agent was interrupted) ends the wait with an error; this agent keeps working.
+   */
+  waitForIdle(signal?: AbortSignal): Promise<string | undefined> {
+    const stopped = () => new Error(`the user interrupted the wait; ${this.name} keeps working`);
+
+    if (signal?.aborted) {
+      return Promise.reject(stopped());
+    }
+
     if (!this.busy && this.state !== "starting") {
       return Promise.resolve(this.lastResult);
     }
@@ -356,7 +365,20 @@ export class AgentRuntime extends EventEmitter {
       return Promise.resolve(`${this.name} could not start: ${this.detail ?? "unknown error"}`);
     }
 
-    return new Promise((resolve) => this.idleWaiters.push(resolve));
+    return new Promise((resolve, reject) => {
+      const done = (result: string | undefined) => {
+        signal?.removeEventListener("abort", stop);
+        resolve(result);
+      };
+
+      const stop = () => {
+        this.idleWaiters = this.idleWaiters.filter((w) => w !== done);
+        reject(stopped());
+      };
+
+      this.idleWaiters.push(done);
+      signal?.addEventListener("abort", stop, { once: true });
+    });
   }
 
   /** Earlier conversation to carry into the next turn after a switch to another provider. */

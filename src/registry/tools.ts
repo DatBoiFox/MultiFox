@@ -413,7 +413,7 @@ async function scriptTool(def: ToolDef, ctx: CustomToolContext, toolsRoot?: stri
     description: script.description,
     shape:       script.shape,
     custom:      true,
-    handler:     (input) => script.run(input ?? {}, { cwd: ctx.cwd, agent: ctx.agentName }),
+    handler:     (input, signal) => script.run(input ?? {}, { cwd: ctx.cwd, agent: ctx.agentName }, signal),
   };
 }
 

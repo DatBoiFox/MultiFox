@@ -219,6 +219,9 @@ class ClaudeSession implements ProviderSession {
   /** The MCP config file for a host session (see writeMcpFile). */
   private mcpFile?: string;
   private turnDone?: { resolve: () => void; reject: (e: Error) => void };
+
+  /** Stops MultiFox's own tools (shell, scripts, waiting for a helper) when the turn is interrupted. */
+  private abort = new AbortController();
   private sessionId = "";
   private toolNames = new Map<string, string>();
 
@@ -325,7 +328,7 @@ class ClaudeSession implements ProviderSession {
       version: "0.1.0",
       tools: ctx.tools.map((t) =>
         sdk.tool(t.name, t.description, t.shape, async (args) => {
-          const res = await runPortable(t, args);
+          const res = await runPortable(t, args, this.abort.signal);
 
           return { content: [{ type: "text", text: res.output }], isError: res.isError };
         }),
@@ -659,7 +662,8 @@ class ClaudeSession implements ProviderSession {
           costUsd:          msg.total_cost_usd,
         });
 
-        if (msg.subtype !== "success") {
+        // An interrupted turn ends as error_during_execution: the user's doing, not a failure.
+        if (msg.subtype !== "success" && !this.abort.signal.aborted) {
           ctx.emit({ type: "error", message: `Claude stopped: ${msg.subtype}` });
         }
 
@@ -687,6 +691,8 @@ class ClaudeSession implements ProviderSession {
     } catch (err) {
       return Promise.reject(err as Error);
     }
+
+    this.abort = new AbortController();
 
     return new Promise((resolve, reject) => {
       this.turnDone = { resolve, reject };
@@ -775,10 +781,13 @@ class ClaudeSession implements ProviderSession {
   }
 
   async interrupt(): Promise<void> {
+    this.abort.abort();
+
     await this.q?.interrupt().catch(() => undefined);
   }
 
   async close(): Promise<void> {
+    this.abort.abort();
     this.input.close();
 
     try {

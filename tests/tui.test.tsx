@@ -4,6 +4,7 @@ import { saveSkill } from "../src/registry/skills";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { render as inkRender, cleanup } from "ink-testing-library";
+import { welcomeSeen } from "../src/tui/welcome-state";
 import { tempEnv } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { trustProject } from "../src/config/trust";
@@ -1173,7 +1174,7 @@ describe("Mouse", () => {
     return logout;
   };
 
-  const setup = async () => {
+  const setup = async (welcome = false) => {
     env = tempEnv();
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
 
@@ -1190,7 +1191,14 @@ describe("Mouse", () => {
 
     const r = render(
       <MouseProvider events={events} doubleClickMs={DOUBLE_CLICK_MS}>
-        <App manager={manager} version="0.1.0" iconMode="ascii" reload={() => undefined} onExit={() => undefined} />
+        <App
+          manager={manager}
+          version="0.1.0"
+          iconMode="ascii"
+          welcome={welcome}
+          reload={() => undefined}
+          onExit={() => undefined}
+        />
       </MouseProvider>,
     );
 
@@ -1218,6 +1226,146 @@ describe("Mouse", () => {
 
     return { ...r, click, wheel };
   };
+
+  it("shows the keys of each screen from the footer hint, and goes back to the same screen", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    const screens: Array<[command: string, title: string, key: string, back: string]> = [
+      ["/status", "Keys on this screen: status board", "interrupt the selected agent", "No agents yet"],
+      ["/agents", "Keys on this screen: /agents", "import from .claude/", "import .claude"],
+      ["/skills", "Keys on this screen: /skills", "import from .claude/", "import .claude"],
+      ["/tools", "Keys on this screen: /tools", "delete it", "new shell tool"],
+      ["/mcp", "Keys on this screen: /mcp", "enable or disable", "enable/disable"],
+      ["/den", "Keys on this screen: Den", "live quota", "add provider"],
+      ["/workspace", "Keys on this screen: /workspace", "primary folder", "rw/ro"],
+      ["/sandbox", "Keys on this screen: /sandbox", "open a shell", "check again"],
+      ["/home", "Keys on this screen: home", "send your message", "Welcome to the den"],
+    ];
+
+    for (const [command, title, key, back] of screens) {
+      stdin.write(command);
+      await wait(30);
+      stdin.write("\r");
+      await see(() => expect(lastFrame()).toContain(back));
+      await click("? help");
+
+      await see(() => {
+        expect(lastFrame()).toContain(title);
+        expect(lastFrame()).toContain(key);
+      });
+
+      await click("Esc", "all commands");
+
+      await see(() => {
+        expect(lastFrame()).not.toContain(title);
+        expect(lastFrame()).toContain(back);
+      });
+    }
+  });
+
+  it("opens the keys with ? only on an empty prompt, and /help from there", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("why");
+    await wait(40);
+    stdin.write("?");
+    await see(() => expect(lastFrame()).toContain("why?"));
+    expect(lastFrame()).not.toContain("Everywhere");
+    stdin.write("\x1b");
+    await see(() => expect(lastFrame()).not.toContain("why?"));
+    stdin.write("?");
+    await see(() => expect(lastFrame()).toContain("Everywhere"));
+    stdin.write("?");
+    await see(() => expect(lastFrame()).toContain("Welcome to the den"));
+    await click("? help");
+    await see(() => expect(lastFrame()).toContain("Everywhere"));
+    await click("/help", "all commands");
+    await see(() => expect(lastFrame()).toContain("Agents & windows"));
+  });
+
+  it("scrolls the /help page and fills in a command from it", async () => {
+    const { lastFrame, stdin, click, wheel } = await setup();
+
+    stdin.write("/help");
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("Agents & windows"));
+    expect(lastFrame()).not.toContain("explains a command, guide or setting");
+    await wheel("down");
+    await see(() => expect(lastFrame()).not.toContain("Agents & windows"));
+    stdin.write("\x1b[F"); // End
+    await see(() => expect(lastFrame()).toContain("explains a command, guide or setting"));
+    stdin.write("\x1b[H"); // Home
+    await see(() => expect(lastFrame()).toContain("Agents & windows"));
+    await click("/clear");
+    await see(() => expect(strip(lastFrame()!)).toMatch(/> \/clear/));
+    stdin.write("\x1b");
+    await wait(40);
+    await click("Esc", "scroll");
+    await see(() => expect(lastFrame()).toContain("Welcome to the den"));
+  });
+
+  it("opens the keys of an agent's window and returns to it", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    await manager!.spawn({ agent: "mock", name: "alpha" });
+    stdin.write("/open alpha");
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("message alpha"));
+    await click("? help");
+
+    await see(() => {
+      expect(lastFrame()).toContain("Keys on this screen: agent window");
+      expect(lastFrame()).toContain("answer an approval");
+    });
+
+    stdin.write("\x1b");
+    await see(() => expect(lastFrame()).toContain("message alpha"));
+  });
+
+  it("welcomes on the first start and runs its rows with a click", async () => {
+    const { lastFrame, stdin, click } = await setup(true);
+
+    await see(() => expect(lastFrame()).toContain("Welcome to MultiFox"));
+    expect(welcomeSeen(manager!.paths.global.root)).toBe(true);
+    await click("Modes and approvals");
+    await see(() => expect(lastFrame()).toContain("Help: modes"));
+    stdin.write("\x1b");
+    await see(() => expect(lastFrame()).toContain("Welcome to MultiFox"));
+    await click("press ? on any screen");
+    await see(() => expect(lastFrame()).toContain("Everywhere"));
+    stdin.write("\x1b");
+    await see(() => expect(lastFrame()).toContain("Welcome to MultiFox"));
+    await click("Connect a provider");
+    await see(() => expect(lastFrame()).toContain("add provider"));
+
+    const reopen = async () => {
+      stdin.write("/welcome");
+      await wait(30);
+      stdin.write("\r");
+      await see(() => expect(lastFrame()).toContain("Welcome to MultiFox"));
+    };
+
+    await reopen();
+    await click("Start an agent");
+    await see(() => expect(lastFrame()).toContain("Start from"));
+    stdin.write("\x1b");
+    await see(() => expect(lastFrame()).toContain("Welcome to the den"));
+    await reopen();
+    await click("Enter", "start using");
+    await see(() => expect(lastFrame()).toContain("Welcome to the den"));
+  });
+
+  it("lets you start typing a message on the welcome page", async () => {
+    const { lastFrame, stdin } = await setup(true);
+
+    await see(() => expect(lastFrame()).toContain("Welcome to MultiFox"));
+    stdin.write("h");
+    await see(() => expect(lastFrame()).toContain("Welcome to the den"));
+    stdin.write("ello");
+    await see(() => expect(lastFrame()).toContain("hello"));
+  });
 
   it("switches views by clicking the tabs", async () => {
     const { lastFrame, click } = await setup();

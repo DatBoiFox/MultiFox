@@ -7,6 +7,7 @@ import { resolvePaths } from "../src/config/paths";
 import { formatTrustReview, isTrusted, projectConfigHash, trustProject, trustReview } from "../src/config/trust";
 import { storeProviderKey } from "../src/config/secrets";
 import { AgentManager } from "../src/core/agent-manager";
+import { delegate } from "../src/core/orchestrator";
 import { isProtectedPath, mentionsProtectedPath } from "../src/core/path-guard";
 import { cleanLabel, sanitizeTerminal } from "../src/core/sanitize";
 import { decide } from "../src/providers/policy";
@@ -229,6 +230,30 @@ describe("helpers inherit their parent's tool limits", () => {
     const grandchild = await manager.spawn({ agent: "coder", parentId: child.id, role: "helper" });
 
     expect(decide("Write", "yolo", grandchild.toolPolicy)).toBe("deny");
+  });
+
+  it("delegate_task gives the helper the lead's tool limits", async () => {
+    const e                 = project();
+    const { config, paths } = loadConfig(e.project, { defaultProvider: "mock", permissions: "yolo" });
+
+    mkdirSync(paths.global.agents, { recursive: true });
+
+    writeFileSync(
+      join(paths.global.agents, "chief.md"),
+      "---\nname: chief\nrole: lead\ntools:\n  allow: [read, grep]\n---\nPlan.\n",
+    );
+
+    manager = new AgentManager(config, paths, e.project, { persist: false });
+
+    const lead = await manager.spawn({ agent: "chief" });
+
+    await delegate(manager, lead, { title: "t", prompt: "change it", agent: "coder", wait: false });
+
+    const helper = manager.list().find((a) => a.parentId === lead.id)!;
+
+    expect(decide("Read", "yolo", helper.toolPolicy)).toBe("allow");
+    expect(decide("Write", "yolo", helper.toolPolicy)).toBe("deny");
+    expect(decide("Bash", "yolo", helper.toolPolicy)).toBe("deny");
   });
 });
 

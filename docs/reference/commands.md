@@ -339,6 +339,12 @@ Create .multifox/ in this directory (config, agents, skills, mcp.json)
 
 Commands and keyboard shortcuts; /help <command|guide|question> explains one. Aliases: `/h`, `/?`.
 
+### /welcome
+
+`/welcome`
+
+Show the welcome page from the first start again.
+
 ### /quit
 
 `/quit`

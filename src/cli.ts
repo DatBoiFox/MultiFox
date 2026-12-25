@@ -23,6 +23,8 @@ import { createInterface } from "node:readline/promises";
 import { getAdapter } from "./providers/provider";
 import { mask } from "./config/secrets";
 import { defaultSecretStore } from "./auth";
+import { cleanupSaved } from "./core/cleanup";
+import { welcomeSeen } from "./tui/welcome-state";
 import { cleanLabel, sanitizeTerminal } from "./core/sanitize";
 import { tokenize } from "./commands/parse";
 import type { AgentSnapshot, PermissionMode, TranscriptEntry } from "./core/types";
@@ -223,6 +225,9 @@ program.action(async () => {
 
   onShutdown(shutdown, () => manager.sandbox.exitFallback());
 
+  // Old saved tool output and helper answers go, in the background.
+  void cleanupSaved(loaded.paths, loaded.config.cleanup.keepDays);
+
   // Support check and leftovers from a killed session, in the background (startup is not slowed).
   void manager.sandbox.startupCheck();
 
@@ -243,6 +248,7 @@ program.action(async () => {
     iconMode,
     reload,
     watchAuth: true,
+    welcome:   !welcomeSeen(loaded.paths.global.root),
     onExit:    () => void shutdown(),
   });
 

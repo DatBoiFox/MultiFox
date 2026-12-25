@@ -219,6 +219,15 @@ export const ConfigSchema = z.object({
       pruneAt:             0.5,
       helperContextShare:  0.5,
     }),
+  cleanup: z
+    .object({
+      /**
+       * Days to keep tool output cleared from agents' contexts and long helper answers after they were
+       * last touched; older ones are deleted at startup. Transcripts are always kept. 0 = never delete.
+       */
+      keepDays: z.number().min(0).default(30),
+    })
+    .default({ keepDays: 30 }),
   keybinds: z.record(z.string(), z.string()).default({}),
   bash: z
     .object({

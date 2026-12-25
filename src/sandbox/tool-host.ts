@@ -78,7 +78,9 @@ export interface ShellResult {
 export interface ScriptTool {
   description: string;
   shape: ZodRawShape;
-  run(args: unknown, ctx: { cwd: string; agent: string }): Promise<string>;
+
+  /** Aborting `signal` ends the call at once; the script itself only stops if it obeys `ctx.signal`. */
+  run(args: unknown, ctx: { cwd: string; agent: string }, signal?: AbortSignal): Promise<string>;
 }
 
 export interface StdioServer {
@@ -389,12 +391,12 @@ export class LocalToolHost implements ToolHost {
       throw new Error("must export a `description` so the agent knows when to call it");
     }
 
-    const run = exp.run as (args: unknown, ctx: { cwd: string; agent: string }) => unknown;
+    const run = exp.run as ScriptRun;
 
     return {
       description: exp.description,
       shape:       scriptShape(exp.inputSchema),
-      run:         async (args, ctx) => scriptOutput(await withTimeout(Promise.resolve(run(args, ctx)), SCRIPT_TIMEOUT_MS)),
+      run:         async (args, ctx, signal) => scriptOutput(await runScript(run, args, ctx, SCRIPT_TIMEOUT_MS, signal)),
     };
   }
 }
@@ -413,16 +415,47 @@ export const localToolHost = new LocalToolHost();
 /** How long a script tool may run before its call fails (10 minutes, like the longest shell command). */
 const SCRIPT_TIMEOUT_MS = 600_000;
 
-/** A script tool's call that never settles fails after `ms` (the script itself is not stopped). */
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
+type ScriptRun = (args: unknown, ctx: { cwd: string; agent: string; signal: AbortSignal }) => unknown;
 
-  return Promise.race([
-    p,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`the script tool did not finish within ${ms / 1000} s`)), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
+/** The error of a script tool's call that the user interrupted. */
+const SCRIPT_STOPPED = "stopped: the user interrupted the turn";
+
+/**
+ * Run a script tool. The call fails after `ms`, or when `signal` aborts. The script runs in this
+ * process and cannot be killed: it gets a signal of its own (`ctx.signal`) to stop its work by.
+ */
+async function runScript(
+  run: ScriptRun,
+  args: unknown,
+  ctx: { cwd: string; agent: string },
+  ms: number,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (signal?.aborted) {
+    throw new Error(SCRIPT_STOPPED);
+  }
+
+  const own = new AbortController();
+  let end   = (_message: string) => {};
+
+  const ended = new Promise<never>((_, reject) => {
+    end = (message) => {
+      own.abort();
+      reject(new Error(message));
+    };
+  });
+
+  const onAbort = () => end(SCRIPT_STOPPED);
+  const timer   = setTimeout(() => end(`the script tool did not finish within ${ms / 1000} s`), ms);
+
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  try {
+    return await Promise.race([run(args, { ...ctx, signal: own.signal }), ended]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 /** How long a timed-out command's output pipe may stay open after it was killed. */
@@ -711,13 +744,16 @@ export class SandboxToolHost implements ToolHost {
     return {
       description: info.description,
       shape:       shapeFromInfo(info.schema),
-      run: async (args, ctx) =>
+      run: async (args, ctx, signal) =>
         this.call<string>(
           "scriptRun",
           { ...where, args: args ?? {}, ctx: { ...ctx, cwd: this.opts.toGuest(ctx.cwd) ?? ctx.cwd } },
           [file, ctx.cwd],
           SCRIPT_TIMEOUT_MS,
-        ),
+          signal,
+        ).catch((err: unknown) => {
+          throw err instanceof CallCancelled ? new Error(SCRIPT_STOPPED) : err;
+        }),
     };
   }
 

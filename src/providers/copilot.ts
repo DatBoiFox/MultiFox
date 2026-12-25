@@ -243,10 +243,17 @@ function permissionToolName(req: Record<string, unknown>): string {
  * A custom tool's handler with MultiFox's policy in front of it, the same checks every provider
  * applies: the agent's and mode's deny lists (harness tools included), the permission level, and
  * where the call reaches (working folders, protected and read-only folders). Harness tools
- * (messaging, tasks) are otherwise always allowed.
+ * (messaging, tasks) are otherwise always allowed. `turnSignal` gives the signal of the current turn,
+ * which stops the tool when the user interrupts.
  */
-export function gatedHandler(ctx: ProviderContext, t: PortableTool): (args: unknown) => Promise<string> {
+export function gatedHandler(
+  ctx: ProviderContext,
+  t: PortableTool,
+  turnSignal?: () => AbortSignal,
+): (args: unknown) => Promise<string> {
   return async (args: unknown) => {
+    // Taken now: after a long approval the session may already be in its next turn.
+    const signal  = turnSignal?.();
     const verdict = decide(t.name, ctx.permissions, ctx.toolPolicy, args);
 
     const guarded = HARNESS_TOOLS.has(t.name)
@@ -266,7 +273,7 @@ export function gatedHandler(ctx: ProviderContext, t: PortableTool): (args: unkn
       return "The user denied this tool call. Try a different approach or ask the user.";
     }
 
-    return (await runPortable(t, args)).output;
+    return (await runPortable(t, args, signal)).output;
   };
 }
 
@@ -301,6 +308,9 @@ class CopilotAgentSession implements ProviderSession {
   private client?: CopilotClient;
   private unsubscribe?: () => void;
   private turnDone?: { resolve: () => void; reject: (e: Error) => void };
+
+  /** Stops MultiFox's own tools (shell, scripts, waiting for a helper) when the turn is interrupted. */
+  private abort = new AbortController();
   private lastText = "";
 
   /** Deltas arrived for the current message, so its final text is already on screen. */
@@ -381,7 +391,7 @@ class CopilotAgentSession implements ProviderSession {
 
           // Newer Copilot runtimes have built-ins with the same names and fail the whole turn on a clash, so this replaces them.
           overridesBuiltInTool: true,
-          handler:              gatedHandler(ctx, t),
+          handler:              gatedHandler(ctx, t, () => this.abort.signal),
         }),
       ),
       onPermissionRequest: async (request) => {
@@ -816,6 +826,7 @@ class CopilotAgentSession implements ProviderSession {
     this.lastText       = "";
     this.streamed       = false;
     this.shownReasoning = "";
+    this.abort          = new AbortController();
 
     const done = new Promise<void>((resolve, reject) => (this.turnDone = { resolve, reject }));
 
@@ -830,10 +841,13 @@ class CopilotAgentSession implements ProviderSession {
   }
 
   async interrupt(): Promise<void> {
+    this.abort.abort();
+
     await this.session?.abort().catch(() => undefined);
   }
 
   async close(): Promise<void> {
+    this.abort.abort();
     this.unsubscribe?.();
 
     await this.session?.disconnect().catch(() => undefined);

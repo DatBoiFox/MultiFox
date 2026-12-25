@@ -34,9 +34,15 @@ export function capResult(manager: AgentManager, key: string, text: string | und
 
 /**
  * Lead -> helper delegation: create a task, spawn the helper, hand it the prompt,
- * and (optionally) wait for its answer. Depth and concurrency are capped by config.
+ * and (optionally) wait for its answer. Depth and concurrency are capped by config. Aborting
+ * `signal` ends the wait only: the helper keeps working and its task stays open.
  */
-export async function delegate(manager: AgentManager, lead: AgentRuntime, args: DelegateArgs): Promise<string> {
+export async function delegate(
+  manager: AgentManager,
+  lead: AgentRuntime,
+  args: DelegateArgs,
+  signal?: AbortSignal,
+): Promise<string> {
   const { limits } = manager.config;
 
   if (lead.depth + 1 > limits.maxDelegationDepth) {
@@ -100,7 +106,7 @@ export async function delegate(manager: AgentManager, lead: AgentRuntime, args: 
   let result: string | undefined;
 
   try {
-    result = await helper.waitForIdle();
+    result = await helper.waitForIdle(signal);
   } finally {
     lead.waitingOn = undefined;
   }
@@ -137,7 +143,12 @@ export interface SubagentArgs {
  * the parent's permission level unless its own definition is stricter. `context: isolated`
  * (the default) starts it clean; `context: shared` carries the parent's conversation in.
  */
-export async function spawnSubagent(manager: AgentManager, parent: AgentRuntime, args: SubagentArgs): Promise<string> {
+export async function spawnSubagent(
+  manager: AgentManager,
+  parent: AgentRuntime,
+  args: SubagentArgs,
+  signal?: AbortSignal,
+): Promise<string> {
   const { limits } = manager.config;
 
   if (parent.depth + 1 > limits.maxDelegationDepth) {
@@ -195,11 +206,12 @@ export async function spawnSubagent(manager: AgentManager, parent: AgentRuntime,
   parent.waitingOn = child.id;
 
   try {
-    result = await child.waitForIdle();
+    result = await child.waitForIdle(signal);
   } finally {
     parent.waitingOn = undefined;
-    parent.setState("thinking");
   }
+
+  parent.setState("thinking");
 
   parent.capTurn(child.permissions, child.name);
 

@@ -59,7 +59,7 @@ timeoutMs: 120000
 
 Argument fields: `type` (string, number or boolean), `description`, `required` (default true) and `default`.
 
-**Script tools** are a module (`.mjs`, `.js` or `.ts`) with a `description`, an `inputSchema` and `run`. The file name is the tool name. `inputSchema` is a zod object, or a plain map like `{ a: "number", b: "string?" }` (`?` = optional). `run(args, { cwd, agent })` returns a string or JSON-able value:
+**Script tools** are a module (`.mjs`, `.js` or `.ts`) with a `description`, an `inputSchema` and `run`. The file name is the tool name. `inputSchema` is a zod object, or a plain map like `{ a: "number", b: "string?" }` (`?` = optional). `run(args, { cwd, agent, signal })` returns a string or JSON-able value:
 
 ```js
 // .multifox/tools/add.mjs
@@ -72,7 +72,7 @@ export default {
 
 Tools load when an agent starts. Agents ask before running them unless permissions allow it; an agent with a `tools: [...]` allowlist must list them by name. MultiFox checks a custom tool's arguments as paths whatever the tool is called, so one that names a file outside the working folders asks every time. Project tools run code from the repository, so they load only after you run `multifox trust`, and editing one revokes trust.
 
-A project script tool may import Node's built-in modules, files inside `.multifox/tools/` and packages installed there (`.multifox/tools/node_modules`, so trust covers them); the files it imports follow the same rule. A package from the repository's own `node_modules` is refused, because an agent could change it. A script tool call, like a shell command, ends after 10 minutes at most. `/tools` lists them, `/tools new` creates a shell tool, `/tools show <name>` and `/tools rm <name>` inspect and remove. Files that fail to load show under the list.
+A project script tool may import Node's built-in modules, files inside `.multifox/tools/` and packages installed there (`.multifox/tools/node_modules`, so trust covers them); the files it imports follow the same rule. A package from the repository's own `node_modules` is refused, because an agent could change it. A script tool call, like a shell command, ends after 10 minutes at most, or when you press `Esc`. A shell command is killed then; a script cannot be, so long-running scripts should obey `signal` (an `AbortSignal`): pass it to `fetch` or `child_process`, or check `signal.aborted` in loops. `/tools` lists them, `/tools new` creates a shell tool, `/tools show <name>` and `/tools rm <name>` inspect and remove. Files that fail to load show under the list.
 
 ## Subagents
 

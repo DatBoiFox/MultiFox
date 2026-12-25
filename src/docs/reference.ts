@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { commands } from "../commands";
-import { KEY_HELP } from "../commands/keys";
+import { KEY_HELP, KEY_PLACES, keysFor, type KeyHelp, type KeyPlace } from "../commands/keys";
 import { AgentDefSchema, ConfigSchema, ModeDefSchema, ProviderDefSchema } from "../config/schema";
 import { createCollabTools } from "../core/collab-tools";
 import { builtinTools } from "../providers/builtin-tools";
@@ -220,15 +220,25 @@ export function toolsReference(): string {
 }
 
 export function keybindingsReference(): string {
+  const keyTable = (keys: KeyHelp[]) =>
+    table(
+      ["Keys", "Action"],
+      keys.map((k) => [`\`${k.keys}\``, k.what]),
+    );
+
+  const places = (Object.keys(KEY_PLACES) as KeyPlace[]).filter((p) => keysFor(p).here.length);
+
   return [
     NOTE,
     "# Keybindings",
     "",
-    table(
-      ["Keys", "Action"],
-      KEY_HELP.map((k) => [`\`${k.keys}\``, k.what]),
-    ),
+    "Press `?` with an empty prompt to see the keys of the screen you are on.",
     "",
+    "## Everywhere",
+    "",
+    keyTable(KEY_HELP.filter((k) => !k.on)),
+    "",
+    ...places.flatMap((p) => [`## On the screen: ${KEY_PLACES[p]}`, "", keyTable(keysFor(p).here), ""]),
   ].join("\n");
 }
 

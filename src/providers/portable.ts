@@ -10,12 +10,19 @@ export function toJsonSchema(tool: PortableTool): Record<string, unknown> {
   return schema;
 }
 
-/** Validate args with the tool's zod shape and run it, never throwing. */
+/** What a tool call answers when the user interrupted the turn before it ran. */
+export const NOT_RUN = "Not run: the user interrupted the turn.";
+
+/** Validate args with the tool's zod shape and run it, never throwing. Aborting `signal` stops it. */
 export async function runPortable(
   tool: PortableTool,
   args: unknown,
   signal?: AbortSignal,
 ): Promise<{ output: string; isError: boolean }> {
+  if (signal?.aborted) {
+    return { output: NOT_RUN, isError: true };
+  }
+
   const parsed = z.object(tool.shape).safeParse(args ?? {});
 
   if (!parsed.success) {

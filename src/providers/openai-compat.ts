@@ -6,7 +6,7 @@ import type { PortableTool } from "../core/types";
 import { expandRecord, expandSecret } from "../config/secrets";
 import { builtinTools, OUTSIDE_APPROVED } from "./builtin-tools";
 import { guardAccess } from "./access";
-import { runPortable, toJsonSchema } from "./portable";
+import { NOT_RUN, runPortable, toJsonSchema } from "./portable";
 import { decide, denyReason, HARNESS_TOOLS } from "./policy";
 import type { SessionContext } from "../core/context-report";
 import { McpPool, LAZY_SCHEMA_CHARS, mcpCatalog, matchMcpTools } from "../mcp/client";
@@ -273,9 +273,7 @@ ${mcpCatalog(mcpTools)}`,
       for (const call of toolCalls) {
         // Every tool call needs a result in the history, or each later request is refused: calls
         // that an interrupt skipped are answered as such.
-        const result = this.abort.signal.aborted
-          ? "Not run: the user interrupted the turn."
-          : await this.runTool(call.id, call.name, call.args);
+        const result = this.abort.signal.aborted ? NOT_RUN : await this.runTool(call.id, call.name, call.args);
 
         this.messages.push({ role: "tool", tool_call_id: call.id, content: result });
       }
@@ -352,7 +350,9 @@ ${mcpCatalog(mcpTools)}`,
     const res = portable
       ? await runPortable(portable, args, this.abort.signal)
       : name.startsWith("mcp__")
-        ? await this.mcp.call(name, args).then((r) => ({ ...r, output: trimOutput(r.output, { max: 20_000 }) }))
+        ? await this.mcp
+            .call(name, args, this.abort.signal)
+            .then((r) => ({ ...r, output: trimOutput(r.output, { max: 20_000 }) }))
         : { output: `Unknown tool ${name}`, isError: true };
 
     // The model reads this in the next turn: the output may stop halfway.

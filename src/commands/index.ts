@@ -1514,6 +1514,15 @@ export const commands: Command[] = [
     },
   },
   {
+    name:        "welcome",
+    group:       "General",
+    usage:       "/welcome",
+    description: "Show the welcome page from the first start again",
+    run(_a, ctx) {
+      ctx.ui.setView({ kind: "welcome" });
+    },
+  },
+  {
     name:        "quit",
     aliases:     ["exit", "q"],
     group:       "General",

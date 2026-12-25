@@ -25,7 +25,11 @@ import { Switcher, switcherMatches, previewWidth } from "./Switcher";
 import { Picker } from "./Picker";
 import { Form, formRows } from "./Form";
 import { StatusBoard, orderAgents } from "./StatusBoard";
-import { HomeView, TasksView, HelpView, TextView } from "./Panels";
+import { HomeView, TasksView, HelpView, TextView, helpLines, helpRows } from "./Panels";
+import { KeysView, keyLines, keyRows } from "./KeysView";
+import { WelcomeView } from "./WelcomeView";
+import { markWelcomeSeen } from "./welcome-state";
+import type { KeyPlace } from "../commands/keys";
 import { ContextView, contextLines, contextRows } from "./ContextView";
 import { ManagerView, managerRows } from "./Manager";
 import { WorkspacesView } from "./Workspaces";
@@ -59,6 +63,9 @@ export interface AppProps {
 
   /** Poll provider logins and show a banner when one is about to expire. */
   watchAuth?: boolean;
+
+  /** Open the welcome page (the first start). */
+  welcome?: boolean;
   onExit: () => void;
 }
 
@@ -107,12 +114,12 @@ function keepSelected(p: { spec: PickerSpec; query: LineState; selected: number 
   return Math.max(0, at >= 0 ? at : now.findIndex((x) => x.value === was?.value));
 }
 
-export function App({ manager, version, iconMode, reload, onExit, watchAuth }: AppProps) {
+export function App({ manager, version, iconMode, reload, onExit, watchAuth, welcome }: AppProps) {
   const { exit }                  = useApp();
   const { columns, rows }         = useWindowSize();
   const [, setTick]               = useState(0);
   const [frame, setFrame]         = useState(0);
-  const [view, setViewState]      = useState<View>({ kind: "home" });
+  const [view, setViewState]      = useState<View>({ kind: welcome ? "welcome" : "home" });
   const [line, setLine]           = useState<LineState>(emptyLine);
   const [notice, setNotice]       = useState<Notice>();
   const [authAlert, setAuthAlert] = useState<{ provider: string; text: string }>();
@@ -170,6 +177,13 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
   const selectedRef  = useRef(0);
 
   selectedRef.current = selected;
+
+  // The welcome page opens by itself once.
+  useEffect(() => {
+    if (welcome) {
+      markWelcomeSeen(manager.paths.global.root);
+    }
+  }, [manager, welcome]);
 
   // Re-render on manager changes (throttled in the manager) and animate while agents work.
   useEffect(() => {
@@ -282,7 +296,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
 
   const setView = useCallback((v: View) => {
     setViewState((cur) => {
-      if (cur.kind !== "text" && cur.kind !== "help" && cur.kind !== "context") {
+      if (cur.kind !== "text" && cur.kind !== "help" && cur.kind !== "context" && cur.kind !== "keys") {
         prevView.current     = cur;
         prevSelected.current = selectedRef.current;
       }
@@ -615,13 +629,15 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     view.kind === "tasks" ||
     view.kind === "den" ||
     view.kind === "help" ||
+    view.kind === "welcome" ||
+    view.kind === "keys" ||
     view.kind === "workspaces" ||
     view.kind === "sandbox" ||
     view.kind === "context" ||
     view.kind === "text";
 
   /** Pages read from the top, where the arrows scroll instead of selecting a row. */
-  const textPage = view.kind === "text" || view.kind === "context";
+  const textPage = view.kind === "text" || view.kind === "context" || view.kind === "keys" || view.kind === "help";
 
   // The rail is where agents are picked: it opens by itself once there are agents; Ctrl+B gives it the keys or hides it.
   const railFits  = columns - RAIL_WIDTH >= 60;
@@ -1005,6 +1021,32 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     setFormValue(row.field.key, next.value, next.cursor);
   };
 
+  /** `?`: the keys of the screen in front, or back from that page. */
+  const toggleKeys = () => {
+    if (view.kind === "keys") {
+      const { back } = view;
+
+      setViewState(back.view);
+      setSelected(back.selected);
+      setScroll(back.scroll);
+
+      return setRailFocus(back.rail);
+    }
+
+    const place: KeyPlace = railKeys
+      ? "rail"
+      : view.kind === "session"
+        ? "agent"
+        : view.kind === "manage"
+          ? view.what
+          : view.kind === "help" || view.kind === "welcome"
+            ? "home"
+            : view.kind;
+
+    setView({ kind: "keys", place, back: { view, selected, scroll, rail: railKeys } });
+    setRailFocus(false);
+  };
+
   // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
   // `from`: which part of the screen a click came from. A click in a view never runs a rail action,
   // even while the rail has the keys.
@@ -1189,7 +1231,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         return notify(`Interrupted ${activeAgent.name}`, "warn");
       }
 
-      if (textPage || view.kind === "help") {
+      if (view.kind === "keys") {
+        return toggleKeys();
+      }
+
+      if (textPage) {
         setSelected(prevSelected.current);
 
         return setViewState(prevView.current);
@@ -1280,6 +1326,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       return;
     }
 
+    if (input === "?" && !key.ctrl && !key.meta && (clicked || !line.value) && !wizard) {
+      return toggleKeys();
+    }
+
     // Approvals: y / n / a on an empty prompt
     const approvalTarget = railHere
       ? manager.get(cursorRow?.agent.id ?? "")
@@ -1368,6 +1418,36 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
     if (listView && (clicked || !inputActive)) {
       if (input.startsWith("/") || input === ":") {
         return startCommand(input);
+      }
+
+      if (view.kind === "welcome") {
+        if (input === "3") {
+          return runCmd("/help modes");
+        }
+
+        if (input === "4") {
+          return toggleKeys();
+        }
+
+        if (input === "1") {
+          return setView({ kind: "den" });
+        }
+
+        if (input === "2" || key.return) {
+          setView({ kind: "home" });
+
+          return input === "2" ? runCmd("/new") : undefined;
+        }
+
+        // Someone who just starts typing a message gets the prompt of the home screen.
+        const typed = key.ctrl || key.meta ? undefined : editLine(emptyLine, input, key);
+
+        if (typed?.value.trim()) {
+          setView({ kind: "home" });
+          setLine(typed);
+        }
+
+        return;
       }
 
       const count =
@@ -1748,6 +1828,14 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       );
     }
 
+    if (view.kind === "help") {
+      return Math.max(0, helpLines(contentWidth - 2).length - helpRows(bodyHeight));
+    }
+
+    if (view.kind === "keys") {
+      return Math.max(0, keyLines(view.place, contentWidth - 2).length - keyRows(bodyHeight));
+    }
+
     if (view.kind === "context") {
       return Math.max(
         0,
@@ -1876,8 +1964,24 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
       );
 
       break;
+    case "welcome":
+      body = <WelcomeView iconMode={iconMode} press={press} />;
+      break;
+    case "keys":
+      body = (
+        <KeysView
+          place={view.place}
+          width={contentWidth - 2}
+          height={bodyHeight}
+          scroll={scroll}
+          press={press}
+          onHelp={() => runCmd("/help")}
+        />
+      );
+
+      break;
     case "help":
-      body = <HelpView fill={fill} />;
+      body = <HelpView width={contentWidth - 2} height={bodyHeight} scroll={scroll} fill={fill} press={press} />;
       break;
     case "context":
       body = (
@@ -2119,6 +2223,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth }: A
         <Text color={theme.muted}> · </Text>
         <Clickable onClick={() => press("p", { ctrl: true })}>
           <Text color={theme.muted}>^P next model</Text>
+        </Clickable>
+        <Text color={theme.muted}> · </Text>
+        <Clickable onClick={wizard || form || picker || switcher ? undefined : () => press("?")}>
+          <Text color={theme.muted}>? help</Text>
         </Clickable>
         {manager.sandbox.enabled || manager.sandbox.state !== "off" ? (
           <>

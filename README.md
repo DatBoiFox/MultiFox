@@ -132,6 +132,7 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 
 | Key | Action |
 |---|---|
+| `?` | show the keys of the screen you are on (with an empty prompt; a message cannot start by typing `?`) |
 | `Tab` / `Shift+Tab` | cycle home → each agent → status → tasks → den (in an agent's window `Shift+Tab` cycles its mode instead) |
 | `Alt+1..9`, `Alt+0` | jump to agent *n* (the number next to it in the rail) / home |
 | `Ctrl+N` / `Ctrl+W` | new agent / leave its window (the agent keeps running) |
@@ -140,7 +141,7 @@ New adapters (Codex, OpenAI Agents SDK, Microsoft Foundry, …) implement `Provi
 | `Ctrl+G` | jump to the next agent that needs you (approval, error or unread reply) |
 | `Ctrl+P` | switch the agent in the window to the next model of your recent and starred ones |
 | `Ctrl+S` / `Ctrl+T` / `Ctrl+D` | status board / task board + locks + message bus / Den (providers) |
-| `Esc` | interrupt the agent in the window, or go back |
+| `Esc` | interrupt the agent in the window and the tools it runs, or go back |
 | `PgUp` / `PgDn` | scroll the transcript |
 | `Home` / `End` | jump to the top / bottom of the transcript (with an empty prompt) |
 | `Ctrl+O` | thinking: collapsed → expanded → hidden (saved; `/thinking` also turns progress notes on or off) |

@@ -28,6 +28,8 @@ Text without a leading `/` goes to the agent in the current window. Sign in with
 
 ## Finding your way
 
+- The first start shows a short welcome page; `/welcome` opens it again.
+- `?` (with an empty prompt) shows the keys of the screen you are on.
 - `/help` lists every command and key. `/help <command>`, `/help <guide>` or `/help <question>` explains one.
 - `Tab` cycles windows, `Ctrl+B` focuses the agents rail, `Ctrl+K` finds an agent, `Ctrl+G` jumps to the one that needs you.
 - Everything is also clickable. `--no-mouse` turns the mouse off.
