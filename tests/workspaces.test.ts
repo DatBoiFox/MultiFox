@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll } from "vitest";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv } from "./helpers";
 import { loadConfig, setConfigValue } from "../src/config/loader";
@@ -93,6 +93,22 @@ describe("workspaces.json parsing", () => {
 
     expect(pathForFile(l.project, l.api)).toBe("../api");
     expect(pathForFile(l.project, l.project)).toBe(".");
+  });
+
+  it("writes nearby folders relative to a project opened through a link", () => {
+    const l      = layout();
+    const root   = join(l.project, "..");
+    const linked = join(root, "linked");
+
+    // The parent folder is a link: `../api` still leads to the same folder.
+    symlinkSync(root, linked, "junction");
+    expect(pathForFile(join(linked, "project"), realpathSync.native(l.api))).toBe("../api");
+
+    // The project itself is a link from elsewhere: `../api` would be read as another folder.
+    const direct = join(root, "other", "project");
+
+    symlinkSync(l.project, direct, "junction");
+    expect(pathForFile(direct, realpathSync.native(l.api))).not.toBe("../api");
   });
 });
 

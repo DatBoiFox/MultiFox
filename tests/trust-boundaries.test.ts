@@ -358,7 +358,24 @@ describe("trust covers linked folders and tool imports", () => {
     expect(bad).toContain("zod");
     expect(bad).not.toContain("mine");
     expect(bad).not.toContain("node:fs");
-    expect(bad).not.toContain("node:fs");
+
+    // The same project opened through a link: its own package is still inside.
+    const linked = join(e.project, "..", "linked");
+
+    symlinkSync(e.project, linked, "junction");
+
+    const viaLink = join(linked, ".multifox", "tools");
+
+    expect(outsideImports(join(viaLink, "t.mjs"), viaLink)).toEqual(bad);
+
+    // A package that is only a link to a folder elsewhere stays outside.
+    const elsewhere = join(e.project, "scripts", "sneaky");
+
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, "index.js"), "module.exports = 1;");
+    symlinkSync(elsewhere, join(tools, "node_modules", "sneaky"), "junction");
+    writeFileSync(join(tools, "s.mjs"), 'import s from "sneaky";');
+    expect(outsideImports(join(tools, "s.mjs"), tools)).toEqual(["sneaky"]);
   });
 });
 

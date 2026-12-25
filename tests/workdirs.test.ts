@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll } from "vitest";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv, fakeOpenAI } from "./helpers";
 import { loadConfig } from "../src/config/loader";
@@ -294,7 +294,9 @@ describe("Working folders in the manager", () => {
     const a = await manager.spawn({ name: "a" });
 
     manager.addWorkDir(l.api);
-    expect(a.modeNote).toContain(l.api);
+
+    // Added folders are listed by their real path (the temp folder may be a link or a short name).
+    expect(a.modeNote).toContain(realpathSync.native(l.api));
     expect(insideRoots({ cwd: l.project, extra: manager.workDirs }, join(l.api, "x"))).toBe(true);
   });
 });

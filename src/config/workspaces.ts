@@ -1,11 +1,11 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { MultiFoxPaths } from "./paths";
 import { preservingTrust } from "./trust";
 import { writeJson } from "../registry/fs-utils";
-import { isInside, isProtectedPath, toolHomes } from "../core/path-guard";
+import { isInside, isProtectedPath, realPath, toolHomes } from "../core/path-guard";
 import { resolveWorkDir } from "../core/workspace";
 
 /**
@@ -190,16 +190,21 @@ export function writeWorkspacesFile(paths: MultiFoxPaths, entries: WorkspaceEntr
 
 /**
  * How a folder is written in the file: relative to the project when it is close by (`../api`), so
- * the file works for everyone who clones the project, otherwise `~/…` or absolute.
+ * the file works for everyone who clones the project, otherwise `~/…` or absolute. Both sides are
+ * compared by their real path, because the project may be opened through a link or a Windows short
+ * name (`RUNNER~1`). A relative path is used only when it leads back to the same folder.
  */
 export function pathForFile(projectRoot: string, dir: string, home = homedir()): string {
-  const rel = relative(projectRoot, dir);
+  const real = realPath(resolve(dir)) ?? dir;
+  const rel  = relative(realPath(resolve(projectRoot)) ?? projectRoot, real);
 
   if (rel === "") {
     return ".";
   }
 
-  if (!isAbsolute(rel) && rel.split(sep).filter((p) => p === "..").length <= 2) {
+  const nearby = !isAbsolute(rel) && rel.split(sep).filter((p) => p === "..").length <= 2;
+
+  if (nearby && relative(realPath(resolve(projectRoot, rel)) ?? "", real) === "") {
     return rel.split(sep).join("/");
   }
 

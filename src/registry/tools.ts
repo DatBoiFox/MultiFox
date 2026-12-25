@@ -8,6 +8,7 @@ import type { MultiFoxPaths } from "../config/paths";
 import type { PortableTool } from "../core/types";
 import { projectTrusted, projectTrustedNow, preservingTrust } from "../config/trust";
 import { HARNESS_TOOLS } from "../providers/policy";
+import { realPath } from "../core/path-guard";
 import { formatShell } from "../providers/builtin-tools";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 import { checkItemName, readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
@@ -385,8 +386,16 @@ function packageInside(name: string, from: string, toolsRoot: string): boolean {
   }
 
   try {
-    const at  = createRequire(from).resolve(name);
-    const rel = relative(toolsRoot, at);
+    // Node answers with the real path, so the tools folder is compared by its real path too: the
+    // project may be opened through a link. A package linked in from elsewhere still counts as outside.
+    const at   = realPath(createRequire(from).resolve(name));
+    const root = realPath(resolve(toolsRoot));
+
+    if (!at || !root) {
+      return false;
+    }
+
+    const rel = relative(root, at);
 
     return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
   } catch {
