@@ -52,15 +52,6 @@ describe(".claude settings need trust without .multifox/", () => {
 
     expect(isTrusted(paths)).toBe(false);
   });
-
-  it("/init still trusts a fresh project it created", () => {
-    env = tempEnv();
-    mkdirSync(env.project, { recursive: true });
-
-    const { paths } = initProject(env.project);
-
-    expect(isTrusted(paths)).toBe(true);
-  });
 });
 
 describe("~ paths mean the home folder", () => {

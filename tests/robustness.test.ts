@@ -10,7 +10,6 @@ import { setConfigValue, loadConfig } from "../src/config/loader";
 import { resolvePaths } from "../src/config/paths";
 import { listProviders, providerProblems, saveProvider } from "../src/registry/providers";
 import { execArgs } from "../src/sandbox/docker";
-import { programOverrides } from "../src/core/worktree";
 import { approvalScope, scopeCovers } from "../src/core/approval-scope";
 import { minPermission } from "../src/providers/policy";
 import { maskSecrets } from "../src/config/secrets";
@@ -33,9 +32,8 @@ describe("conversation history stays valid", () => {
       { role: "tool", tool_call_id: "1", content: "r" },
     ] as never[];
 
-    const cut = compactionCut(msgs, 1);
-
-    expect(cut === undefined || (msgs[cut] as { role: string }).role !== "tool").toBe(true);
+    // The tail keeps the call together with its result.
+    expect(compactionCut(msgs, 1)).toBe(2);
   });
 });
 
@@ -192,14 +190,6 @@ describe("secrets out of sight", () => {
     expect(out.GIT_CONFIG_GLOBAL).toBe("/x/.gitconfig");
     expect(copilotKeeps("COPILOT_GITHUB_TOKEN")).toBe(false);
     expect(copilotKeeps("COPILOT_MODEL")).toBe(true);
-  });
-});
-
-describe("MultiFox's own git", () => {
-  it("leaves the standard Git LFS filters alone", () => {
-    expect(
-      programOverrides("local\tfilter.lfs.clean=git-lfs clean -- %f\nlocal\tfilter.lfs.process=git-lfs filter-process"),
-    ).toEqual([]);
   });
 });
 

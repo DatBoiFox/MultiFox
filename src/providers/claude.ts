@@ -152,7 +152,7 @@ const CLAUDE_TOOLS = [
  * remote agents (CronCreate writes `.claude/scheduled_tasks.json`), and MultiFox's checks cannot
  * follow what they run later.
  */
-export const CLAUDE_ALWAYS_OFF = ["CronCreate", "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup"];
+const CLAUDE_ALWAYS_OFF = ["CronCreate", "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup"];
 
 /**
  * An agent's `tools.deny` as Claude tool names. Known names get the SDK's casing, `web` expands to

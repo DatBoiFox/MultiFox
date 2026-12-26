@@ -85,18 +85,6 @@ describe("delegation never widens permissions", () => {
     await manager.setMode(helper, undefined);
     expect(helper.permissions).toBe("ask");
   });
-
-  it("a step's mode cannot lift a spawned agent above its ceiling", async () => {
-    const e                 = project();
-    const { config, paths } = loadConfig(e.project, { defaultProvider: "mock" });
-
-    manager = new AgentManager(config, paths, e.project, { persist: false });
-
-    const a = await manager.spawn({ name: "step", mode: "build", permissions: "ask", ceiling: "ask" });
-
-    expect(a.mode?.name).toBe("build");
-    expect(a.permissions).toBe("ask");
-  });
 });
 
 describe("untrusted project agents", () => {

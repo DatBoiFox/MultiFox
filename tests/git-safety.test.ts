@@ -65,6 +65,11 @@ describe("programs named by a repository's own git config", () => {
       "merge.z.driver=",
       "filter.lfs.process=",
     ]);
+
+    // The standard Git LFS filters are left alone.
+    expect(
+      programOverrides("local\tfilter.lfs.clean=git-lfs clean -- %f\nlocal\tfilter.lfs.process=git-lfs filter-process"),
+    ).toEqual([]);
   });
 
   it("do not run when MultiFox commits and merges a worktree", async () => {

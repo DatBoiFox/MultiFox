@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { render } from "ink-testing-library";
 import { tempEnv } from "./helpers";
 import { guardAccess } from "../src/providers/access";
-import { CLAUDE_ALWAYS_OFF } from "../src/providers/claude";
 import { gatedHandler } from "../src/providers/copilot";
 import { openAICompatAdapter } from "../src/providers/openai-compat";
 import { probeOpenAICompat } from "../src/usage/probes/openai-compat";
@@ -73,10 +72,6 @@ describe("Claude tools of no known kind", () => {
     expect(guardAccess("Monitor", { command: "tail -f ~/.ssh/id_rsa" }, "allow", ctx).verdict).toBe("ask");
     expect(guardAccess("Monitor", { command: "echo x > .git/hooks/pre-commit" }, "allow", ctx).verdict).toBe("ask");
     expect(guardAccess("Monitor", { command: "npm test" }, "allow", ctx).verdict).toBe("allow");
-  });
-
-  it("scheduling and remote tools are always off", () => {
-    expect(CLAUDE_ALWAYS_OFF).toEqual(expect.arrayContaining(["CronCreate", "RemoteTrigger", "ScheduleWakeup"]));
   });
 });
 

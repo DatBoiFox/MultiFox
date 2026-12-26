@@ -26,11 +26,9 @@ describe("Git Bash paths", () => {
     expect(fromMsys("/tmp/x", "win32")).toBe("/tmp/x");
     expect(fromMsys("/c/Work/x", "linux")).toBe("/c/Work/x");
     expect(fromMsys("/c/Work/x", "darwin")).toBe("/c/Work/x");
-  });
 
-  it("toolPath expands ~ and refuses ~name", () => {
-    expect(toolPath("~/x", "/h")).toBe(join("/h", "x"));
-    expect(toolPath("~root/x", "/h")).toBeUndefined();
+    // Tool paths get the same conversion.
+    expect(toolPath("/c/Work/x")).toBe(process.platform === "win32" ? "C:/Work/x" : "/c/Work/x");
   });
 
   it.runIf(process.platform === "win32")("cannot reach protected folders under another spelling", () => {

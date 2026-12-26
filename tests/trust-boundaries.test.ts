@@ -153,6 +153,9 @@ describe(".mcp.json and the Claude SDK", () => {
 
       expect(opts.projectConfigRoot).toBe(e.project);
       expect(opts.strictMcpConfig).toBe(!trusted);
+
+      // Scheduling and remote tools are always off.
+      expect(opts.disallowedTools).toEqual(expect.arrayContaining(["CronCreate", "RemoteTrigger", "ScheduleWakeup"]));
       await s.close();
     }
   });
