@@ -1,10 +1,9 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI } from "./helpers";
+import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
-import { saveProvider } from "../src/registry/providers";
 import { capResult, HELPER_RESULT_CHARS } from "../src/core/orchestrator";
 
 let env: ReturnType<typeof tempEnv> | undefined;
@@ -55,12 +54,7 @@ async function leadAndHelper(args: Record<string, unknown>, answer: string, pers
 
   const m = setup(persist);
 
-  saveProvider(m.paths, "fake", {
-    type:         "openai-compat",
-    baseURL:      server.url,
-    apiKey:       "x",
-    defaultModel: "fake-model",
-  });
+  fakeProvider(m.paths, server.url);
 
   const lead = await m.spawn({ agent: "lead", provider: "fake" });
 

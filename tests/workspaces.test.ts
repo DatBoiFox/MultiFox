@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv } from "./helpers";
@@ -15,10 +15,6 @@ import type { CommandContext, View, WizardSpec } from "../src/commands/types";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();

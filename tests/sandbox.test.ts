@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -159,10 +159,6 @@ class FakeBackend implements SandboxBackend {
 
 let env: ReturnType<typeof tempEnv> | undefined;
 const managers: AgentManager[] = [];
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   for (const m of managers.splice(0)) {

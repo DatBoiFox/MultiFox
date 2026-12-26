@@ -1,19 +1,14 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI, type ScriptedReply } from "./helpers";
+import { tempEnv, fakeOpenAI, type ScriptedReply, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
-import { saveProvider } from "../src/registry/providers";
 import { trustProject } from "../src/config/trust";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 let server: Awaited<ReturnType<typeof fakeOpenAI>> | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();
@@ -52,7 +47,7 @@ async function setup(agentFile: string, child: (body: any) => ScriptedReply, con
   const { config: cfg, paths } = loadConfig(env.project, config);
 
   manager = new AgentManager(cfg, paths, env.project);
-  saveProvider(paths, "fake", { type: "openai-compat", baseURL: server.url, apiKey: "x", defaultModel: "fake-model" });
+  fakeProvider(paths, server.url);
   trustProject(paths);
 
   return manager;

@@ -2,10 +2,9 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI } from "./helpers";
+import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
-import { saveProvider } from "../src/registry/providers";
 import { trimOutput, contextLevel, contextPercent } from "../src/core/tokens";
 import { looksLikeNewTopic } from "../src/core/topic";
 import { mcpCatalog, matchMcpTools } from "../src/mcp/client";
@@ -357,12 +356,7 @@ describe("openai-compat context handling", () => {
 
     const m = setup({ modelInfo: { "fake/fake-model": { context: 1000 } } });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 
@@ -385,12 +379,7 @@ describe("openai-compat context handling", () => {
 
     const m = setup({ modelInfo: { "fake/fake-model": { context: 400 } } });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 
@@ -428,12 +417,7 @@ describe("openai-compat context handling", () => {
 
     const m = setup({ modelInfo: { "fake/fake-model": { context: 2000 } }, limits: { compactAt: 0 } });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake", permissions: "yolo" });
 
@@ -473,12 +457,7 @@ describe("openai-compat context handling", () => {
 
     const m = setup({ modelInfo: { "fake/fake-model": { context: 2000 } }, limits: { compactAt: 0 } });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 
@@ -511,12 +490,7 @@ describe("openai-compat context handling", () => {
 
     const m = setup({ modelInfo: { "fake/fake-model": { context: 2000 } }, limits: { compactAt: 0, pruneAt: 0 } });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake", permissions: "yolo" });
 
@@ -533,12 +507,7 @@ describe("openai-compat context handling", () => {
 
     const m = setup({ modelInfo: { "fake/fake-model": { context: 400 } }, limits: { compactAt: 0 } });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 
@@ -631,12 +600,7 @@ describe("context_reset and offers", () => {
 
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 

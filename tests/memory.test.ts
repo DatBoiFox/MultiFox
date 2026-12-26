@@ -2,10 +2,9 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI } from "./helpers";
+import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
-import { saveProvider } from "../src/registry/providers";
 import { createCollabTools } from "../src/core/collab-tools";
 import { MemoryStore, MEMORY_MAX_CHARS, withNotes } from "../src/core/memory";
 
@@ -126,12 +125,7 @@ describe("shared notes between agents", () => {
 
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 

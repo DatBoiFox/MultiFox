@@ -1,7 +1,8 @@
-import { describe, it, expect, afterEach, beforeAll, vi } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdirSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv } from "./helpers";
+import { claudeQueries } from "./mocks/claude-sdk";
 import { loadConfig } from "../src/config/loader";
 import { resolvePaths } from "../src/config/paths";
 import { formatTrustReview, isTrusted, projectConfigHash, trustProject, trustReview } from "../src/config/trust";
@@ -19,29 +20,10 @@ import { listAgents } from "../src/registry/agents";
 import { listProviders, saveProvider } from "../src/registry/providers";
 import { listMcp, mcpProblems, saveMcp } from "../src/registry/mcp";
 
-const claudeQueries: Array<{ options: any }> = [];
-
-vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
-  createSdkMcpServer: (cfg: unknown) => cfg,
-  tool: (name: string, description: string, shape: unknown, handler: unknown) => ({
-    name,
-    description,
-    shape,
-    handler,
-  }),
-  query: (args: { options: any }) => {
-    claudeQueries.push(args);
-
-    return { async *[Symbol.asyncIterator]() {}, close() {}, interrupt: async () => {} };
-  },
-}));
+vi.mock("@anthropic-ai/claude-agent-sdk", () => import("./mocks/claude-sdk"));
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();

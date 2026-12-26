@@ -1,41 +1,14 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdirSync } from "node:fs";
 import { tempEnv } from "./helpers";
+import { claudeQueries } from "./mocks/claude-sdk";
+import { copilotSessions } from "./mocks/copilot-sdk";
 import { claudeDisallowed } from "../src/providers/claude";
 import { copilotRepoOptions } from "../src/providers/copilot";
 import type { ProviderContext } from "../src/providers/provider";
 
-const claudeQueries: Array<{ options: any }> = [];
-
-vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
-  createSdkMcpServer: (cfg: unknown) => cfg,
-  tool: (name: string, description: string, shape: unknown, handler: unknown) => ({
-    name,
-    description,
-    shape,
-    handler,
-  }),
-  query: (args: { options: any }) => {
-    claudeQueries.push(args);
-
-    return { async *[Symbol.asyncIterator]() {}, close() {}, interrupt: async () => {} };
-  },
-}));
-
-const copilotSessions: any[] = [];
-
-vi.mock("@github/copilot-sdk", () => ({
-  defineTool: (name: string, cfg: object) => ({ name, ...cfg }),
-  approveAll: () => ({ kind: "approve-once" }),
-  CopilotClient: class {
-    async start() {}
-    async createSession(cfg: object) {
-      copilotSessions.push(cfg);
-
-      return { on: () => () => {}, send: async () => {}, disconnect: async () => {} };
-    }
-  },
-}));
+vi.mock("@anthropic-ai/claude-agent-sdk", () => import("./mocks/claude-sdk"));
+vi.mock("@github/copilot-sdk", () => import("./mocks/copilot-sdk"));
 
 let env: ReturnType<typeof tempEnv> | undefined;
 

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fakeOpenAI, tempEnv } from "./helpers";
+import { fakeOpenAI, tempEnv, fakeProvider } from "./helpers";
+import { copilotSessions } from "./mocks/copilot-sdk";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
 import { createCollabTools } from "../src/core/collab-tools";
@@ -10,7 +11,6 @@ import type { PortableTool } from "../src/core/types";
 import { McpPool } from "../src/mcp/client";
 import { NOT_RUN, runPortable } from "../src/providers/portable";
 import type { ProviderContext, ProviderSession } from "../src/providers/provider";
-import { saveProvider } from "../src/registry/providers";
 import { buildCustomTools } from "../src/registry/tools";
 import type { SandboxProcess } from "../src/sandbox/backend";
 import { localToolHost, SandboxToolHost, type ToolHost } from "../src/sandbox/tool-host";
@@ -20,7 +20,6 @@ const claudeQueries: Array<{ options: any }> = [];
 
 /** What the fake Claude Code sends, once `ready` resolves. */
 let claudeSays: { ready: Promise<void>; messages: any[] } | undefined;
-const copilotSessions: any[] = [];
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   createSdkMcpServer: (cfg: unknown) => cfg,
@@ -44,18 +43,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   },
 }));
 
-vi.mock("@github/copilot-sdk", () => ({
-  defineTool: (name: string, cfg: object) => ({ name, ...cfg }),
-  approveAll: () => ({ kind: "approve-once" }),
-  CopilotClient: class {
-    async start() {}
-    async createSession(cfg: object) {
-      copilotSessions.push(cfg);
-
-      return { on: () => () => {}, send: async () => {}, abort: async () => {}, disconnect: async () => {} };
-    }
-  },
-}));
+vi.mock("@github/copilot-sdk", () => import("./mocks/copilot-sdk"));
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
@@ -356,7 +344,7 @@ describe("interrupting an agent that waits for another", () => {
     }));
 
     manager = new AgentManager(config, paths, dir, { persist: false });
-    saveProvider(paths, "fake", { type: "openai-compat", baseURL: server.url, apiKey: "x", defaultModel: "m" });
+    fakeProvider(paths, server.url, { defaultModel: "m" });
 
     const lead = await manager.spawn({ agent: "lead", provider: "fake" });
 

@@ -1,21 +1,16 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI, lastMessage } from "./helpers";
+import { tempEnv, fakeOpenAI, lastMessage, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
 import { ModelCatalog, describeModel, formatContext, splitRef } from "../src/core/model-catalog";
 import { buildHandoff } from "../src/core/handoff";
-import { saveProvider } from "../src/registry/providers";
 import type { TranscriptEntry } from "../src/core/types";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 let server: Awaited<ReturnType<typeof fakeOpenAI>> | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();
@@ -236,12 +231,7 @@ describe("switchModel", () => {
 
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "mock", name: "alpha" });
 
@@ -271,12 +261,7 @@ describe("switchModel", () => {
   it("refuses to change provider while the agent is working", async () => {
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      "http://127.0.0.1:1/v1",
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, "http://127.0.0.1:1/v1");
 
     const a = await m.spawn({ agent: "mock", name: "alpha" });
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeAll, vi } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { saveSkill } from "../src/registry/skills";
 import { join } from "node:path";
@@ -68,10 +68,6 @@ const see = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 
 const DOUBLE_CLICK_MS = 10_000;
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   cleanup();

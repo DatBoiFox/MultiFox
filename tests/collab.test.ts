@@ -1,8 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { simpleGit } from "simple-git";
-import { tempEnv } from "./helpers";
+import { tempEnv, repo } from "./helpers";
 import { MessageBus } from "../src/core/event-bus";
 import { TaskBoard } from "../src/core/task-board";
 import { AgentManager } from "../src/core/agent-manager";
@@ -123,16 +122,7 @@ describe("tool policy", () => {
 describe("git worktrees", () => {
   it("creates an isolated branch per agent and merges it back", async () => {
     env = tempEnv();
-    mkdirSync(env.project, { recursive: true });
-
-    const git = simpleGit(env.project);
-
-    await git.init();
-    await git.addConfig("user.email", "fox@example.com");
-    await git.addConfig("user.name", "Fox");
-    writeFileSync(join(env.project, "README.md"), "hello\n");
-    await git.add(".");
-    await git.commit("init");
+    await repo(env.project);
 
     const wt = await createWorktree(env.project, join(env.project, ".multifox", "worktrees"), "coder", "abc");
 

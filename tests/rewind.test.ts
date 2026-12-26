@@ -1,10 +1,9 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI } from "./helpers";
+import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
-import { saveProvider } from "../src/registry/providers";
 import { parseTurn, pickTurn, preview, turnsOf } from "../src/core/rewind";
 import { runCommand } from "../src/commands";
 import type { CommandContext } from "../src/commands/types";
@@ -83,12 +82,7 @@ describe("rewind and branch", () => {
 
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     return m;
   };
@@ -268,13 +262,7 @@ describe("helper context budgets", () => {
 
   const withServer = async (m: AgentManager) => {
     server = await fakeOpenAI(() => ({ text: "ok" }));
-
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
   };
 
   it("gives helpers half the window by default and leaves leads alone", async () => {
@@ -332,12 +320,7 @@ describe("helper context budgets", () => {
 
     const m = setup({ pruneAt: 0 });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const helper = await m.spawn({ agent: "fake", name: "worker", role: "helper" });
 

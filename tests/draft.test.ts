@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { tempEnv } from "./helpers";
 import { loadConfig, initProject } from "../src/config/loader";
@@ -12,10 +12,6 @@ import { askModel, draftAgent, draftSkill, draftTool, unfence, type Drafter } fr
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();

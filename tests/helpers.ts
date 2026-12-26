@@ -1,8 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { simpleGit } from "simple-git";
+import type { MultiFoxPaths } from "../src/config/paths";
+import type { ProviderDef } from "../src/config/schema";
+import { saveProvider } from "../src/registry/providers";
 
 /** Isolated project dir + MULTIFOX_HOME for a test. */
 export function tempEnv(): { project: string; home: string; cleanup: () => void } {
@@ -122,4 +126,31 @@ export function lastMessage(body: any): string {
   const m = body.messages.at(-1);
 
   return typeof m.content === "string" ? m.content : JSON.stringify(m.content);
+}
+
+/** Save a provider named "fake" that talks to a `fakeOpenAI` server at `url`. */
+export function fakeProvider(paths: MultiFoxPaths, url: string, more: Partial<ProviderDef> = {}): void {
+  saveProvider(paths, "fake", {
+    type:         "openai-compat",
+    baseURL:      url,
+    apiKey:       "x",
+    defaultModel: "fake-model",
+    ...more,
+  });
+}
+
+/** A git repository in `dir` with one commit (README.md). */
+export async function repo(dir: string) {
+  mkdirSync(dir, { recursive: true });
+
+  const git = simpleGit(dir);
+
+  await git.init();
+  await git.addConfig("user.email", "fox@example.com");
+  await git.addConfig("user.name", "Fox");
+  writeFileSync(join(dir, "README.md"), "hello\n");
+  await git.add(".");
+  await git.commit("init");
+
+  return git;
 }

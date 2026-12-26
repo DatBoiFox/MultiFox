@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { simpleGit } from "simple-git";
-import { tempEnv } from "./helpers";
+import { repo, tempEnv } from "./helpers";
 import { createWorktree, mergeWorktree, programOverrides, repoProgramKeys } from "../src/core/worktree";
 import { GitGuard, hooksPathIn } from "../src/sandbox/git-guard";
 
@@ -17,21 +17,6 @@ afterEach(() => {
 /** Plain git: simple-git refuses to set keys that name a program, which is what these tests need. */
 function setConfig(dir: string, key: string, value: string): void {
   execFileSync("git", ["config", key, value], { cwd: dir });
-}
-
-async function repo(dir: string) {
-  mkdirSync(dir, { recursive: true });
-
-  const git = simpleGit(dir);
-
-  await git.init();
-  await git.addConfig("user.email", "fox@example.com");
-  await git.addConfig("user.name", "Fox");
-  writeFileSync(join(dir, "README.md"), "hello\n");
-  await git.add(".");
-  await git.commit("init");
-
-  return git;
 }
 
 describe("programs named by a repository's own git config", () => {

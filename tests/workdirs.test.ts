@@ -1,7 +1,7 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI } from "./helpers";
+import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
 import { approvalScope } from "../src/core/approval-scope";
@@ -10,15 +10,10 @@ import { argsReachOutside, commandReachesOutside, insideRoots } from "../src/cor
 import { guardAccess } from "../src/providers/access";
 import { builtinTools, OUTSIDE_APPROVED } from "../src/providers/builtin-tools";
 import { runPortable } from "../src/providers/portable";
-import { saveProvider } from "../src/registry/providers";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 let server: Awaited<ReturnType<typeof fakeOpenAI>> | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();
@@ -260,7 +255,7 @@ describe("Working folders in the manager", () => {
     const { config, paths } = loadConfig(l.project, { permissions: "yolo" });
 
     manager = new AgentManager(config, paths, l.project, { persist: false });
-    saveProvider(manager.paths, "fake", { type: "openai-compat", baseURL: server.url, apiKey: "x", defaultModel: "m" });
+    fakeProvider(manager.paths, server.url, { defaultModel: "m" });
 
     const a = await manager.spawn({ provider: "fake", name: "a" });
     const asked: Array<{ outside?: string; scope?: unknown }> = [];

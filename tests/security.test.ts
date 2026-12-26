@@ -1,7 +1,7 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, writeFileSync, symlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI } from "./helpers";
+import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { loadConfig, initProject } from "../src/config/loader";
 import { resolvePaths } from "../src/config/paths";
 import { isTrusted, trustProject } from "../src/config/trust";
@@ -16,10 +16,6 @@ import { runPortable } from "../src/providers/portable";
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 let server: Awaited<ReturnType<typeof fakeOpenAI>> | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();
@@ -175,7 +171,7 @@ describe("workspace containment", () => {
     const { config, paths } = loadConfig(env.project);
 
     manager = new AgentManager(config, paths, env.project);
-    saveProvider(paths, "fake", { type: "openai-compat", baseURL: server.url, apiKey: "x", defaultModel: "m" });
+    fakeProvider(paths, server.url, { defaultModel: "m" });
 
     const asked: string[] = [];
 

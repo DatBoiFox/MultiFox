@@ -1,11 +1,10 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { resolve } from "node:path";
-import { tempEnv, fakeOpenAI } from "./helpers";
+import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { initProject, loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
 import { contextReport, type ContextReport } from "../src/core/context-report";
 import { saveMcp } from "../src/registry/mcp";
-import { saveProvider } from "../src/registry/providers";
 import { contextCells, contextLines } from "../src/tui/ContextView";
 
 const ECHO = resolve(__dirname, "fixtures/echo-mcp-server.mjs");
@@ -47,13 +46,7 @@ describe("/context", () => {
 
     saveMcp(m.paths, "echo", { command: process.execPath, args: [ECHO] });
     saveMcp(m.paths, "gone", { command: "mfox-no-such-program" });
-
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 

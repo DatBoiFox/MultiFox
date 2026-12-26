@@ -1,19 +1,14 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI, lastMessage } from "./helpers";
+import { tempEnv, fakeOpenAI, lastMessage, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
-import { saveProvider } from "../src/registry/providers";
 import { resolvePaths } from "../src/config/paths";
 
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 let server: Awaited<ReturnType<typeof fakeOpenAI>> | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();
@@ -107,12 +102,7 @@ describe("BYOM (OpenAI-compatible) agent loop", () => {
 
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 
@@ -142,13 +132,7 @@ describe("BYOM (OpenAI-compatible) agent loop", () => {
 
     const m = setup({ permissions: "yolo" });
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
-
+    fakeProvider(m.paths, server.url);
     m.locks.acquire("a.txt", "someone-else", env!.project);
 
     const a = await m.spawn({ agent: "fake" });
@@ -181,12 +165,7 @@ describe("BYOM (OpenAI-compatible) agent loop", () => {
       'const fs = require("fs"); fs.writeFileSync("started", ""); setTimeout(() => fs.writeFileSync("finished", ""), 5000);',
     );
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "fake" });
 
@@ -234,12 +213,7 @@ describe("BYOM (OpenAI-compatible) agent loop", () => {
     const m     = setup();
     const paths = resolvePaths(env!.project);
 
-    saveProvider(paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(paths, server.url);
 
     const lead = await m.spawn({ agent: "lead", provider: "fake" });
 

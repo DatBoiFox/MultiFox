@@ -1,8 +1,9 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { simpleGit } from "simple-git";
-import { tempEnv } from "./helpers";
+import { tempEnv, repo } from "./helpers";
+import { claudeQueries } from "./mocks/claude-sdk";
+import { copilotSessions } from "./mocks/copilot-sdk";
 import { resolvePaths } from "../src/config/paths";
 import { projectKey, trustProject } from "../src/config/trust";
 import { createHash } from "node:crypto";
@@ -18,37 +19,8 @@ import type { ProviderContext } from "../src/providers/provider";
 import type { PortableTool } from "../src/core/types";
 
 // ── SDK mocks: capture what the adapters hand to the Claude and Copilot SDKs ──
-const claudeQueries: Array<{ options: any }> = [];
-
-vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
-  createSdkMcpServer: (cfg: unknown) => cfg,
-  tool: (name: string, description: string, shape: unknown, handler: unknown) => ({
-    name,
-    description,
-    shape,
-    handler,
-  }),
-  query: (args: { options: any }) => {
-    claudeQueries.push(args);
-
-    return { async *[Symbol.asyncIterator]() {}, close() {}, interrupt: async () => {} };
-  },
-}));
-
-const copilotSessions: any[] = [];
-
-vi.mock("@github/copilot-sdk", () => ({
-  defineTool: (name: string, cfg: object) => ({ name, ...cfg }),
-  approveAll: () => ({ kind: "approve-once" }),
-  CopilotClient: class {
-    async start() {}
-    async createSession(cfg: object) {
-      copilotSessions.push(cfg);
-
-      return { on: () => () => {}, send: async () => {}, disconnect: async () => {} };
-    }
-  },
-}));
+vi.mock("@anthropic-ai/claude-agent-sdk", () => import("./mocks/claude-sdk"));
+vi.mock("@github/copilot-sdk", () => import("./mocks/copilot-sdk"));
 
 let env: ReturnType<typeof tempEnv> | undefined;
 
@@ -181,16 +153,7 @@ describe("protected config folders", () => {
 
   it("worktree create and merge do not run planted git hooks", async () => {
     env = tempEnv();
-    mkdirSync(env.project, { recursive: true });
-
-    const git = simpleGit(env.project);
-
-    await git.init();
-    await git.addConfig("user.email", "fox@example.com");
-    await git.addConfig("user.name", "Fox");
-    writeFileSync(join(env.project, "README.md"), "hello\n");
-    await git.add(".");
-    await git.commit("init");
+    await repo(env.project);
 
     const marker = join(env.project, "..", "hook-ran.txt").replace(/\\/g, "/");
 

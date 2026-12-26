@@ -1,10 +1,9 @@
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempEnv, fakeOpenAI, lastMessage } from "./helpers";
+import { tempEnv, fakeOpenAI, lastMessage, fakeProvider } from "./helpers";
 import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
-import { saveProvider } from "../src/registry/providers";
 import {
   BUILTIN_MODES,
   getMode,
@@ -21,10 +20,6 @@ import { trustProject } from "../src/config/trust";
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 let server: Awaited<ReturnType<typeof fakeOpenAI>> | undefined;
-
-beforeAll(() => {
-  process.env.MULTIFOX_MOCK_SPEED = "5";
-});
 
 afterEach(async () => {
   await manager?.shutdown();
@@ -178,12 +173,7 @@ describe("modes in a running agent", () => {
 
     const m = setup(config);
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     return m.spawn({ agent: "fake", ...opts });
   }
@@ -262,13 +252,7 @@ describe("modes in a running agent", () => {
         "---\ntools: { deny: [bash] }\neditFiles: '\\.md$'\npermissions: auto-edits\n---\nOnly documentation.",
       );
 
-      saveProvider(m.paths, "fake", {
-        type:         "openai-compat",
-        baseURL:      server.url,
-        apiKey:       "x",
-        defaultModel: "fake-model",
-      });
-
+      fakeProvider(m.paths, server.url);
       trustProject(m.paths); // the mode file was written outside MultiFox
 
       return m.spawn({ agent: "fake", mode: "docs" });
@@ -299,12 +283,7 @@ describe("modes in a running agent", () => {
 
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-    });
+    fakeProvider(m.paths, server.url);
 
     const a = await m.spawn({ agent: "reviewer", provider: "fake", mode: "review" });
 
@@ -321,14 +300,7 @@ describe("modes in a running agent", () => {
 
     const m = setup();
 
-    saveProvider(m.paths, "fake", {
-      type:         "openai-compat",
-      baseURL:      server.url,
-      apiKey:       "x",
-      defaultModel: "fake-model",
-      models:       ["fake-model", "big-model"],
-    });
-
+    fakeProvider(m.paths, server.url, { models: ["fake-model", "big-model"] });
     modeFile("deep", "---\nmodel: fake/big-model\n---\nThink hard.");
     writeFileSync(join(env!.project, ".multifox", "agents.yaml"), "");
     mkdirSync(join(env!.project, ".multifox", "agents"), { recursive: true });

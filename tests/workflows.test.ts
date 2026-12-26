@@ -322,7 +322,6 @@ describe("drafting", () => {
 
 describe("with real agents", () => {
   it("runs a workflow through the manager on the mock provider", async () => {
-    process.env.MULTIFOX_MOCK_SPEED = "5";
     env = tempEnv();
 
     const dir = join(env.project, ".multifox");
