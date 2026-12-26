@@ -11,12 +11,16 @@ export type AgentState =
   | "error"
   | "stopped";
 
-export type AgentRole = "lead" | "helper" | "solo";
-export type PermissionMode = "ask" | "auto-edits" | "yolo";
-type WorkspaceMode = "shared" | "worktree" | "path";
+export const AGENT_ROLES = ["lead", "helper", "solo"] as const;
+export const PERMISSION_MODES = ["ask", "auto-edits", "yolo"] as const;
+export const WORKSPACE_MODES = ["shared", "worktree", "path"] as const;
+export const TASK_STATUSES = ["open", "claimed", "in_progress", "done", "failed"] as const;
 
-interface WorkspaceSpec {
-  mode: WorkspaceMode;
+export type AgentRole = (typeof AGENT_ROLES)[number];
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+export interface WorkspaceSpec {
+  mode: (typeof WORKSPACE_MODES)[number];
   path?: string;
 }
 
@@ -87,7 +91,7 @@ export interface Task {
   description?: string;
   owner?: string; // agent id
   createdBy?: string;
-  status: "open" | "claimed" | "in_progress" | "done" | "failed";
+  status: (typeof TASK_STATUSES)[number];
   progress: number; // 0..100
   result?: string;
   createdAt: number;

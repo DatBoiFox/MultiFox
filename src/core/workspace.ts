@@ -357,7 +357,7 @@ export function commandTouchesReadOnly(command: string, w: WorkRoots & { project
     words.add(m[1]!);
   }
 
-  for (const word of command.split(new RegExp(`[${STOP}]+`))) {
+  for (const word of command.split(WORD_SPLIT)) {
     // Flags (`-rf`, `--force`) and words without a letter or a dot are not paths.
     if (word && !word.startsWith("-") && /[\w.]/.test(word)) {
       words.add(word);

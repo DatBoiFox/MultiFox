@@ -1,6 +1,6 @@
 import { ProviderDefSchema, type ProviderDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { isSafeKey, readYaml, writeYaml } from "./fs-utils";
+import { isSafeKey, ITEM_NAME_RE, readYaml, writeYaml } from "./fs-utils";
 import { preservingTrust, projectSecretId, projectTrusted } from "../config/trust";
 import {
   forgetProviderKey,
@@ -42,8 +42,6 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderDef> = {
   },
   mock: { type: "mock", defaultModel: "mock-fox-1" },
 };
-
-const PROVIDER_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Claude and Copilot connect by signing in; the rest by URL and key. */
 export function signsIn(type: string): boolean {
@@ -186,7 +184,7 @@ export function listProviders(paths: MultiFoxPaths): ScopedProvider[] {
  * written. The file is owner-only.
  */
 export function saveProvider(paths: MultiFoxPaths, name: string, def: ProviderDef, scope: Scope = "global"): string {
-  if (!PROVIDER_NAME_RE.test(name) || !isSafeKey(name)) {
+  if (!ITEM_NAME_RE.test(name) || !isSafeKey(name)) {
     throw new Error(`Invalid provider name '${name}': use 1-64 letters, digits, - and _`);
   }
 

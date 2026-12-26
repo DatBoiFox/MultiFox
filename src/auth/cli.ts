@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { findOnPath, spawnPlan } from "../core/which";
+import { sanitizeTerminal } from "../core/sanitize";
 import type { LoginHooks } from "./types";
 
 /**
@@ -42,11 +43,8 @@ export const runCli: CliRun = (name, args, hooks, opts = {}) =>
     });
 
     const onData = (buf: Buffer) => {
-      // eslint-disable-next-line no-control-regex
-      for (const line of buf
-        .toString("utf8")
-        .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
-        .split(/\r?\n/)) {
+      // The CLI's output is shown as notices: no escape sequences or control characters.
+      for (const line of sanitizeTerminal(buf.toString("utf8"), { keepSgr: false }).split("\n")) {
         if (line.trim()) {
           hooks.say(line.trim());
         }

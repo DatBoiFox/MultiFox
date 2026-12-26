@@ -1,5 +1,5 @@
 import type { Command, CommandContext } from "./types";
-import { AGENT_NAME_RE } from "../config/schema";
+import { SHORT_NAME_RE } from "../config/schema";
 import { parseTurn, preview, turnsOf } from "../core/rewind";
 
 /** The agent named by `ref`, or the one on screen; throws when there is none. */
@@ -91,7 +91,7 @@ export const branchCommand: Command = {
   async run({ positional, flags }, ctx) {
     const name = typeof flags.name === "string" ? flags.name : undefined;
 
-    if (name !== undefined && !AGENT_NAME_RE.test(name)) {
+    if (name !== undefined && !SHORT_NAME_RE.test(name)) {
       throw new Error(`Invalid agent name '${name}': use 1-40 letters, digits, - and _`);
     }
 

@@ -2,7 +2,7 @@
 
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
-import { listSkills, renderSkills } from "../registry/skills";
+import { renderSkills } from "../registry/skills";
 import { estimateTokens } from "./tokens";
 
 /** One kind of content, e.g. the system prompt or the tool results. */
@@ -104,13 +104,10 @@ export async function contextReport(
   agent: AgentRuntime,
   waitMs = ANSWER_MS,
 ): Promise<ContextReport> {
-  const info  = await askSession(agent, waitMs);
-  const snap  = agent.snapshot();
-  const lists = [...(info.lists ?? [])];
-
-  const skills = listSkills(manager.paths).filter(
-    (s) => agent.spec.skills.includes(s.name) || agent.spec.skills.includes("*"),
-  );
+  const info   = await askSession(agent, waitMs);
+  const snap   = agent.snapshot();
+  const lists  = [...(info.lists ?? [])];
+  const skills = manager.agentSkills(agent);
 
   if (skills.length) {
     lists.push({

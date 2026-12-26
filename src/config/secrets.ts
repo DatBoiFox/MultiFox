@@ -1,5 +1,4 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { globalHome } from "./paths";
 import { SecretStore } from "../auth/store";
 
 /**
@@ -31,7 +30,7 @@ let backend: SecretBackend | undefined;
 
 function secrets(): SecretBackend {
   if (!backend) {
-    const s = new SecretStore(process.env.MULTIFOX_HOME ?? join(homedir(), ".multifox"));
+    const s = new SecretStore(globalHome());
 
     backend = {
       get:    (ref) => s.getSync(ref),
@@ -143,8 +142,8 @@ export function mask(value: string | undefined): string {
   return value.length <= 8 ? "****" : `${value.slice(0, 4)}…${value.slice(-4)}`;
 }
 
-/** Keys whose values are credentials (api keys, tokens, passwords, auth headers). */
-const CREDENTIAL_KEY = /(key|token|secret|passw|pwd|credential|auth|cookie|session|bearer)/i;
+/** Keys whose values are credentials (api keys, tokens, passwords, auth headers, private keys). */
+export const CREDENTIAL_KEY = /(key|token|secret|passw|pwd|credential|auth|cookie|session|bearer|private)/i;
 
 /**
  * A copy of a config entry for display: every literal value under a credential-like key (`apiKey`,

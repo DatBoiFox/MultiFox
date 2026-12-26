@@ -4,12 +4,10 @@ import YAML from "yaml";
 import { splitFrontmatter, zodIssues } from "./frontmatter";
 import { SkillFrontmatterSchema, type SkillDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { readText, writeText, existsSync } from "./fs-utils";
+import { checkItemName, ITEM_NAME_RE, readText, writeText, existsSync } from "./fs-utils";
 import type { Scope } from "./agents";
 import { BUILTIN_SKILLS } from "./builtin-skills";
 import { preservingTrust, projectTrusted } from "../config/trust";
-
-const SKILL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Parse a SKILL.md: YAML frontmatter between --- fences, then markdown body. */
 export function parseSkill(
@@ -30,13 +28,6 @@ function isDir(p: string): boolean {
     return statSync(p).isDirectory();
   } catch {
     return false;
-  }
-}
-
-/** Skill names become folder names: refuse anything that could climb out (`..`, separators). */
-function checkName(name: string): void {
-  if (!SKILL_NAME_RE.test(name)) {
-    throw new Error(`Invalid skill name '${name}': use 1-64 letters, digits, - and _`);
   }
 }
 
@@ -75,7 +66,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
       out.problems.push(`${scope} skill ${entry}: no description (the agent cannot tell when to use it)`);
     }
 
-    if (!SKILL_NAME_RE.test(skill.name)) {
+    if (!ITEM_NAME_RE.test(skill.name)) {
       out.problems.push(`${scope} skill ${entry}: name '${skill.name}' must be 1-64 letters, digits, - and _`);
 
       continue;
@@ -132,7 +123,7 @@ export function saveSkill(
   skill: { name: string; description: string; body: string },
   scope: Scope = "project",
 ): string {
-  checkName(skill.name);
+  checkItemName("skill", skill.name);
 
   const root = scope === "global" ? paths.global.skills : paths.project.skills;
   const file = join(root, skill.name, "SKILL.md");
@@ -149,7 +140,7 @@ export function saveSkill(
 }
 
 export function removeSkill(paths: MultiFoxPaths, name: string, scope: Scope = "project"): boolean {
-  checkName(name);
+  checkItemName("skill", name);
 
   const dir = join(scope === "global" ? paths.global.skills : paths.project.skills, name);
 

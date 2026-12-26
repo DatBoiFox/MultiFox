@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { pathKey, type MultiFoxPaths } from "./paths";
-import { readJson, readText, writeJson, existsSync } from "../registry/fs-utils";
+import { readJson, readText, sha256Hex, writeJson, existsSync } from "../registry/fs-utils";
 import { sanitizeTerminal } from "../core/sanitize";
 
 /**
@@ -120,7 +120,7 @@ function contentsOf(file: string): { sha: string; text?: string } | undefined {
   if (size <= SHOW_LIMIT) {
     const text = readText(file);
 
-    return text === undefined ? undefined : { sha: sha(text), text };
+    return text === undefined ? undefined : { sha: sha256Hex(text), text };
   }
 
   // Hashed in chunks: a huge file still counts, it is just not shown.
@@ -190,10 +190,6 @@ function sensitiveFiles(paths: MultiFoxPaths): string[] {
 /** The name a file is hashed and shown under: relative to .multifox/ (with a leading separator) or to the project. */
 function relName(paths: MultiFoxPaths, f: string): string {
   return f.startsWith(paths.project.root) ? f.slice(paths.project.root.length) : relative(paths.project.root, f);
-}
-
-function sha(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
 }
 
 /**
@@ -291,7 +287,7 @@ export function projectKey(paths: MultiFoxPaths): string {
 
 /** Short id of the project for the names of its stored secrets (`provider:<name>@<id>`). */
 export function projectSecretId(paths: MultiFoxPaths): string {
-  return sha(key(paths)).slice(0, 12);
+  return sha256Hex(key(paths)).slice(0, 12);
 }
 
 export function trustProject(paths: MultiFoxPaths): void {

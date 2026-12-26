@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
-import type { Task } from "./types";
+import { TASK_STATUSES, type Task } from "./types";
 import { z } from "zod";
 import { readJson, writeJson } from "../registry/fs-utils";
 import { cleanLabel } from "./sanitize";
@@ -11,7 +11,7 @@ const TaskSchema = z.object({
   description: z.string().optional(),
   owner:       z.string().optional(),
   createdBy:   z.string().optional(),
-  status:      z.enum(["open", "claimed", "in_progress", "done", "failed"]),
+  status:      z.enum(TASK_STATUSES),
   progress:    z.number().min(0).max(100),
   result:      z.string().optional(),
   createdAt:   z.number(),

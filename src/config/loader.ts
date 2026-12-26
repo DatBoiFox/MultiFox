@@ -5,6 +5,7 @@ import { resolvePaths, type MultiFoxPaths } from "./paths";
 import { deepMerge, isSafeKey, readYaml, ensureDir, existsSync, readText, writeText } from "../registry/fs-utils";
 import { join } from "node:path";
 import YAML from "yaml";
+import { zodIssues } from "../registry/frontmatter";
 import { hasTrustFiles, isTrusted, preservingTrust, trustProject } from "./trust";
 
 export interface LoadedConfig {
@@ -126,18 +127,13 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
     const without = ConfigSchema.safeParse(deepMerge(deepMerge({}, globalRaw), overrides));
 
     if (without.success) {
-      problems.push(
-        `Project config ignored (${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")})`,
-      );
-
+      problems.push(`Project config ignored (${zodIssues(parsed.error.issues, "config")})`);
       parsed = without;
     }
   }
 
   if (!parsed.success) {
-    throw new Error(
-      `Invalid MultiFox config: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-    );
+    throw new Error(`Invalid MultiFox config: ${zodIssues(parsed.error.issues, "config")}`);
   }
 
   return { config: parsed.data, paths, ...(problems.length ? { problems } : {}) };
@@ -181,7 +177,7 @@ export function setConfigValue(
   const parsed = ConfigSchema.safeParse(doc.toJS() ?? {});
 
   if (!parsed.success) {
-    throw new Error(`Not saved: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+    throw new Error(`Not saved: ${zodIssues(parsed.error.issues, "config")}`);
   }
 
   const write = () => {

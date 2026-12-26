@@ -3,7 +3,8 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { ModeDefSchema, type ModeDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { checkItemName, readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
+import { checkItemName, readText, writeText, existsSync } from "./fs-utils";
+import { splitFrontmatter, zodIssues } from "./frontmatter";
 import { preservingTrust, projectTrusted } from "../config/trust";
 import type { Scope } from "./agents";
 
@@ -70,27 +71,20 @@ export const MODE_CYCLE = ["plan", "build", "guided", "review", "research"];
 
 /** Parse a mode file: YAML frontmatter between --- fences, then the prompt as the body. */
 export function parseMode(text: string, fallbackName: string): { mode?: ModeDef; error?: string } {
-  const m         = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
-  let fm: unknown = {};
+  const fm = splitFrontmatter(text);
 
-  try {
-    fm = m ? (stripUnsafeKeys(YAML.parse(m[1]!)) ?? {}) : {};
-  } catch (e) {
-    return { error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
+  if (fm.error) {
+    return { error: fm.error };
   }
 
-  if (typeof fm !== "object" || Array.isArray(fm)) {
-    return { error: "frontmatter must be a mapping" };
-  }
-
-  const raw = fm as Record<string, unknown>;
+  const raw  = fm.data;
+  const body = fm.body;
 
   // `prompt:` in the frontmatter is fine for short ones; the body wins when present.
-  const body   = (m ? m[2]! : text).trim();
   const parsed = ModeDefSchema.safeParse({ ...raw, name: raw.name ?? fallbackName, prompt: body || raw.prompt || "" });
 
   if (!parsed.success) {
-    return { error: parsed.error.issues.map((i) => `${i.path.join(".") || "mode"}: ${i.message}`).join("; ") };
+    return { error: zodIssues(parsed.error.issues, "mode") };
   }
 
   if (parsed.data.editFiles) {

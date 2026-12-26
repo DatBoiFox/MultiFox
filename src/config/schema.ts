@@ -1,37 +1,32 @@
 import { z } from "zod";
+import { AGENT_ROLES, PERMISSION_MODES, WORKSPACE_MODES, type WorkspaceSpec } from "../core/types";
+import { COMPACT_AT, PRUNE_AT } from "../core/tokens";
 
-const PermissionModeSchema = z.enum(["ask", "auto-edits", "yolo"]);
+export const PermissionModeSchema = z.enum(PERMISSION_MODES);
+
+/** A workspace written as `shared`, `worktree` or `path:<dir>` (anything else stays as given). */
+export function parseWorkspace(w: string): WorkspaceSpec {
+  return w.startsWith("path:") ? { mode: "path", path: w.slice(5) } : { mode: w as WorkspaceSpec["mode"] };
+}
 
 const WorkspaceSchema = z
   .union([
     z.enum(["shared", "worktree"]),
     z.string().regex(/^path:.+/),
-    z.object({ mode: z.enum(["shared", "worktree", "path"]), path: z.string().optional() }),
+    z.object({ mode: z.enum(WORKSPACE_MODES), path: z.string().optional() }),
   ])
-  .transform((w) => {
-    if (typeof w === "object") {
-      return w;
-    }
+  .transform((w) => (typeof w === "object" ? w : parseWorkspace(w)));
 
-    if (w.startsWith("path:")) {
-      return { mode: "path" as const, path: w.slice(5) };
-    }
-
-    return { mode: w as "shared" | "worktree" };
-  });
+/** "a, b" as ["a", "b"]: the comma-separated list form Claude Code files use. */
+export function commaList(v: string): string[] {
+  return v
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
 
 /** A list written as YAML list or as "a, b" (Claude Code style). */
-const listOf = (item: z.ZodString) =>
-  z.preprocess(
-    (v) =>
-      typeof v === "string"
-        ? v
-            .split(",")
-            .map((x) => x.trim())
-            .filter(Boolean)
-        : v,
-    z.array(item),
-  );
+const listOf = (item: z.ZodString) => z.preprocess((v) => (typeof v === "string" ? commaList(v) : v), z.array(item));
 
 const ToolsSchema = z.preprocess(
 
@@ -39,29 +34,24 @@ const ToolsSchema = z.preprocess(
   (v) =>
     Array.isArray(v) || typeof v === "string"
       ? {
-          allow:
-            typeof v === "string"
-              ? v
-                  .split(",")
-                  .map((x) => x.trim())
-                  .filter(Boolean)
-              : v,
+          allow: typeof v === "string" ? commaList(v) : v,
         }
       : v,
   z.object({ allow: z.array(z.string()).optional(), deny: z.array(z.string()).optional() }),
 );
 
-/** Agent names end up in paths and git branch names, so keep them to a safe charset. */
-export const AGENT_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+/** Agent, mode and workflow names end up in file paths and git branch names. */
+export const SHORT_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+export const SHORT_NAME_HINT = "use 1-40 letters, digits, - and _";
 
 export const AgentDefSchema = z.object({
-  name:         z.string().regex(AGENT_NAME_RE, "use 1-40 letters, digits, - and _"),
+  name:         z.string().regex(SHORT_NAME_RE, SHORT_NAME_HINT),
   description:  z.string().optional(),
   provider:     z.string().optional(),
   model:        z.string().optional(),
   icon:         z.string().optional(),
   systemPrompt: z.string().optional(),
-  role:         z.enum(["lead", "helper", "solo"]).default("solo"),
+  role:         z.enum(AGENT_ROLES).default("solo"),
   skills:       listOf(z.string()).default([]),
   mcp:          listOf(z.string()).default([]),
   tools:        ToolsSchema.default({}),
@@ -78,12 +68,11 @@ export const AgentDefSchema = z.object({
 
 export type AgentDef = z.infer<typeof AgentDefSchema>;
 
-export const MODE_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 /** A mode: prompt addendum, tool policy, permission level and optionally a model and effort. The prompt is the markdown body. */
 export const ModeDefSchema = z.object({
-  name:        z.string().regex(MODE_NAME_RE, "use 1-40 letters, digits, - and _"),
+  name:        z.string().regex(SHORT_NAME_RE, SHORT_NAME_HINT),
   icon:        z.string().optional(),
   description: z.string().default(""),
 
@@ -202,10 +191,10 @@ export const ConfigSchema = z.object({
       maxTurns:            z.number().int().positive().default(50),
 
       /** Share of the context window (0..1) at which MultiFox-run providers summarize older turns; 0 turns it off. */
-      compactAt: z.number().min(0).max(1).default(0.75),
+      compactAt: z.number().min(0).max(1).default(COMPACT_AT),
 
       /** Share of the window (0..1) at which MultiFox-run providers clear old tool output (file reads, searches, command output); 0 turns it off. */
-      pruneAt: z.number().min(0).max(1).default(0.5),
+      pruneAt: z.number().min(0).max(1).default(PRUNE_AT),
 
       /** Share of the model's window a helper may use (0..1); compaction and pruning count against this smaller budget. 0 or 1 = no budget. Only for OpenAI-compatible providers, which MultiFox runs itself. */
       helperContextShare: z.number().min(0).max(1).default(0.5),
@@ -215,8 +204,8 @@ export const ConfigSchema = z.object({
       maxDelegationDepth:  2,
       lockTtlSeconds:      600,
       maxTurns:            50,
-      compactAt:           0.75,
-      pruneAt:             0.5,
+      compactAt:           COMPACT_AT,
+      pruneAt:             PRUNE_AT,
       helperContextShare:  0.5,
     }),
   cleanup: z

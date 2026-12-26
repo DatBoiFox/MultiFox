@@ -76,7 +76,7 @@ A project script tool may import Node's built-in modules, files inside `.multifo
 
 ## Subagents
 
-Every agent has `spawn_agent(agent, task)`. It runs a defined agent on one task in its own context and returns only that agent's final summary (cut at 4000 characters), so side work does not fill the caller's context. The tool's description lists the agents available.
+Every agent has `spawn_agent(agent, task)`. It runs a defined agent on one task in its own context and returns only that agent's final summary (cut at 6000 characters, with the whole answer saved to a file), so side work does not fill the caller's context. The tool's description lists the agents available.
 
 - `context: isolated` (default) starts the subagent clean, so the task must say everything it needs. `context: shared` carries the caller's conversation in.
 - `maxTurns` in the agent file caps the subagent's turns.

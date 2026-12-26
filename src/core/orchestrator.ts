@@ -33,6 +33,32 @@ export function capResult(manager: AgentManager, key: string, text: string | und
 }
 
 /**
+ * Wait for `other` to finish its current work while `self` shows it is waiting on it. Once the answer
+ * is in, the rest of `self`'s turn is held to `other`'s permission level. Aborting `signal` ends the wait only.
+ */
+export async function waitFor(
+  self: AgentRuntime,
+  other: AgentRuntime,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  self.setState("waiting", `waiting for ${other.name}`);
+  self.waitingOn = other.id;
+
+  let result: string | undefined;
+
+  try {
+    result = await other.waitForIdle(signal);
+  } finally {
+    self.waitingOn = undefined;
+  }
+
+  self.setState("thinking");
+  self.capTurn(other.permissions, other.name);
+
+  return result;
+}
+
+/**
  * Lead -> helper delegation: create a task, spawn the helper, hand it the prompt,
  * and (optionally) wait for its answer. Depth and concurrency are capped by config. Aborting
  * `signal` ends the wait only: the helper keeps working and its task stays open.
@@ -100,26 +126,12 @@ export async function delegate(
     return `Started ${helper.name} on ${task.id}. Use wait_for_agent("${helper.name}") or list_tasks to check on it.`;
   }
 
-  lead.setState("waiting", `waiting for ${helper.name}`);
-  lead.waitingOn = helper.id;
-
-  let result: string | undefined;
-
-  try {
-    result = await helper.waitForIdle(signal);
-  } finally {
-    lead.waitingOn = undefined;
-  }
-
-  const t = manager.board.get(task.id);
-
-  lead.capTurn(helper.permissions, helper.name);
+  const result = await waitFor(lead, helper, signal);
+  const t      = manager.board.get(task.id);
 
   if (t && t.status !== "done" && t.status !== "failed") {
     manager.board.complete(task.id, result?.slice(0, 2000));
   }
-
-  lead.setState("thinking");
 
   return [
     `${helper.name} finished ${task.id} (${t?.status ?? "done"}).`,
@@ -129,8 +141,7 @@ export async function delegate(
   ].join("\n");
 }
 
-const SUBAGENT_RESULT_CHARS = 4000;
-const SHARED_CONTEXT_CHARS  = 20_000;
+const SHARED_CONTEXT_CHARS = 20_000;
 
 export interface SubagentArgs {
   agent: string;
@@ -199,28 +210,7 @@ export async function spawnSubagent(
     parent.id,
   );
 
-  parent.setState("waiting", `waiting for ${child.name}`);
+  const result = await waitFor(parent, child, signal);
 
-  let result: string | undefined;
-
-  parent.waitingOn = child.id;
-
-  try {
-    result = await child.waitForIdle(signal);
-  } finally {
-    parent.waitingOn = undefined;
-  }
-
-  parent.setState("thinking");
-
-  parent.capTurn(child.permissions, child.name);
-
-  const text = (result ?? "").trim();
-
-  const clipped =
-    text.length > SUBAGENT_RESULT_CHARS
-      ? `${text.slice(0, SUBAGENT_RESULT_CHARS)}\n[summary cut at ${SUBAGENT_RESULT_CHARS} characters]`
-      : text;
-
-  return `${child.name} finished.\n\n${clipped || "(no result)"}`;
+  return `${child.name} finished.\n\n${capResult(manager, `${child.name}-${child.id}`, result)}`;
 }

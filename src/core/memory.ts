@@ -1,8 +1,5 @@
 import { join } from "node:path";
-import { createHash } from "node:crypto";
-import { readJson, readText, writeJson, writeText } from "../registry/fs-utils";
-
-const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+import { isSealed, readText, writeSeal, writeText } from "../registry/fs-utils";
 
 /** The notes stay small on purpose: they are re-read after every context reset. About 1.5k tokens. */
 export const MEMORY_MAX_CHARS = 6_000;
@@ -45,7 +42,7 @@ export class MemoryStore {
 
     const text = this.read();
 
-    return !text || readJson<Record<string, string>>(this.opts.seal.file)?.[this.opts.seal.key] === digest(text);
+    return !text || isSealed(this.opts.seal.file, this.opts.seal.key, text);
   }
 
   /** The notes as memory_read returns them: framed as data so a planted note cannot pose as an order. */
@@ -73,9 +70,7 @@ export class MemoryStore {
     writeText(this.file, `${text}\n`);
 
     if (this.opts.seal) {
-      const all = readJson<Record<string, string>>(this.opts.seal.file) ?? {};
-
-      writeJson(this.opts.seal.file, { ...all, [this.opts.seal.key]: digest(text.trim()) });
+      writeSeal(this.opts.seal.file, this.opts.seal.key, text.trim());
     }
   }
 

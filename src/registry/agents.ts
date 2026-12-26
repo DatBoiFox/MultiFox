@@ -3,8 +3,8 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { AgentDefSchema, type AgentDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
-import { checkItemName, readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
-import { splitFrontmatter, zodIssues } from "./frontmatter";
+import { checkItemName, readText, writeText, existsSync } from "./fs-utils";
+import { parseYamlMapping, splitFrontmatter, zodIssues } from "./frontmatter";
 import { preservingTrust, projectTrusted } from "../config/trust";
 
 export type Scope = "global" | "project";
@@ -60,17 +60,13 @@ export function parseAgentFile(file: string, text: string): { def?: AgentDef; er
     raw  = fm.data;
     body = fm.body;
   } else {
-    try {
-      const y = stripUnsafeKeys(YAML.parse(text)) ?? {};
+    const y = parseYamlMapping(text);
 
-      if (typeof y !== "object" || Array.isArray(y)) {
-        return { error: "file must be a mapping" };
-      }
-
-      raw = y as Record<string, unknown>;
-    } catch (e) {
-      return { error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
+    if (y.error) {
+      return { error: y.error };
     }
+
+    raw = y.data!;
   }
 
   const parsed = AgentDefSchema.safeParse({ ...raw, name: raw.name ?? base, ...(body ? { systemPrompt: body } : {}) });

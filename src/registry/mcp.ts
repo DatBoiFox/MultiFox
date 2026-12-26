@@ -2,7 +2,14 @@ import { McpServerSchema, type McpServerDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { readJson, writeJson } from "./fs-utils";
 import { preservingTrust, projectSecretId, projectTrusted } from "../config/trust";
-import { forgetMcpSecrets, isLiteralSecret, mcpSecretKey, SECRET_REF_RE, storeMcpSecret } from "../config/secrets";
+import {
+  CREDENTIAL_KEY,
+  forgetMcpSecrets,
+  isLiteralSecret,
+  mcpSecretKey,
+  SECRET_REF_RE,
+  storeMcpSecret,
+} from "../config/secrets";
 import type { Scope } from "./agents";
 
 export interface ScopedMcpServer {
@@ -125,9 +132,6 @@ function confineSecrets(name: string, def: McpServerDef, project: string): McpSe
 /** A server name as it appears in the names of its stored tokens. */
 const secretName = (server: string) => server.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64) || "_";
 
-/** Env variables and headers whose values are credentials, by name. */
-const SECRET_NAME = /(key|token|secret|passw|pwd|credential|auth|cookie|session|bearer|private)/i;
-
 /** Values that look like a credential whatever their name: well-known token prefixes or a long random string. */
 function looksLikeToken(v: string): boolean {
   return (
@@ -147,7 +151,7 @@ function storeSecrets(name: string, def: McpServerDef, project?: string): McpSer
     Object.fromEntries(
       Object.entries(rec).map(([k, v]) => [
         k,
-        isLiteralSecret(v) && (SECRET_NAME.test(k) || looksLikeToken(v.replace(/^bearer\s+/i, "")))
+        isLiteralSecret(v) && (CREDENTIAL_KEY.test(k) || looksLikeToken(v.replace(/^bearer\s+/i, "")))
           ? storeMcpSecret(secretName(name), k.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128), v, project)
           : v,
       ]),

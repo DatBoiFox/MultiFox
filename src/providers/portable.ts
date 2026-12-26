@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { PortableTool } from "../core/types";
+import { zodIssues } from "../registry/frontmatter";
 
 /** JSON Schema for a portable tool's parameters (OpenAI / Copilot shape). */
 export function toJsonSchema(tool: PortableTool): Record<string, unknown> {
@@ -27,7 +28,7 @@ export async function runPortable(
 
   if (!parsed.success) {
     return {
-      output:  `Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+      output:  `Invalid arguments: ${zodIssues(parsed.error.issues, "arguments")}`,
       isError: true,
     };
   }

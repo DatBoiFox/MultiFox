@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import YAML from "yaml";
@@ -63,6 +64,22 @@ export function writeJson(path: string, data: unknown): void {
 
 export { existsSync };
 
+export function sha256Hex(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Seals: the hash of a file MultiFox wrote, kept under `key` in a JSON map (`file`) in the MultiFox
+ * home, outside the repo. A file agents can edit counts as MultiFox's own only while it still matches.
+ */
+export function writeSeal(file: string, key: string, text: string): void {
+  writeJson(file, { ...readJson<Record<string, string>>(file), [key]: sha256Hex(text) });
+}
+
+export function isSealed(file: string, key: string, text: string): boolean {
+  return readJson<Record<string, string>>(file)?.[key] === sha256Hex(text);
+}
+
 /**
  * Keys that reach an object's prototype when assigned with `obj[key] = ...`. They are dropped from
  * data that comes from files, the network or a model.
@@ -127,8 +144,11 @@ function isPlain(v: unknown): v is Record<string, unknown> {
  * Names of agents, skills, tools, modes and workflows become file or folder names. Refuse anything
  * that could point elsewhere (`..`, separators, drive letters) before a file is removed or written.
  */
+/** Names that become file or folder names: no separators, no dots, so nothing can climb out. */
+export const ITEM_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
 export function checkItemName(kind: string, name: string): void {
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+  if (!ITEM_NAME_RE.test(name)) {
     throw new Error(`Invalid ${kind} name '${name}': use 1-64 letters, digits, - and _`);
   }
 }

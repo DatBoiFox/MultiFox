@@ -9,7 +9,8 @@ import { findOnPath } from "../core/which";
 const REF = "copilot:github";
 
 /** Env vars a Copilot agent takes a token from, in this order. They win over a CLI login, not over a saved token. */
-const COPILOT_TOKEN_ENV = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+/** Environment variables a Copilot token is read from, first match wins. */
+export const COPILOT_TOKEN_ENV = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 
 /** `gh auth token` is asked again after this long. */
 const GH_TOKEN_TTL_MS = 60_000;

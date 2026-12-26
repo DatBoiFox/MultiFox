@@ -7,6 +7,34 @@ export interface Frontmatter {
   error?: string;
 }
 
+/**
+ * Parse YAML that must hold a mapping. An empty document counts as `{}` unless `allowEmpty` is false.
+ * Never throws: bad YAML or another shape comes back as `error`.
+ */
+export function parseYamlMapping(
+  text: string,
+  notMapping = "file must be a mapping",
+  allowEmpty = true,
+): { data?: Record<string, unknown>; error?: string } {
+  let raw: unknown;
+
+  try {
+    raw = stripUnsafeKeys(YAML.parse(text));
+  } catch (e) {
+    return { error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
+  }
+
+  if (raw == null && allowEmpty) {
+    return { data: {} };
+  }
+
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { error: notMapping };
+  }
+
+  return { data: raw as Record<string, unknown> };
+}
+
 /** Split a markdown file into YAML frontmatter (between --- fences) and body. Never throws. */
 export function splitFrontmatter(text: string): Frontmatter {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
@@ -16,20 +44,12 @@ export function splitFrontmatter(text: string): Frontmatter {
   }
 
   const body = m[2]!.trim();
+  const fm   = parseYamlMapping(m[1]!, "frontmatter must be a mapping");
 
-  try {
-    const fm = stripUnsafeKeys(YAML.parse(m[1]!)) ?? {};
-
-    if (typeof fm !== "object" || Array.isArray(fm)) {
-      return { data: {}, body, error: "frontmatter must be a mapping" };
-    }
-
-    return { data: fm as Record<string, unknown>, body };
-  } catch (e) {
-    return { data: {}, body, error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
-  }
+  return fm.error ? { data: {}, body, error: fm.error } : { data: fm.data!, body };
 }
 
-export function zodIssues(issues: Array<{ path: PropertyKey[]; message: string }>): string {
-  return issues.map((i) => `${i.path.map(String).join(".") || "value"}: ${i.message}`).join("; ");
+/** Zod issues as one line: `path: message; ...`, with `root` standing in for an empty path. */
+export function zodIssues(issues: Array<{ path: PropertyKey[]; message: string }>, root = "value"): string {
+  return issues.map((i) => `${i.path.map(String).join(".") || root}: ${i.message}`).join("; ");
 }

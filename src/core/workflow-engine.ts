@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readdirSync, renameSync } from "node:fs";
 import { z } from "zod";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import type { MultiFoxPaths } from "../config/paths";
 import { projectKey, projectTrustedNow } from "../config/trust";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 import type { BashSettings } from "../core/env";
-import { readJson, readText, writeJson, existsSync, ensureDir } from "../registry/fs-utils";
+import { isSealed, readText, writeJson, writeSeal, existsSync, ensureDir } from "../registry/fs-utils";
 import {
   ancestors,
   evalCondition,
@@ -22,43 +22,52 @@ import {
   type StepOutput,
   type StepStatus,
   type WorkflowDef,
+  STEP_STATUSES,
+  StepOutputSchema,
   WorkflowSchema,
-  WORKFLOW_NAME_RE,
 } from "../registry/workflows";
+import { SHORT_NAME_RE } from "../config/schema";
 
-type RunStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
-
-interface StepRun {
-  status: StepStatus;
-  output?: StepOutput;
+const StepRunSchema = z.object({
+  status: z.enum(STEP_STATUSES),
+  output: StepOutputSchema.optional(),
 
   /** Names of the agents that ran the step (the last iteration's). */
-  agents: string[];
+  agents: z.array(z.string()),
 
   /** How many times the step has started (grows with loops). */
-  iterations: number;
-  started?: number;
-  finished?: number;
-  error?: string;
-}
+  iterations: z.number().int().min(0),
+  started:    z.number().optional(),
+  finished:   z.number().optional(),
+  error:      z.string().optional(),
+});
 
-export interface WorkflowRun {
-  id: string;
-  workflow: string;
+/** A saved run, checked before use: run files sit in a folder agents can write. */
+const RunSchema = z
+  .object({
+    id:       z.string().regex(/^[A-Za-z0-9_-]{1,60}$/),
+    workflow: z.string().regex(SHORT_NAME_RE),
 
-  /** The definition as it was when the run started, so edits to the file do not change a run. */
-  def: WorkflowDef;
-  inputs: Record<string, string>;
-  status: RunStatus;
-  steps: Record<string, StepRun>;
-  loops: Record<string, number>;
+    /** The definition as it was when the run started, so edits to the file do not change a run. */
+    def:    WorkflowSchema,
+    inputs: z.record(z.string(), z.string()),
+    status: z.enum(["running", "waiting", "done", "failed", "cancelled"]),
+    steps:  z.record(z.string(), StepRunSchema),
+    loops:  z.record(z.string(), z.number().int().min(0)),
 
-  /** What happened, oldest first. */
-  log: string[];
-  created: number;
-  updated: number;
-  error?: string;
-}
+    /** What happened, oldest first. */
+    log:     z.array(z.string()),
+    created: z.number(),
+    updated: z.number(),
+    error:   z.string().optional(),
+  })
+  .refine(
+    (r) => r.def.name === r.workflow && Object.keys(r.def.steps).every((id) => id in r.steps),
+    "steps do not match the definition",
+  );
+
+type StepRun = z.infer<typeof StepRunSchema>;
+export type WorkflowRun = z.infer<typeof RunSchema>;
 
 /** What the engine needs from the outside, so it can be tested without real agents. */
 export interface WorkflowHost {
@@ -90,43 +99,6 @@ export interface WorkflowHost {
    */
   toolHost?(): Promise<ToolHost>;
 }
-
-const StepOutputSchema = z.object({
-  status:    z.enum(["ok", "failed"]),
-  summary:   z.string(),
-  findings:  z.array(z.unknown()),
-  artifacts: z.array(z.string()),
-});
-
-const StepRunSchema = z.object({
-  status:     z.enum(["pending", "running", "done", "failed", "skipped", "waiting"]),
-  output:     StepOutputSchema.optional(),
-  agents:     z.array(z.string()),
-  iterations: z.number().int().min(0),
-  started:    z.number().optional(),
-  finished:   z.number().optional(),
-  error:      z.string().optional(),
-});
-
-/** A saved run, checked before use: run files sit in a folder agents can write. */
-const RunSchema = z
-  .object({
-    id:       z.string().regex(/^[A-Za-z0-9_-]{1,60}$/),
-    workflow: z.string().regex(WORKFLOW_NAME_RE),
-    def:      WorkflowSchema,
-    inputs:   z.record(z.string(), z.string()),
-    status:   z.enum(["running", "waiting", "done", "failed", "cancelled"]),
-    steps:    z.record(z.string(), StepRunSchema),
-    loops:    z.record(z.string(), z.number().int().min(0)),
-    log:      z.array(z.string()),
-    created:  z.number(),
-    updated:  z.number(),
-    error:    z.string().optional(),
-  })
-  .refine(
-    (r) => r.def.name === r.workflow && Object.keys(r.def.steps).every((id) => id in r.steps),
-    "steps do not match the definition",
-  );
 
 /** JSON with sorted keys, so two definitions compare by content. */
 function canonical(value: unknown): string {
@@ -301,7 +273,7 @@ export class WorkflowEngine extends EventEmitter {
         try {
           const text   = readText(join(this.dir(), f)) ?? "";
           const parsed = RunSchema.safeParse(JSON.parse(text));
-          const run    = parsed.success ? (parsed.data as WorkflowRun) : undefined;
+          const run    = parsed.success ? parsed.data : undefined;
 
           if (run && run.id === id) {
             if (!this.sealed(run.id, text)) {
@@ -650,15 +622,11 @@ export class WorkflowEngine extends EventEmitter {
   private sealKey = (id: string) => `${projectKey(this.host.paths)}|${id}`;
 
   private seal(id: string, text: string): void {
-    const all = readJson<Record<string, string>>(this.sealFile()) ?? {};
-
-    writeJson(this.sealFile(), { ...all, [this.sealKey(id)]: createHash("sha256").update(text).digest("hex") });
+    writeSeal(this.sealFile(), this.sealKey(id), text);
   }
 
   private sealed(id: string, text: string): boolean {
-    const all = readJson<Record<string, string>>(this.sealFile()) ?? {};
-
-    return all[this.sealKey(id)] === createHash("sha256").update(text).digest("hex");
+    return isSealed(this.sealFile(), this.sealKey(id), text);
   }
 
   private ctx(run: WorkflowRun): EvalContext {

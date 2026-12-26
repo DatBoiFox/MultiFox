@@ -3,10 +3,17 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
-import { AGENT_NAME_RE, type Config, type McpServerDef, type ProviderDef } from "../config/schema";
+import {
+  parseWorkspace,
+  SHORT_NAME_RE,
+  type Config,
+  type SkillDef,
+  type McpServerDef,
+  type ProviderDef,
+} from "../config/schema";
 import { pathKey, type MultiFoxPaths } from "../config/paths";
 import type { AgentRole, AgentSnapshot, AgentSpec, BusMessage, PermissionMode } from "./types";
-import { PERMISSION_RANK, type ToolLayer } from "../providers/policy";
+import { minPermission, PERMISSION_RANK, type ToolLayer } from "../providers/policy";
 import { AgentRuntime } from "./agent-runtime";
 import { MessageBus } from "./event-bus";
 import { TaskBoard } from "./task-board";
@@ -107,6 +114,11 @@ export interface PendingPermission {
 const MAX_AUTO_WAKES = 10;
 
 const lower = (s: string) => s.toLowerCase();
+
+/** How much of a transcript a handoff may carry: about 60% of the model's window, at 4 characters a token. */
+function handoffChars(context: number | undefined): number {
+  return context ? Math.floor(context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS;
+}
 
 /** What an agent is told about its mode, in front of its next prompt (`now`: it was just switched). */
 function modeNote(mode: Pick<ScopedModeDef, "name" | "description" | "prompt">, now = false): string {
@@ -248,9 +260,8 @@ export class AgentManager extends EventEmitter {
         hasAgent: (n) => !!this.agentDef(n) || !!resolveProviderRef(this.paths, n),
         hasMode:  (n) => !!getMode(this.paths, n),
         runAgent: async (req) => {
-          const rank        = { ask: 0, "auto-edits": 1, yolo: 2 } as const;
           const own         = this.agentDef(req.agent)?.permissions ?? this.config.permissions;
-          const permissions = req.permissions && rank[req.permissions] < rank[own] ? req.permissions : own;
+          const permissions = minPermission(req.permissions, own);
 
           // The ceiling keeps a step's `mode:` (e.g. one with yolo permissions) from lifting the agent above this.
           const agent = await this.spawn({
@@ -919,7 +930,7 @@ ${note}`
   }
 
   private async spawnCounted(opts: SpawnOptions, onRegistered: () => void): Promise<AgentRuntime> {
-    if (opts.name !== undefined && !AGENT_NAME_RE.test(opts.name)) {
+    if (opts.name !== undefined && !SHORT_NAME_RE.test(opts.name)) {
       throw new Error(`Invalid agent name '${opts.name}': use 1-40 letters, digits, - and _`);
     }
 
@@ -1143,12 +1154,7 @@ ${note}`
 
         const session = await this.openSession(a, ref, a.model);
         const info    = this.models.info(ref.name, a.model);
-
-        const handoff = buildHandoff(
-          a.transcript,
-          `${a.providerName}/${a.model}`,
-          info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS,
-        );
+        const handoff = buildHandoff(a.transcript, `${a.providerName}/${a.model}`, handoffChars(info.context));
 
         a.resetModelContext();
         a.handoff = handoff.text ? withNotes(handoff.text, this.memory) : undefined;
@@ -1491,11 +1497,10 @@ ${note}`
       throw new Error(`${agent.name} is working. Wait for it to finish (or /stop it) before changing provider`);
     }
 
-    const from       = `${agent.providerName}/${agent.model}`;
-    const info       = this.models.info(ref.name, model);
-    const limitChars = info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS;
-    const handoff    = buildHandoff(agent.transcript, from, limitChars);
-    const session    = await this.openSession(agent, ref, model);
+    const from    = `${agent.providerName}/${agent.model}`;
+    const info    = this.models.info(ref.name, model);
+    const handoff = buildHandoff(agent.transcript, from, handoffChars(info.context));
+    const session = await this.openSession(agent, ref, model);
 
     await agent.session?.close().catch(() => undefined);
 
@@ -1580,7 +1585,7 @@ ${note}`
     const handoff = buildHandoff(
       kept,
       `${agent.providerName}/${agent.model}`,
-      info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS,
+      handoffChars(info.context),
       "after a rewind",
     );
 
@@ -1613,7 +1618,7 @@ ${note}`
     const handoff = buildHandoff(
       kept,
       `${agent.name} (${agent.providerName}/${agent.model})`,
-      info.context ? Math.floor(info.context * 4 * 0.6) : DEFAULT_HANDOFF_CHARS,
+      handoffChars(info.context),
       "as a branch of another conversation",
     );
 
@@ -1688,6 +1693,14 @@ ${summary}`,
     );
   }
 
+  private unknownMode(name: string): Error {
+    return new Error(
+      `Unknown mode '${name}'. Available: ${listModes(this.paths)
+        .map((m) => m.name)
+        .join(", ")}`,
+    );
+  }
+
   /** Look up the mode an agent starts in. A name asked for explicitly must exist; one from an agent file only warns. */
   private startMode(asked: string | undefined, fromAgent: string | undefined): ScopedModeDef | undefined {
     const name = asked ?? fromAgent;
@@ -1699,11 +1712,7 @@ ${summary}`,
     const mode = getMode(this.paths, name);
 
     if (!mode && asked) {
-      throw new Error(
-        `Unknown mode '${asked}'. Available: ${listModes(this.paths)
-          .map((m) => m.name)
-          .join(", ")}`,
-      );
+      throw this.unknownMode(asked);
     }
 
     return mode;
@@ -1719,11 +1728,7 @@ ${summary}`,
     const mode = name ? getMode(this.paths, name) : undefined;
 
     if (name && !mode) {
-      throw new Error(
-        `Unknown mode '${name}'. Available: ${listModes(this.paths)
-          .map((m) => m.name)
-          .join(", ")}`,
-      );
+      throw this.unknownMode(name);
     }
 
     const previous = agent.mode;
@@ -1809,11 +1814,7 @@ ${summary}`,
         "agent");
 
     const workspace =
-      opts.workspace === undefined
-        ? (def?.workspace ?? { mode: "shared" as const })
-        : opts.workspace.startsWith("path:")
-          ? { mode: "path" as const, path: opts.workspace.slice(5) }
-          : { mode: opts.workspace as "shared" | "worktree" };
+      opts.workspace === undefined ? (def?.workspace ?? { mode: "shared" as const }) : parseWorkspace(opts.workspace);
 
     return {
       name:    baseName,
@@ -1885,10 +1886,13 @@ ${summary}`,
     return inSandbox && (t === "claude" || t === "copilot") ? (p) => this.sandbox.guestDir(p) ?? p : undefined;
   }
 
+  /** The skills an agent has: the ones its definition names, or every skill for `*`. */
+  agentSkills(agent: AgentRuntime): SkillDef[] {
+    return listSkills(this.paths).filter((s) => agent.spec.skills.includes(s.name) || agent.spec.skills.includes("*"));
+  }
+
   private systemPrompt(agent: AgentRuntime, show?: (hostPath: string) => string): string {
-    const skills = listSkills(this.paths).filter(
-      (s) => agent.spec.skills.includes(s.name) || agent.spec.skills.includes("*"),
-    );
+    const skills = this.agentSkills(agent);
 
     const role =
       agent.spec.role === "lead"

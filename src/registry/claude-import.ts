@@ -2,7 +2,7 @@ import { cpSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
-import type { AgentDef } from "../config/schema";
+import { commaList, type AgentDef } from "../config/schema";
 import { existsSync, readText } from "./fs-utils";
 import { splitFrontmatter } from "./frontmatter";
 import { listAgents, saveAgent, type Scope } from "./agents";
@@ -47,9 +47,9 @@ export function fromClaudeAgent(
   let tools: AgentDef["tools"] = {};
 
   if (raw.tools !== undefined) {
-    const names = (Array.isArray(raw.tools) ? raw.tools : String(raw.tools).split(","))
-      .map((t) => String(t).trim())
-      .filter(Boolean);
+    const names = Array.isArray(raw.tools)
+      ? raw.tools.map((t) => String(t).trim()).filter(Boolean)
+      : commaList(String(raw.tools));
 
     const cats = new Set<string>();
 
@@ -76,10 +76,7 @@ export function fromClaudeAgent(
     skills: Array.isArray(raw.skills)
       ? raw.skills.map(String)
       : typeof raw.skills === "string"
-        ? raw.skills
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
+        ? commaList(raw.skills)
         : [],
     systemPrompt: body || undefined,
     role:         "helper" as const,

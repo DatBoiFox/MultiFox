@@ -127,7 +127,8 @@ export function toolPath(p: string, home?: string): string | undefined {
   return expanded === undefined ? undefined : fromMsys(expanded);
 }
 
-function contains(root: string, target: string): boolean {
+/** Whether `target` is `root` or inside it (plain path math, no links resolved). */
+export function contains(root: string, target: string): boolean {
   const rel = relative(root, target);
 
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));

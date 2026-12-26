@@ -38,7 +38,7 @@ import { initProject, setConfigValue } from "../config/loader";
 import { maskSecrets } from "../config/secrets";
 import { getAdapter } from "../providers/provider";
 import { untrustProject, trustReview, trustReviewed, formatTrustReview } from "../config/trust";
-import { AGENT_NAME_RE } from "../config/schema";
+import { SHORT_NAME_RE } from "../config/schema";
 import { modeCommand } from "./modes";
 import { listModes } from "../registry/modes";
 import { groupNames, modelSuggestions, newAgentForm } from "./new-agent";
@@ -400,7 +400,7 @@ export const commands: Command[] = [
         return ctx.ui.form(newAgentForm(ctx, { ref }));
       }
 
-      if (group !== undefined && !AGENT_NAME_RE.test(group)) {
+      if (group !== undefined && !SHORT_NAME_RE.test(group)) {
         throw new Error(`Invalid group '${group}': use 1-40 letters, digits, - and _`);
       }
 
@@ -550,7 +550,7 @@ export const commands: Command[] = [
     run({ positional }, ctx) {
       const [ref, name] = positional.length > 1 ? positional : [undefined, positional[0]];
 
-      if (!name || !AGENT_NAME_RE.test(name)) {
+      if (!name || !SHORT_NAME_RE.test(name)) {
         throw new Error("Usage: /rename [agent] <new-name> (1-40 letters, digits, - and _)");
       }
 
@@ -620,7 +620,7 @@ export const commands: Command[] = [
     run({ positional }, ctx) {
       const name = positional[0];
 
-      if (!name || (name !== "none" && !AGENT_NAME_RE.test(name))) {
+      if (!name || (name !== "none" && !SHORT_NAME_RE.test(name))) {
         throw new Error("Usage: /group <name|none> [agent] (1-40 letters, digits, - and _)");
       }
 

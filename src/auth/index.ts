@@ -1,6 +1,4 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
-import type { MultiFoxPaths } from "../config/paths";
+import { globalHome, type MultiFoxPaths } from "../config/paths";
 import { SecretStore } from "./store";
 import { ClaudeAuth } from "./claude";
 import { CopilotAuth } from "./copilot";
@@ -30,5 +28,5 @@ export async function authStatuses(auth: AuthService): Promise<Array<{ provider:
 
 /** The global secret store, for code that has no MultiFoxPaths at hand (provider adapters). */
 export function defaultSecretStore(): SecretStore {
-  return new SecretStore(process.env.MULTIFOX_HOME ?? join(homedir(), ".multifox"));
+  return new SecretStore(globalHome());
 }

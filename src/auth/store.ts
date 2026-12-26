@@ -1,8 +1,9 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
+import { writeText } from "../registry/fs-utils";
 
 const SERVICE = "multifox";
 
@@ -266,17 +267,8 @@ export class SecretStore {
       data: data.toString("base64"),
     });
 
-    // Write to a private temp file and rename, so a crash never leaves a half-written secrets file.
-    const tmp = `${this.file}.${process.pid}.tmp`;
-
-    writeFileSync(tmp, body, { mode: 0o600 });
-    renameSync(tmp, this.file);
-
-    try {
-      chmodSync(this.file, 0o600);
-    } catch {
-      // not supported on this filesystem (Windows relies on the profile folder's ACL)
-    }
+    // Atomic and owner-only, so a crash never leaves a half-written secrets file (Windows relies on the profile folder's ACL).
+    writeText(this.file, body, 0o600);
   }
 
   /** Where new secrets go, for display. */
@@ -308,19 +300,7 @@ export class SecretStore {
 
   /** Synchronous write, for config saves that move a pasted key out of a YAML file. */
   setSync(ref: string, value: string): void {
-    const kr = this.useKeychain ? loadKeyringSync() : undefined;
-
-    if (kr) {
-      try {
-        new kr.Entry(SERVICE, ref).setPassword(value);
-
-        return;
-      } catch {
-        // keychain locked or unavailable: use the file
-      }
-    }
-
-    this.writeFile({ ...this.readFile(true), [ref]: value });
+    this.put(this.useKeychain ? loadKeyringSync() : undefined, ref, value);
   }
 
   async get(ref: string): Promise<string | undefined> {
@@ -356,8 +336,11 @@ export class SecretStore {
   }
 
   async set(ref: string, value: string): Promise<void> {
-    const kr = await this.kr();
+    this.put(await this.kr(), ref, value);
+  }
 
+  /** Save in the keychain when there is one, else in the encrypted file. */
+  private put(kr: KeyringModule | undefined, ref: string, value: string): void {
     if (kr) {
       try {
         new kr.Entry(SERVICE, ref).setPassword(value);

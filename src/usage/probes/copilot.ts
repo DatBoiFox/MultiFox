@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProviderDef } from "../../config/schema";
 import { expandSecret } from "../../config/secrets";
+import { COPILOT_TOKEN_ENV } from "../../auth/copilot";
 import type { Meter, ProbeOptions, ProbeResult } from "../types";
 import { parseReset } from "../resets";
 import { HttpError, describeError, getJson } from "./http";
@@ -14,7 +15,7 @@ function copilotToken(def: ProviderDef, env: NodeJS.ProcessEnv, home: string): {
     return { token: explicit, source: "provider apiKey" };
   }
 
-  for (const name of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) {
+  for (const name of COPILOT_TOKEN_ENV) {
     if (env[name]) {
       return { token: env[name], source: name };
     }

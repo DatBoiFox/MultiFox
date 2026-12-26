@@ -4,19 +4,18 @@ import YAML from "yaml";
 import { z } from "zod";
 import type { MultiFoxPaths } from "../config/paths";
 import { preservingTrust, projectTrusted } from "../config/trust";
-import { MODE_NAME_RE } from "../config/schema";
-import { checkItemName, existsSync, readText, writeText, stripUnsafeKeys } from "./fs-utils";
+import { PermissionModeSchema, SHORT_NAME_HINT, SHORT_NAME_RE } from "../config/schema";
+import { checkItemName, existsSync, readText, writeText } from "./fs-utils";
+import { parseYamlMapping, zodIssues } from "./frontmatter";
 import type { Scope } from "./agents";
 import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
-
-export const WORKFLOW_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
 const STEP_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const MAX_LOOP   = 10;
 
 const AgentRefSchema = z.object({
   agent:  z.string().min(1),
-  mode:   z.string().regex(MODE_NAME_RE).optional(),
+  mode:   z.string().regex(SHORT_NAME_RE).optional(),
   prompt: z.string().optional(),
 });
 
@@ -24,7 +23,7 @@ const StepSchema = z
   .object({
     /** Run a defined agent on `prompt`. */
     agent:  z.string().min(1).optional(),
-    mode:   z.string().regex(MODE_NAME_RE).optional(),
+    mode:   z.string().regex(SHORT_NAME_RE).optional(),
     prompt: z.string().optional(),
 
     /** Fan-out: several agents at once; the step finishes when all have. Results are merged. */
@@ -51,14 +50,14 @@ const StepSchema = z
 export type StepDef = z.infer<typeof StepSchema>;
 
 export const WorkflowSchema = z.object({
-  name:        z.string().regex(WORKFLOW_NAME_RE, "use 1-40 letters, digits, - and _"),
+  name:        z.string().regex(SHORT_NAME_RE, SHORT_NAME_HINT),
   description: z.string().default(""),
 
   /** Input name -> type (informational) or { description }. A run needs a value for every input. */
   inputs: z.record(z.string(), z.unknown()).default({}),
 
   /** Permission level for the agents the workflow starts (never above what the agent definition says). */
-  permissions: z.enum(["ask", "auto-edits", "yolo"]).optional(),
+  permissions: PermissionModeSchema.optional(),
   steps:       z.record(z.string(), StepSchema),
 });
 
@@ -186,22 +185,16 @@ export function validateWorkflow(def: WorkflowDef): string[] {
 }
 
 export function parseWorkflow(text: string, fallbackName: string): { def?: WorkflowDef; error?: string } {
-  let raw: unknown;
+  const raw = parseYamlMapping(text, "a workflow file is a YAML mapping with name, inputs and steps", false);
 
-  try {
-    raw = stripUnsafeKeys(YAML.parse(text));
-  } catch (e) {
-    return { error: `invalid YAML: ${(e as Error).message.split("\n")[0]}` };
+  if (raw.error) {
+    return { error: raw.error };
   }
 
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { error: "a workflow file is a YAML mapping with name, inputs and steps" };
-  }
-
-  const parsed = WorkflowSchema.safeParse({ name: fallbackName, ...(raw as object) });
+  const parsed = WorkflowSchema.safeParse({ name: fallbackName, ...raw.data });
 
   if (!parsed.success) {
-    return { error: parsed.error.issues.map((i) => `${i.path.join(".") || "workflow"}: ${i.message}`).join("; ") };
+    return { error: zodIssues(parsed.error.issues, "workflow") };
   }
 
   const errors = validateWorkflow(parsed.data);
@@ -349,12 +342,14 @@ export function removeWorkflow(paths: MultiFoxPaths, name: string, scope: Scope 
 
 // ── Templates and conditions ─────────────────────────────────────────────
 
-export interface StepOutput {
-  status: "ok" | "failed";
-  summary: string;
-  findings: unknown[];
-  artifacts: string[];
-}
+export const StepOutputSchema = z.object({
+  status:    z.enum(["ok", "failed"]),
+  summary:   z.string(),
+  findings:  z.array(z.unknown()),
+  artifacts: z.array(z.string()),
+});
+
+export type StepOutput = z.infer<typeof StepOutputSchema>;
 
 export interface EvalContext {
   inputs: Record<string, string>;
@@ -490,7 +485,8 @@ export function renderShell(template: string, ctx: EvalContext, shell = stepShel
 
 // ── Pictures ─────────────────────────────────────────────────────────────
 
-export type StepStatus = "pending" | "running" | "done" | "failed" | "skipped" | "waiting";
+export const STEP_STATUSES = ["pending", "running", "done", "failed", "skipped", "waiting"] as const;
+export type StepStatus = (typeof STEP_STATUSES)[number];
 
 const STATUS_ICON: Record<StepStatus, string> = {
   pending: "○",

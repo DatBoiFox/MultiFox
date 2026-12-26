@@ -1,7 +1,7 @@
 import YAML from "yaml";
 import { phaseOffer } from "./handoff";
 import type { Command, CommandContext, PickerSpec, Suggestion, WizardSpec } from "./types";
-import { EFFORT_LEVELS, MODE_NAME_RE } from "../config/schema";
+import { EFFORT_LEVELS, SHORT_NAME_RE } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import {
   MODE_CYCLE,
@@ -116,7 +116,7 @@ function modeWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
       {
         key:      "name",
         prompt:   "Mode name",
-        validate: (v) => (MODE_NAME_RE.test(v) ? undefined : "Use 1-40 letters, digits, - and _"),
+        validate: (v) => (SHORT_NAME_RE.test(v) ? undefined : "Use 1-40 letters, digits, - and _"),
       },
       { key: "icon", prompt: "Icon (an emoji, optional)", optional: true },
       { key: "description", prompt: "What is this mode for? (one line)", optional: true },

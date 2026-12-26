@@ -1,5 +1,5 @@
 import { readdirSync, rmSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinModules, createRequire } from "node:module";
 import YAML from "yaml";
@@ -8,11 +8,11 @@ import type { MultiFoxPaths } from "../config/paths";
 import type { PortableTool } from "../core/types";
 import { projectTrusted, projectTrustedNow, preservingTrust } from "../config/trust";
 import { HARNESS_TOOLS } from "../providers/policy";
-import { realPath } from "../core/path-guard";
+import { contains, realPath } from "../core/path-guard";
 import { formatShell } from "../providers/builtin-tools";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
-import { checkItemName, readText, writeText, existsSync, stripUnsafeKeys } from "./fs-utils";
-import { zodIssues } from "./frontmatter";
+import { checkItemName, readText, writeText, existsSync } from "./fs-utils";
+import { parseYamlMapping, zodIssues } from "./frontmatter";
 import { renderWithEnv, type Rendered } from "../core/shell-args";
 import type { BashSettings } from "../core/env";
 import type { Scope } from "./agents";
@@ -32,7 +32,9 @@ const RESERVED = new Set([
   "bash",
 ]);
 
-const SCRIPT_EXT = /\.(mjs|js|cjs|ts|mts)$/;
+/** Script tool file extensions, in the order an extensionless import tries them. */
+const SCRIPT_EXTS = [".ts", ".mts", ".mjs", ".js", ".cjs"];
+const isScript    = (file: string) => SCRIPT_EXTS.some((e) => file.endsWith(e));
 
 const ArgSchema = z.object({
   type:        z.enum(["string", "number", "boolean"]).default("string"),
@@ -83,7 +85,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
   for (const file of readdirSync(dir).sort()) {
     const full = join(dir, file);
 
-    if (!/\.ya?ml$/.test(file) && !SCRIPT_EXT.test(file)) {
+    if (!/\.ya?ml$/.test(file) && !isScript(file)) {
       continue;
     }
 
@@ -105,7 +107,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
     const base  = file.replace(/\.[^.]+$/, "");
     const label = `${scope} tool ${file}`;
 
-    if (SCRIPT_EXT.test(file)) {
+    if (isScript(file)) {
       if (!TOOL_NAME_RE.test(base) || RESERVED.has(base)) {
         out.problems.push(
           `${label}: file name '${base}' is not usable as a tool name (letters, digits and _, not a built-in)`,
@@ -125,17 +127,15 @@ function loadDir(dir: string, scope: Scope): Loaded {
       continue;
     }
 
-    let raw: unknown;
+    const raw = parseYamlMapping(readText(full) ?? "");
 
-    try {
-      raw = stripUnsafeKeys(YAML.parse(readText(full) ?? "")) ?? {};
-    } catch (e) {
-      out.problems.push(`${label}: invalid YAML: ${(e as Error).message.split("\n")[0]}`);
+    if (raw.error) {
+      out.problems.push(`${label}: ${raw.error}`);
 
       continue;
     }
 
-    const parsed = ShellToolSchema.safeParse(raw);
+    const parsed = ShellToolSchema.safeParse(raw.data);
 
     if (!parsed.success) {
       out.problems.push(`${label}: ${zodIssues(parsed.error.issues)}`);
@@ -306,8 +306,6 @@ function importedFile(abs: string): string | undefined {
   });
 }
 
-const SCRIPT_EXTS = [".ts", ".mts", ".mjs", ".js", ".cjs"];
-
 /**
  * A project script tool may only import files and packages inside `.multifox/tools/` (and Node's
  * built-in modules): trust pins those, while a file elsewhere in the repo (its `node_modules`
@@ -360,9 +358,7 @@ export function outsideImports(file: string, toolsRoot: string, seen = new Set<s
       continue;
     }
 
-    const rel = relative(toolsRoot, abs);
-
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    if (!contains(toolsRoot, abs)) {
       bad.push(target);
 
       continue;
@@ -371,7 +367,7 @@ export function outsideImports(file: string, toolsRoot: string, seen = new Set<s
     // What that file imports counts too.
     const next = importedFile(abs);
 
-    if (next && SCRIPT_EXT.test(next)) {
+    if (next && isScript(next)) {
       bad.push(...outsideImports(next, toolsRoot, seen));
     }
   }
@@ -402,9 +398,7 @@ function packageInside(name: string, from: string, toolsRoot: string): boolean {
       return false;
     }
 
-    const rel = relative(root, at);
-
-    return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+    return contains(root, at);
   } catch {
     return false; // not found from there (or ESM-only without a require entry): refused
   }
@@ -525,8 +519,8 @@ export function removeTool(paths: MultiFoxPaths, name: string, scope: Scope = "p
   const write = () => {
     let removed = false;
 
-    for (const ext of ["yaml", "yml", "mjs", "js", "cjs", "ts", "mts"]) {
-      const file = join(dirFor(paths, scope), `${name}.${ext}`);
+    for (const ext of [".yaml", ".yml", ...SCRIPT_EXTS]) {
+      const file = join(dirFor(paths, scope), `${name}${ext}`);
 
       if (existsSync(file)) {
         rmSync(file);

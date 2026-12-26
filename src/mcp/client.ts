@@ -9,6 +9,7 @@ import type { ToolHost } from "../sandbox/tool-host";
 import { findOnPath } from "../core/which";
 import { insecureBaseURL } from "../registry/providers";
 import { isAbsolute, resolve } from "node:path";
+import { VERSION } from "../version";
 
 export interface McpTool {
   /** Name exposed to the model: mcp__<server>__<tool> */
@@ -158,7 +159,7 @@ export class McpPool {
     bash?: Pick<BashSettings, "passSecrets" | "env">,
     host?: ToolHost,
   ): Promise<void> {
-    const client = new Client({ name: "multifox", version: "0.1.0" });
+    const client = new Client({ name: "multifox", version: VERSION });
 
     if ("command" in def && host?.stdioTransport) {
       await client.connect(host.stdioTransport({ command: def.command, args: def.args, env: def.env }, cwd));

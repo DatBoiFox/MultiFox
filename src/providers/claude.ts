@@ -13,6 +13,7 @@ import type { ProviderDef } from "../config/schema";
 import { expandSecret } from "../config/secrets";
 import { defaultSecretStore } from "../auth";
 import { CLAUDE_TOKEN_REF, isClaudeOauthToken } from "../auth/claude";
+import { VERSION } from "../version";
 import { claudeLogin, hostView, sandboxClaudeSpawner, type ClaudeLogin } from "../sandbox/claude";
 
 type SDK = typeof import("@anthropic-ai/claude-agent-sdk");
@@ -319,7 +320,7 @@ class ClaudeSession implements ProviderSession {
 
     const harness = sdk.createSdkMcpServer({
       name:    "multifox",
-      version: "0.1.0",
+      version: VERSION,
       tools: ctx.tools.map((t) =>
         sdk.tool(t.name, t.description, t.shape, async (args) => {
           const res = await runPortable(t, args, this.abort.signal);

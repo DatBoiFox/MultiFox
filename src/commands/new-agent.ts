@@ -1,6 +1,6 @@
 import type { CommandContext, FormSpec, Suggestion } from "./types";
 import type { AgentManager } from "../core/agent-manager";
-import { AGENT_NAME_RE } from "../config/schema";
+import { SHORT_NAME_RE } from "../config/schema";
 import { describeModel } from "../core/model-catalog";
 import { freeName } from "../core/names";
 import { resolveProviderRef } from "../registry/providers";
@@ -227,7 +227,7 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
       return next;
     },
     validate: (v) => {
-      if (!AGENT_NAME_RE.test(v.name ?? "")) {
+      if (!SHORT_NAME_RE.test(v.name ?? "")) {
         return "Name: use 1-40 letters, digits, - and _";
       }
 
@@ -242,7 +242,7 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
         return `Unknown provider '${v.provider}'. Add it with /den add`;
       }
 
-      if (v.group && !AGENT_NAME_RE.test(v.group)) {
+      if (v.group && !SHORT_NAME_RE.test(v.group)) {
         return "Group: use 1-40 letters, digits, - and _";
       }
 

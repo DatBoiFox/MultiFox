@@ -1,8 +1,8 @@
 import { z } from "zod";
-import type { PortableTool } from "./types";
+import { TASK_STATUSES, type PortableTool } from "./types";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
-import { delegate, spawnSubagent, capResult } from "./orchestrator";
+import { delegate, spawnSubagent, capResult, waitFor } from "./orchestrator";
 import { answerDocs } from "../docs/search";
 import { sanitizeTerminal } from "./sanitize";
 
@@ -149,7 +149,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
     {
       name:        "list_tasks",
       description: "List tasks on the shared task board.",
-      shape:       { status: z.enum(["open", "claimed", "in_progress", "done", "failed"]).optional() },
+      shape:       { status: z.enum(TASK_STATUSES).optional() },
       async handler({ status }) {
         const tasks = manager.board.list(status ? { status } : undefined);
 
@@ -297,20 +297,7 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
             );
           }
 
-          self.setState("waiting", `waiting for ${a.name}`);
-          self.waitingOn = a.id;
-
-          let result: string | undefined;
-
-          try {
-            result = await a.waitForIdle(signal);
-          } finally {
-            self.waitingOn = undefined;
-          }
-
-          self.setState("thinking");
-
-          self.capTurn(a.permissions, a.name);
+          const result = await waitFor(self, a, signal);
 
           return `${a.name} finished:\n${capResult(manager, `${a.name}-${a.id}`, result)}`;
         },

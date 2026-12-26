@@ -5,8 +5,8 @@ import type { MultiFoxPaths } from "../config/paths";
 import type { Scope } from "../registry/agents";
 import { listAgents } from "../registry/agents";
 import { listModes } from "../registry/modes";
+import { SHORT_NAME_RE } from "../config/schema";
 import {
-  WORKFLOW_NAME_RE,
   getWorkflow,
   listWorkflows,
   parseWorkflow,
@@ -196,7 +196,7 @@ function workflowWizard(ctx: CommandContext, preset?: string): WizardSpec {
         key:      "name",
         prompt:   "Workflow name",
         default:  preset,
-        validate: (v) => (WORKFLOW_NAME_RE.test(v) ? undefined : "Use 1-40 letters, digits, - and _"),
+        validate: (v) => (SHORT_NAME_RE.test(v) ? undefined : "Use 1-40 letters, digits, - and _"),
       },
       {
         key: "describe",

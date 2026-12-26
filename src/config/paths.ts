@@ -98,8 +98,13 @@ function findProjectRoot(cwd: string, globalRoot?: string): string {
   return gitRoot ?? resolve(cwd);
 }
 
+/** The global MultiFox folder: MULTIFOX_HOME, or ~/.multifox. */
+export function globalHome(): string {
+  return process.env.MULTIFOX_HOME ?? join(homedir(), ".multifox");
+}
+
 export function resolvePaths(cwd = process.cwd(), opts: { exactRoot?: boolean } = {}): MultiFoxPaths {
-  const globalRoot  = process.env.MULTIFOX_HOME ?? join(homedir(), ".multifox");
+  const globalRoot  = globalHome();
   const projectRoot = opts.exactRoot ? resolve(cwd) : findProjectRoot(cwd, globalRoot);
   const projectDir  = join(projectRoot, ".multifox");
   const state       = join(projectDir, "state");
