@@ -16,7 +16,8 @@ import { Banner, FOX_BLOCKS, bannerHeight } from "../src/tui/Banner";
 import { StatusBoard } from "../src/tui/StatusBoard";
 import { TabBar } from "../src/tui/TabBar";
 import { AgentRail, railRows, moveRailCursor } from "../src/tui/AgentRail";
-import { fuzzyScore, switcherMatches } from "../src/tui/Switcher";
+import { switcherMatches } from "../src/tui/Switcher";
+import { fuzzyScore } from "../src/commands/fuzzy";
 import type { AgentSnapshot } from "../src/core/types";
 import { toLines, type TranscriptOptions } from "../src/tui/SessionView";
 
@@ -1166,7 +1167,6 @@ describe("Mouse", () => {
         credential: async () => ({ source: state === "ok" ? "token saved in MultiFox (keychain)" : "not signed in" }),
         login:      async () => "ok",
         logout,
-        listAccounts: () => [],
       })),
     );
 
@@ -2009,13 +2009,12 @@ describe("Mouse", () => {
       2,
       ...(["claude", "copilot"] as const).map((id) => ({
         id,
-        title:        id === "claude" ? "Claude" : "GitHub Copilot",
-        status:       () => ({ state: "out" as const, detail: "not signed in" }),
-        login:        async () => "ok",
-        logout:       async () => "bye",
-        listAccounts: () => [],
-        methods:      async () => [{ id: "cli", label: `Official ${id} login`, detail: "official CLI" }],
-        loginWith:    async (m: string) => (logins.push(`${id}:${m}`), `Signed in to ${id}`),
+        title:     id === "claude" ? "Claude" : "GitHub Copilot",
+        status:    () => ({ state: "out" as const, detail: "not signed in" }),
+        login:     async () => "ok",
+        logout:    async () => "bye",
+        methods:   async () => [{ id: "cli", label: `Official ${id} login`, detail: "official CLI" }],
+        loginWith: async (m: string) => (logins.push(`${id}:${m}`), `Signed in to ${id}`),
       })),
     );
 

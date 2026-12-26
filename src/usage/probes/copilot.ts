@@ -7,11 +7,7 @@ import { parseReset } from "../resets";
 import { HttpError, describeError, getJson } from "./http";
 
 /** GitHub token the Copilot adapter would use, and where it came from. Files are only read. */
-export function copilotToken(
-  def: ProviderDef,
-  env: NodeJS.ProcessEnv,
-  home: string,
-): { token?: string; source: string } {
+function copilotToken(def: ProviderDef, env: NodeJS.ProcessEnv, home: string): { token?: string; source: string } {
   const explicit = expandSecret(def.apiKey);
 
   if (explicit) {

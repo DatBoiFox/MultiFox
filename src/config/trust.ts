@@ -20,7 +20,7 @@ const MAX_FILES = 5_000;
 const SHOW_LIMIT = 2 * 1024 * 1024;
 
 /** Thrown when the project's config folders are too large or too deep to review. */
-export class TrustWalkError extends Error {}
+class TrustWalkError extends Error {}
 
 /**
  * Every file under `dir`, sorted. Symlinked folders are followed (once each), because the loaders
@@ -254,16 +254,15 @@ function key(paths: MultiFoxPaths): string {
   return process.platform === "win32" ? k.toLowerCase() : k;
 }
 
-/** A trusted.json entry: the overall hash, plus (since the trust review) each file's hash. Older entries are the bare hash. */
-type Stored = string | { hash: string; files?: Record<string, string> };
+/**
+ * A trusted.json entry: the overall hash and each file's hash. Older entries (a bare hash string)
+ * used another hash format, which can never match, so they count as untrusted.
+ */
+type Stored = { hash: string; files?: Record<string, string> };
 
 function stored(paths: MultiFoxPaths): { hash?: string; files?: Record<string, string> } {
-  const all = readJson<Record<string, Stored>>(trustFile(paths)) ?? {};
-  const v   = Object.hasOwn(all, key(paths)) ? all[key(paths)] : undefined;
-
-  if (typeof v === "string") {
-    return { hash: v };
-  }
+  const all = readJson<Record<string, unknown>>(trustFile(paths)) ?? {};
+  const v   = (Object.hasOwn(all, key(paths)) ? all[key(paths)] : undefined) as Stored | undefined;
 
   return v && typeof v === "object" ? { hash: v.hash, files: v.files } : {};
 }

@@ -195,7 +195,7 @@ function rawServers(file: string): Record<string, unknown> {
 }
 
 /** The MCP server name MultiFox's own tools use; no configured server may take it. */
-export const RESERVED_MCP_NAME = "multifox";
+const RESERVED_MCP_NAME = "multifox";
 
 export function saveMcp(paths: MultiFoxPaths, name: string, def: McpServerDef, scope: Scope = "project"): string {
   if (name.toLowerCase() === RESERVED_MCP_NAME) {

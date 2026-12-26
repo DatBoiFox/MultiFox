@@ -14,7 +14,7 @@ export interface Line {
 }
 
 /** Terminal cells a character takes: 2 for East Asian wide and emoji, 0 for combining marks. */
-export function cellWidth(ch: string): number {
+function cellWidth(ch: string): number {
   const c = ch.codePointAt(0)!;
 
   if (
@@ -122,7 +122,7 @@ function summarize(input: unknown, max: number): string {
   return sanitizeTerminal(s, { keepSgr: false }).replace(/\s+/g, " ").slice(0, max);
 }
 
-export type ThinkingDisplay = "collapsed" | "expanded" | "hidden";
+type ThinkingDisplay = "collapsed" | "expanded" | "hidden";
 
 export interface TranscriptOptions {
   /** Model thinking: one line, the full text, or nothing. */

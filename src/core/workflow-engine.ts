@@ -26,9 +26,9 @@ import {
   WORKFLOW_NAME_RE,
 } from "../registry/workflows";
 
-export type RunStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
+type RunStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
 
-export interface StepRun {
+interface StepRun {
   status: StepStatus;
   output?: StepOutput;
 
@@ -143,7 +143,7 @@ const SUMMARY_CHARS          = 1500;
 const SHELL_TIMEOUT_MS       = 10 * 60_000;
 const FINISHED: StepStatus[] = ["done", "skipped"];
 
-export const OUTPUT_INSTRUCTIONS = [
+const OUTPUT_INSTRUCTIONS = [
   "When you are finished, end your reply with one fenced json block and nothing after it:",
   '```json\n{"status":"ok","summary":"what you did or found, in a few sentences","findings":[{"severity":"high|medium|low","file":"path","message":"problem still to fix"}],"artifacts":["paths you created or changed"]}\n```',
   'Use status "failed" only if you could not do the task. `findings` lists problems that still need fixing (an empty list when there are none).',

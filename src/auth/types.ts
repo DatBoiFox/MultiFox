@@ -10,16 +10,6 @@ export interface AuthStatus {
   expiresAt?: number;
 }
 
-export interface Account {
-  id: string;
-  provider: string;
-  label: string;
-
-  /** Key in the secret store; absent when the login lives outside MultiFox (Claude Code's own files). */
-  credentialRef?: string;
-  createdAt: number;
-}
-
 /** The login an agent of this provider would use: its token when MultiFox can read it, and where it is from. */
 export interface Credential {
   token?: string;
@@ -53,7 +43,6 @@ export interface AuthProvider {
   /** Sign in the default way, without questions (the expiry banner's Re-login). */
   login(hooks: LoginHooks): Promise<string>;
   logout(): Promise<string>;
-  listAccounts(): Account[];
 
   /** The login an agent would use (for the Den's live quota probe). */
   credential?(): Promise<Credential>;

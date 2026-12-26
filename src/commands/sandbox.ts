@@ -95,7 +95,7 @@ function agentsLine(ctx: CommandContext): string {
 }
 
 /** Open a shell inside the sandbox in a new terminal window. */
-export async function openSandboxShell(ctx: CommandContext): Promise<void> {
+async function openSandboxShell(ctx: CommandContext): Promise<void> {
   const { sandbox } = ctx.manager;
 
   if ((await sandbox.support()).state !== "ready") {
@@ -120,7 +120,7 @@ export async function openSandboxShell(ctx: CommandContext): Promise<void> {
  * Sandbox mode on or off for this session. Running agents restart in the new place; their
  * MultiFox history stays, the provider's own session does not.
  */
-export function sandboxModeAction(ctx: CommandContext, on: boolean, yes = false): void {
+function sandboxModeAction(ctx: CommandContext, on: boolean, yes = false): void {
   const { manager } = ctx;
 
   if (on === manager.sandbox.enabled) {
@@ -148,11 +148,7 @@ export function sandboxModeAction(ctx: CommandContext, on: boolean, yes = false)
 }
 
 /** Stop, restart, rebuild or remove, asking first when agents use the sandbox (always for rebuild and remove). */
-export function sandboxAction(
-  ctx: CommandContext,
-  what: "start" | "stop" | "restart" | "rebuild" | "rm",
-  yes = false,
-): void {
+function sandboxAction(ctx: CommandContext, what: "start" | "stop" | "restart" | "rebuild" | "rm", yes = false): void {
   const { manager } = ctx;
   const name        = manager.sandbox.name;
   const using       = agentsLine(ctx);
@@ -241,8 +237,8 @@ export function rebuildNowPrompt(ctx: CommandContext): WizardSpec {
   };
 }
 
-export const START_SANDBOX = "Start sandbox";
-export const WITHOUT = "Continue without sandbox (this session)";
+const START_SANDBOX = "Start sandbox";
+const WITHOUT       = "Continue without sandbox (this session)";
 
 /**
  * A message for an agent that waits for a stopped sandbox: start it, or turn sandbox mode off for

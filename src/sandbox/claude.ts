@@ -341,7 +341,7 @@ export function sandboxClaudeSpawner(o: SpawnerOptions): (options: SpawnOptions)
  * would stay in the user's project (an empty package.json breaks npm there). Seen with Claude Code
  * 2.1.316 under both sbx and docker.
  */
-export const CLAUDE_PLACEHOLDERS = [
+const CLAUDE_PLACEHOLDERS = [
   ".env",
   ".env.local",
   ".env.development",

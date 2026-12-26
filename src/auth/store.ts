@@ -3,7 +3,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import type { Account } from "./types";
 
 const SERVICE = "multifox";
 
@@ -390,48 +389,5 @@ export class SecretStore {
       delete all[ref];
       this.writeFile(all);
     }
-  }
-}
-
-/** accounts.json: who is logged in where. Holds references only, never tokens. */
-export class AccountBook {
-  constructor(private readonly dir: string) {}
-
-  private get file(): string {
-    return join(this.dir, "accounts.json");
-  }
-
-  list(provider?: string): Account[] {
-    try {
-      if (!existsSync(this.file)) {
-        return [];
-      }
-
-      const all = (JSON.parse(readFileSync(this.file, "utf8")) as { accounts?: Account[] }).accounts ?? [];
-
-      return provider ? all.filter((a) => a.provider === provider) : all;
-    } catch {
-      return [];
-    }
-  }
-
-  add(account: Account): void {
-    this.save([...this.list().filter((a) => a.id !== account.id), account]);
-  }
-
-  remove(id: string): Account | undefined {
-    const all  = this.list();
-    const gone = all.find((a) => a.id === id);
-
-    if (gone) {
-      this.save(all.filter((a) => a.id !== id));
-    }
-
-    return gone;
-  }
-
-  private save(accounts: Account[]): void {
-    mkdirSync(this.dir, { recursive: true });
-    writeFileSync(this.file, JSON.stringify({ accounts }, null, 2));
   }
 }

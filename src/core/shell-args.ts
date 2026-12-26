@@ -31,7 +31,7 @@ const PS_SINGLE = new Set(["'", "‘", "’", "‚", "‛"]);
 const PS_DOUBLE = new Set(['"', "“", "”", "„"]);
 
 /** The quoting in force at `index` of `text` (a command template). */
-export function quoteAt(text: string, index: number, kind: ShellKind): Quote {
+function quoteAt(text: string, index: number, kind: ShellKind): Quote {
   let q: Quote = "none";
 
   for (let i = 0; i < index; i++) {
@@ -62,7 +62,7 @@ export function quoteAt(text: string, index: number, kind: ShellKind): Quote {
 }
 
 /** True when the placeholder at `index` begins a word, so its value would be a whole argument. */
-export function startsWord(text: string, index: number): boolean {
+function startsWord(text: string, index: number): boolean {
   let i = index - 1;
 
   // An opening quote right before the placeholder still starts the word.
@@ -74,7 +74,7 @@ export function startsWord(text: string, index: number): boolean {
 }
 
 /** How the command refers to variable `name` at a spot with quoting `q`. */
-export function envRef(name: string, kind: Exclude<ShellKind, "cmd">, q: Quote): string {
+function envRef(name: string, kind: Exclude<ShellKind, "cmd">, q: Quote): string {
   const ref = kind === "posix" ? `\${${name}}` : `\${env:${name}}`;
 
   if (q === "double") {
@@ -93,7 +93,7 @@ export function envRef(name: string, kind: Exclude<ShellKind, "cmd">, q: Quote):
  * template already opened, the value goes in as it is: quoting it again would close that quote and
  * leave the value bare (`type "{{file}}"` with `a & calc` would become `type ""a & calc""`).
  */
-export function cmdQuote(value: string, q: Quote = "none"): string {
+function cmdQuote(value: string, q: Quote = "none"): string {
   if (/["%!^\r\n]/.test(value)) {
     throw new Error(
       `The value ${JSON.stringify(value.slice(0, 40))} has characters cmd.exe cannot quote safely (" % ! ^ or a line break)`,

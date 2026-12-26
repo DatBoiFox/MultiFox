@@ -170,49 +170,45 @@ export function importClaudeSkills(paths: MultiFoxPaths, scope: Scope = "project
 
   const dest = scope === "global" ? paths.global.skills : paths.project.skills;
 
-  const copy = () => {
-    for (const entry of readdirSync(dir).sort()) {
-      const src = join(dir, entry);
-      let isDir = false;
+  for (const entry of readdirSync(dir).sort()) {
+    const src = join(dir, entry);
+    let isDir = false;
 
-      try {
-        isDir = statSync(src).isDirectory();
-      } catch {
-        res.notes.push(`${entry}: cannot be read (a broken link?)`);
-      }
-
-      if (!isDir) {
-        continue;
-      }
-
-      const text = readText(join(src, "SKILL.md"));
-
-      if (text === undefined) {
-        res.notes.push(`${entry}: no SKILL.md`);
-
-        continue;
-      }
-
-      const parsed = parseSkill(text, entry);
-
-      if (parsed.error) {
-        res.notes.push(`${entry}: ${parsed.error}`);
-
-        continue;
-      }
-
-      if (existsSync(join(dest, entry))) {
-        res.skipped.push(entry);
-
-        continue;
-      }
-
-      cpSync(src, join(dest, entry), { recursive: true, dereference: false, verbatimSymlinks: true });
-      res.imported.push(entry);
+    try {
+      isDir = statSync(src).isDirectory();
+    } catch {
+      res.notes.push(`${entry}: cannot be read (a broken link?)`);
     }
-  };
 
-  copy();
+    if (!isDir) {
+      continue;
+    }
+
+    const text = readText(join(src, "SKILL.md"));
+
+    if (text === undefined) {
+      res.notes.push(`${entry}: no SKILL.md`);
+
+      continue;
+    }
+
+    const parsed = parseSkill(text, entry);
+
+    if (parsed.error) {
+      res.notes.push(`${entry}: ${parsed.error}`);
+
+      continue;
+    }
+
+    if (existsSync(join(dest, entry))) {
+      res.skipped.push(entry);
+
+      continue;
+    }
+
+    cpSync(src, join(dest, entry), { recursive: true, dereference: false, verbatimSymlinks: true });
+    res.imported.push(entry);
+  }
 
   if (scope === "project" && res.imported.length) {
     res.notes.push("The project needs /trust again: review the imported skills first.");

@@ -25,7 +25,7 @@ const REPO_SCOPES = new Set(["local", "worktree"]);
  * `git config --show-scope --list`, which reads files and runs nothing; a file the repository
  * includes is reported with the including scope, and a `commondir` redirect shows up as `local`.
  */
-export function repoProgramOverrides(dir: string): string[] {
+function repoProgramOverrides(dir: string): string[] {
   return programOverrides(configListing(dir));
 }
 
@@ -95,7 +95,7 @@ export function repoProgramKeys(listing: string): string[] {
  * redirect) for MultiFox's own commits, merges and checkouts to run. Command-line config
  * wins over every config file.
  */
-export function hooklessGit(dir: string): SimpleGit {
+function hooklessGit(dir: string): SimpleGit {
   noHooksDir ??= mkdtempSync(join(tmpdir(), "multifox-nohooks-"));
 
   return simpleGit(dir, {

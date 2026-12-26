@@ -46,14 +46,14 @@ import { hostInfo, type HostInfo } from "./support";
  */
 export const DOCKER_IMAGE = "multifox-sandbox:1";
 
-export const DOCKERFILE = `FROM buildpack-deps:bookworm-scm
+const DOCKERFILE = `FROM buildpack-deps:bookworm-scm
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap socat && rm -rf /var/lib/apt/lists/*
 LABEL multifox.image="1"
 `;
 
-export const PROXY_IMAGE = "node:22-alpine";
-export const GUEST_HOME = "/home/mfox";
-export const PROXY_PORT = 3128;
+const PROXY_IMAGE = "node:22-alpine";
+const GUEST_HOME  = "/home/mfox";
+const PROXY_PORT  = 3128;
 
 export type DockerNetwork = "allowlist" | "open";
 
@@ -88,8 +88,8 @@ const LABEL_ROLE   = "multifox.role";
 const LABEL_OWNER  = "multifox.sandbox";
 const LABEL_MOUNTS = "multifox.mounts";
 
-export const proxyName = (name: string) => `${name}-proxy`;
-export const networkName = (name: string) => `${name}-net`;
+const proxyName   = (name: string) => `${name}-proxy`;
+const networkName = (name: string) => `${name}-net`;
 
 /**
  * The egress proxy, run with `node -e` in PROXY_IMAGE. Plain HTTP is forwarded, HTTPS goes through
@@ -146,7 +146,7 @@ function knownLocations(): string[] {
 }
 
 /** The absolute path of the docker CLI, or undefined. Relative PATH entries are skipped. */
-export function findDocker(env: NodeJS.ProcessEnv = process.env): string | undefined {
+function findDocker(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return findBinary("docker", knownLocations(), env);
 }
 
@@ -188,7 +188,7 @@ export function containerUser(
 }
 
 /** Proxy variables for the sandbox container (lower case too: curl reads only `http_proxy`). */
-export function proxyEnv(name: string): string[] {
+function proxyEnv(name: string): string[] {
   const url = `http://${proxyName(name)}:${PROXY_PORT}`;
   const no  = "localhost,127.0.0.1,::1";
 

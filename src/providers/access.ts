@@ -30,7 +30,7 @@ export interface AccessContext {
 }
 
 /** The category the access checks use: by origin for custom tools (see categoryFor). */
-export function accessCategory(toolName: string, ctx: Pick<AccessContext, "customTools">): ToolCategory {
+function accessCategory(toolName: string, ctx: Pick<AccessContext, "customTools">): ToolCategory {
   return categoryFor(toolName, { customTools: ctx.customTools });
 }
 

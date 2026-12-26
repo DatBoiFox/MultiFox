@@ -251,7 +251,7 @@ describe("workflow runs", () => {
     return {
       id,
       workflow: "p",
-      def:      { name: "p", description: "", trigger: { manual: true }, inputs: {}, steps: { a: { run, needs: [] } } },
+      def:      { name: "p", description: "", inputs: {}, steps: { a: { run, needs: [] } } },
       inputs:   {},
       status:   "failed",
       steps:    { a: { status: "failed", agents: [], iterations: 1 } },

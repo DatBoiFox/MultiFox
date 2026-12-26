@@ -35,7 +35,7 @@ describe("message bus", () => {
     expect(delivered).toEqual(["b", "b", "c"]);
     expect(bus.drain("b").map((m) => m.text)).toEqual(["hi b", "hi all"]);
     expect(bus.drain("b")).toEqual([]);
-    expect(bus.pending("a")).toBe(0);
+    expect(bus.drain("a")).toEqual([]);
   });
 });
 

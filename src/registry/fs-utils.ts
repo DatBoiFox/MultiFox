@@ -67,7 +67,7 @@ export { existsSync };
  * Keys that reach an object's prototype when assigned with `obj[key] = ...`. They are dropped from
  * data that comes from files, the network or a model.
  */
-export const UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 export function isSafeKey(key: string): boolean {
   return !UNSAFE_KEYS.has(key);

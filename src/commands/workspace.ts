@@ -15,7 +15,7 @@ const NO         = "no";
 const lower = (s: string) => s.toLowerCase();
 
 /** Completions for `<ws>`: workspace names and folders. */
-export function workspaceSuggestions(ctx: CommandContext): Suggestion[] {
+function workspaceSuggestions(ctx: CommandContext): Suggestion[] {
   return ctx.manager.workspaces.flatMap((w) => [
     { value: w.name, detail: `${w.access} · ${w.dir}`, group: "Workspaces" },
     { value: w.dir, label: w.dir, detail: w.name, group: "Folders" },

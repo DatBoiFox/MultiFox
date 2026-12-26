@@ -13,7 +13,7 @@
 const SECRET_NAME =
   /(_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIALS?)$|^(ANTHROPIC_|OPENAI_|AZURE_OPENAI_|COPILOT_|GH_TOKEN$|GITHUB_TOKEN$|AWS_SECRET|AWS_SESSION)/i;
 
-export function isSecretName(name: string): boolean {
+function isSecretName(name: string): boolean {
   return SECRET_NAME.test(name);
 }
 
@@ -159,7 +159,7 @@ function carriesCredentials(name: string, value: string): boolean {
 }
 
 /** Whether a variable passes the default allowlist (before the credential check). */
-export function isSafeEnvName(name: string): boolean {
+function isSafeEnvName(name: string): boolean {
   return SAFE_NAMES.has(name.toUpperCase()) || SAFE_PATTERNS.some((p) => p.test(name));
 }
 

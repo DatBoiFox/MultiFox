@@ -50,9 +50,6 @@ export interface Workspace {
   warning?: string;
 }
 
-/** Keys reserved for later versions: accepted with a warning, otherwise ignored. */
-const RESERVED = ["agent"];
-
 const entrySchema = z
   .object({
     name:    z.string().regex(WORKSPACE_NAME_RE, "use 1-40 letters, digits, -, _ and .").optional(),
@@ -99,15 +96,7 @@ export function parseWorkspaces(text: string | undefined, label = "workspaces.js
     return { entries: [], problems: [`${label}: expected { "workspaces": [ … ] }; the file is ignored`] };
   }
 
-  const top = { ...(raw as Record<string, unknown>) };
-
-  for (const k of RESERVED) {
-    if (k in top) {
-      problems.push(`${label}: "${k}" is not supported yet and is ignored`);
-      delete top[k];
-    }
-  }
-
+  const top        = raw as Record<string, unknown>;
   const unknownTop = Object.keys(top).filter((k) => k !== "workspaces");
 
   if (unknownTop.length) {
@@ -123,21 +112,8 @@ export function parseWorkspaces(text: string | undefined, label = "workspaces.js
   let primary: string | undefined;
 
   for (const [i, item] of ((top.workspaces as unknown[]) ?? []).entries()) {
-    const where = `${label}: entry ${i + 1}`;
-
-    const obj =
-      item && typeof item === "object" && !Array.isArray(item) ? { ...(item as Record<string, unknown>) } : item;
-
-    if (obj && typeof obj === "object") {
-      for (const k of RESERVED) {
-        if (k in (obj as Record<string, unknown>)) {
-          problems.push(`${where}: "${k}" is not supported yet and is ignored`);
-          delete (obj as Record<string, unknown>)[k];
-        }
-      }
-    }
-
-    const parsed = entrySchema.safeParse(obj);
+    const where  = `${label}: entry ${i + 1}`;
+    const parsed = entrySchema.safeParse(item);
 
     if (!parsed.success) {
       const issue = parsed.error.issues[0];

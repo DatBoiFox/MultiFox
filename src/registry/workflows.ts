@@ -10,8 +10,9 @@ import type { Scope } from "./agents";
 import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
 
 export const WORKFLOW_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
-export const STEP_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
-export const MAX_LOOP = 10;
+
+const STEP_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const MAX_LOOP   = 10;
 
 const AgentRefSchema = z.object({
   agent:  z.string().min(1),
@@ -19,7 +20,7 @@ const AgentRefSchema = z.object({
   prompt: z.string().optional(),
 });
 
-export const StepSchema = z
+const StepSchema = z
   .object({
     /** Run a defined agent on `prompt`. */
     agent:  z.string().min(1).optional(),
@@ -52,9 +53,6 @@ export type StepDef = z.infer<typeof StepSchema>;
 export const WorkflowSchema = z.object({
   name:        z.string().regex(WORKFLOW_NAME_RE, "use 1-40 letters, digits, - and _"),
   description: z.string().default(""),
-
-  /** Only manual runs exist for now; the field is kept so files can state it. */
-  trigger: z.record(z.string(), z.unknown()).default({ manual: true }),
 
   /** Input name -> type (informational) or { description }. A run needs a value for every input. */
   inputs: z.record(z.string(), z.unknown()).default({}),
@@ -106,7 +104,7 @@ export function ancestors(def: WorkflowDef, id: string): Set<string> {
 }
 
 /** Depth of each step: 0 for steps with no needs, else one more than the deepest need. */
-export function levels(def: WorkflowDef): Record<string, number> {
+function levels(def: WorkflowDef): Record<string, number> {
   const memo: Record<string, number> = {};
 
   const depth = (id: string, seen: Set<string>): number => {
@@ -246,7 +244,6 @@ function loadDir(dir: string, scope: Scope): ScopedWorkflow[] {
       out.push({
         name:        base.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || "workflow",
         description: "",
-        trigger:     { manual: true },
         inputs:      {},
         steps:       {},
         scope,
@@ -290,12 +287,11 @@ export function workflowProblems(paths: MultiFoxPaths): string[] {
 }
 
 export function workflowYaml(def: WorkflowDef): string {
-  const { name, description, trigger, inputs, permissions, steps } = def;
+  const { name, description, inputs, permissions, steps } = def;
 
   return YAML.stringify({
     name,
     ...(description ? { description } : {}),
-    trigger,
     ...(Object.keys(inputs).length ? { inputs } : {}),
     ...(permissions ? { permissions } : {}),
     steps,
@@ -366,7 +362,7 @@ export interface EvalContext {
 }
 
 /** Look up `a.b.c`; arrays answer `count` and `length` with their size. */
-export function lookup(ctx: unknown, path: string): unknown {
+function lookup(ctx: unknown, path: string): unknown {
   let cur: unknown = ctx;
 
   for (const seg of path.split(".")) {
@@ -460,7 +456,7 @@ export const shellSafe = (s: string): string =>
     .trim();
 
 /** The shell `exec` runs a step's `run:` line with. */
-export const stepShell = (): string => (process.platform === "win32" ? "cmd.exe" : "/bin/sh");
+const stepShell = (): string => (process.platform === "win32" ? "cmd.exe" : "/bin/sh");
 
 /**
  * A `run:` line with its `{{...}}` values passed as environment variables (`MF_V1`, `MF_V2`, …), so
@@ -496,7 +492,7 @@ export function renderShell(template: string, ctx: EvalContext, shell = stepShel
 
 export type StepStatus = "pending" | "running" | "done" | "failed" | "skipped" | "waiting";
 
-export const STATUS_ICON: Record<StepStatus, string> = {
+const STATUS_ICON: Record<StepStatus, string> = {
   pending: "○",
   running: "●",
   done:    "✔",
@@ -505,7 +501,7 @@ export const STATUS_ICON: Record<StepStatus, string> = {
   waiting: "✋",
 };
 
-export function describeStep(step: StepDef): string {
+function describeStep(step: StepDef): string {
   const kind           = stepKind(step);
   const bits: string[] = [];
 

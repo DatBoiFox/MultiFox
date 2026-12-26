@@ -16,7 +16,7 @@ parentPort.on("message", ({ id, text, max }) => {
 });
 `;
 
-export const REGEX_TIMEOUT_MS = 2_000;
+const REGEX_TIMEOUT_MS = 2_000;
 
 export class RegexTimeoutError extends Error {
   constructor(ms: number) {

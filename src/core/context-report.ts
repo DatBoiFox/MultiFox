@@ -6,13 +6,13 @@ import { listSkills, renderSkills } from "../registry/skills";
 import { estimateTokens } from "./tokens";
 
 /** One kind of content, e.g. the system prompt or the tool results. */
-export interface ContextPart {
+interface ContextPart {
   label: string;
   tokens: number;
 }
 
 /** A named entry with its cost, e.g. a memory file or a skill. */
-export interface ContextItem {
+interface ContextItem {
   name: string;
   tokens?: number;
 }

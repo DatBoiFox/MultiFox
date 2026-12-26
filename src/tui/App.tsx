@@ -84,7 +84,7 @@ interface WizardState {
 const NO_KEY = {} as Key;
 
 /** How long an approval request is on screen before a key or click can answer it. */
-export const APPROVAL_GUARD_MS = 400;
+const APPROVAL_GUARD_MS = 400;
 
 /** A request shown long enough to be read: keys typed into the prompt as it appears do not answer it. */
 function approvalReady(pending: { since?: number }): boolean {
@@ -434,7 +434,8 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       },
       exit: () => quit(),
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
+    // Built once per manager on purpose: the callbacks go through refs and state setters.
     [manager],
   );
 

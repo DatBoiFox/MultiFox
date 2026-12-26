@@ -22,7 +22,7 @@ function table(head: string[], rows: string[][]): string {
   ].join("\n");
 }
 
-export function commandsReference(): string {
+function commandsReference(): string {
   const groups = [...new Set(commands.map((c) => c.group))];
 
   const out = [
@@ -123,7 +123,7 @@ function schemaTable(schema: z.ZodType): string {
       );
 }
 
-export function configReference(): string {
+function configReference(): string {
   return [
     NOTE,
     "# Configuration",
@@ -165,7 +165,7 @@ function toolRows(tools: PortableTool[]): string[][] {
   ]);
 }
 
-export function toolsReference(): string {
+function toolsReference(): string {
   const none = undefined as never;
 
   // Only names, descriptions and shapes are read; no handler runs.
@@ -219,7 +219,7 @@ export function toolsReference(): string {
   ].join("\n");
 }
 
-export function keybindingsReference(): string {
+function keybindingsReference(): string {
   const keyTable = (keys: KeyHelp[]) =>
     table(
       ["Keys", "Action"],
@@ -242,7 +242,7 @@ export function keybindingsReference(): string {
   ].join("\n");
 }
 
-export function providersReference(): string {
+function providersReference(): string {
   const rows = Object.entries(BUILTIN_PROVIDERS).map(([name, p]) => [
     `\`${name}\``,
     p.type,

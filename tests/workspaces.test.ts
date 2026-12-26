@@ -77,9 +77,10 @@ describe("workspaces.json parsing", () => {
       }),
     );
 
-    expect(entries.map((e) => e.path)).toEqual(["../api", "../libs", "../y"]);
+    expect(entries.map((e) => e.path)).toEqual(["../api", "../libs"]);
     expect(entries[1]!.primary).toBeUndefined();
-    expect(problems.join("\n")).toMatch(/"agent" is not supported yet/);
+    expect(problems.join("\n")).toMatch(/unknown key "agent" is ignored/);
+    expect(problems.join("\n")).toMatch(/entry 5/);
     expect(problems.join("\n")).toMatch(/already used/);
     expect(problems.join("\n")).toMatch(/only one workspace can be primary/);
     expect(problems.join("\n")).toMatch(/entry 4: access/);

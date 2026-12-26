@@ -1,15 +1,15 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Account, AuthProvider, AuthStatus, Credential, LoginHooks, LoginMethod } from "./types";
-import type { AccountBook, SecretStore } from "./store";
+import type { AuthProvider, AuthStatus, Credential, LoginHooks, LoginMethod } from "./types";
+import type { SecretStore } from "./store";
 import { cliOutput, runCli, type CliRun } from "./cli";
 import { findOnPath } from "../core/which";
 
 const REF = "copilot:github";
 
 /** Env vars a Copilot agent takes a token from, in this order. They win over a CLI login, not over a saved token. */
-export const COPILOT_TOKEN_ENV = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+const COPILOT_TOKEN_ENV = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 
 /** `gh auth token` is asked again after this long. */
 const GH_TOKEN_TTL_MS = 60_000;
@@ -51,7 +51,7 @@ export function readCopilotCliUser(env: NodeJS.ProcessEnv = process.env, home = 
   }
 }
 
-export const defaultCopilotTools: CopilotTools = {
+const defaultCopilotTools: CopilotTools = {
   async copilotCli() {
     if (!findOnPath("copilot")) {
       return false;
@@ -82,7 +82,6 @@ export class CopilotAuth implements AuthProvider {
 
   constructor(
     private readonly store: SecretStore,
-    private readonly book: AccountBook,
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly tools: CopilotTools = defaultCopilotTools,
     private readonly run: CliRun = runCli,
@@ -217,8 +216,6 @@ export class CopilotAuth implements AuthProvider {
 
       await this.store.set(REF, secret!.trim());
 
-      this.book.add({ id: REF, provider: "copilot", label: "GitHub token", credentialRef: REF, createdAt: this.now() });
-
       return `Copilot: token saved (${await this.store.backend()}). New Copilot agents use it`;
     }
 
@@ -255,8 +252,6 @@ export class CopilotAuth implements AuthProvider {
 
     if (replaced) {
       await this.store.delete(REF);
-
-      this.book.remove(REF);
     }
 
     return `Signed in to GitHub with the ${method === "gh" ? "GitHub CLI" : "Copilot CLI"}. New Copilot agents use this login${replaced ? " (the token saved in MultiFox was removed)" : ""}${this.envNote()}`;
@@ -281,8 +276,6 @@ export class CopilotAuth implements AuthProvider {
     if (await this.store.get(REF)) {
       await this.store.delete(REF);
 
-      this.book.remove(REF);
-
       const next = await this.credential();
 
       return `Removed the GitHub token saved in MultiFox${next.source === "not signed in" ? "" : `. Copilot agents now use the ${next.source}`}`;
@@ -304,10 +297,6 @@ export class CopilotAuth implements AuthProvider {
     }
 
     return "Not signed in to Copilot";
-  }
-
-  listAccounts(): Account[] {
-    return this.book.list("copilot");
   }
 }
 

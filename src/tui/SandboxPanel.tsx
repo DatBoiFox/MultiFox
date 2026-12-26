@@ -15,7 +15,7 @@ import { Clickable, Hints, type Press } from "./Clickable";
  * c check again. A setup command is copied when clicked.
  */
 
-export const SANDBOX_COLOR: Record<SandboxState, string> = {
+const SANDBOX_COLOR: Record<SandboxState, string> = {
   off:         theme.muted,
   unavailable: theme.warn,
   starting:    theme.info,

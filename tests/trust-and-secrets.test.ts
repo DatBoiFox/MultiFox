@@ -470,7 +470,7 @@ describe("trust review", () => {
     expect(isTrusted(paths)).toBe(false);
   });
 
-  it("still accepts trust records written before per-file hashes", () => {
+  it("an old bare-hash trust record (another hash format) does not count as trusted", () => {
     const e = project();
 
     writeFileSync(join(e.project, ".multifox", "config.yaml"), "permissions: yolo\n");
@@ -484,6 +484,6 @@ describe("trust review", () => {
     const [k, v] = Object.entries(rec)[0]!;
 
     writeFileSync(file, JSON.stringify({ [k]: v.hash }));
-    expect(isTrusted(paths)).toBe(true);
+    expect(isTrusted(paths)).toBe(false);
   });
 });

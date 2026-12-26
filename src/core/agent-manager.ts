@@ -57,7 +57,7 @@ import type { SandboxBackend } from "../sandbox/backend";
 import { localToolHost, type ToolHost } from "../sandbox/tool-host";
 
 /** Why agents of a stopped sandbox wait. */
-export const SANDBOX_STOPPED = "sandbox stopped";
+const SANDBOX_STOPPED = "sandbox stopped";
 
 export interface SpawnOptions {
   /** Agent template name, or a provider ref like "claude", "ollama:llama3.3"; "" = no template, not even the default. */
@@ -434,11 +434,6 @@ export class AgentManager extends EventEmitter {
     };
   }
 
-  /** The working folders besides the main one (`this.cwd`): what `--add-dir` and the config added. */
-  get workDirs(): string[] {
-    return this.rootsFor(this.cwd).extra;
-  }
-
   /** A workspace by name (any case) or folder. */
   findWorkspace(ref: string): Workspace | undefined {
     const all    = this.workspaces;
@@ -758,11 +753,6 @@ export class AgentManager extends EventEmitter {
     return [`Added working folder ${r.dir} (saved to global config)`, r.warning ? `⚠ ${r.warning}` : ""]
       .filter(Boolean)
       .join("\n");
-  }
-
-  /** Remove a working folder (see removeWorkspace). */
-  removeWorkDir(dir: string): string {
-    return this.removeWorkspace(dir);
   }
 
   /** Put the new list of working folders in front of every agent's next prompt. */

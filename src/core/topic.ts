@@ -6,14 +6,14 @@ const STOP = new Set(
   ),
 );
 
-export function topicWords(text: string): Set<string> {
+function topicWords(text: string): Set<string> {
   const words = text.toLowerCase().match(/[a-z0-9_./-]{3,}/g) ?? [];
 
   return new Set(words.filter((w) => !STOP.has(w)));
 }
 
 /** Share of the smaller word set found in the other (0..1). */
-export function overlap(a: Set<string>, b: Set<string>): number {
+function overlap(a: Set<string>, b: Set<string>): number {
   if (!a.size || !b.size) {
     return 0;
   }
@@ -43,8 +43,7 @@ export interface TopicInput {
 }
 
 /** Below this overlap, a prompt reads as a new topic. */
-export const TOPIC_SHIFT_BELOW = 0.08;
-
+const TOPIC_SHIFT_BELOW  = 0.08;
 const MIN_TURNS          = 3;
 const MIN_CONTEXT_TOKENS = 6_000;
 const MIN_WORDS          = 5;

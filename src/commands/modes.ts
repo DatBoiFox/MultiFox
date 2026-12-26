@@ -16,7 +16,7 @@ import {
 export const modeLabel = (m: { name: string; icon?: string }): string => `${m.icon ? m.icon + " " : ""}${m.name}`;
 
 /** Short description of what a mode restricts, for pickers and /mode show. */
-export function describePolicy(m: ScopedModeDef): string {
+function describePolicy(m: ScopedModeDef): string {
   const bits: string[] = [];
 
   if (m.tools.allow?.length) {
@@ -71,7 +71,7 @@ function activeAgent(ctx: CommandContext) {
 }
 
 /** Put the agent on screen in a mode and say what changed. */
-export async function chooseMode(ctx: CommandContext, name: string | undefined): Promise<void> {
+async function chooseMode(ctx: CommandContext, name: string | undefined): Promise<void> {
   const agent = activeAgent(ctx);
 
   if (!agent) {
@@ -109,7 +109,7 @@ function modePicker(ctx: CommandContext): PickerSpec {
   };
 }
 
-export function modeWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
+function modeWizard(paths: MultiFoxPaths, done: () => void): WizardSpec {
   return {
     title: "New mode",
     steps: [

@@ -94,7 +94,7 @@ export interface FormField {
   reload?(values: Record<string, string>): Promise<Suggestion[]>;
 }
 
-export interface FormButton {
+interface FormButton {
   label: string;
 
   /** Does the work; an error keeps the form open and shows the message. A string is shown as a notice. */

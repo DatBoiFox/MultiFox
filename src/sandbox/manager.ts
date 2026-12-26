@@ -96,7 +96,7 @@ export function defaultProvision(): ProvisionSpec {
 }
 
 /** The guest script that installs Node and the Copilot runtime (exported for tests). */
-export const PROVISION_SCRIPT = `set -e
+const PROVISION_SCRIPT = `set -e
 case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported CPU $(uname -m)" >&2; exit 3;; esac
 base="$HOME/.local/mfox"
 mkdir -p "$base"

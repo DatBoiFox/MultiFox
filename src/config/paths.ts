@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { existsSync } from "node:fs";
 
-export interface ScopePaths {
+interface ScopePaths {
   root: string;
   config: string;
   providers: string;
@@ -57,7 +57,7 @@ function samePath(a: string, b: string): boolean {
 }
 
 /** Walk up from cwd looking for an existing .multifox dir (or a .git root); fall back to cwd. */
-export function findProjectRoot(cwd: string, globalRoot?: string): string {
+function findProjectRoot(cwd: string, globalRoot?: string): string {
   let dir = resolve(cwd);
   let gitRoot: string | undefined;
 

@@ -12,8 +12,6 @@ import { fuzzyScore } from "../commands/fuzzy";
 /** Columns the list takes when there is room for a preview next to it. */
 const listWidthFor = (width: number) => Math.min(44, Math.max(28, Math.floor(width * 0.45)));
 
-export { fuzzyScore };
-
 export interface SwitcherMatch {
   agent: AgentSnapshot;
   reason?: Attention;

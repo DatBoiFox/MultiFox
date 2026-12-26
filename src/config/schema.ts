@@ -1,8 +1,8 @@
 import { z } from "zod";
 
-export const PermissionModeSchema = z.enum(["ask", "auto-edits", "yolo"]);
+const PermissionModeSchema = z.enum(["ask", "auto-edits", "yolo"]);
 
-export const WorkspaceSchema = z
+const WorkspaceSchema = z
   .union([
     z.enum(["shared", "worktree"]),
     z.string().regex(/^path:.+/),

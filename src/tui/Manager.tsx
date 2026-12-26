@@ -68,7 +68,7 @@ export function managerRows(what: ManageKind, paths: MultiFoxPaths, iconMode: Ic
 }
 
 /** Files that were skipped or have gaps, shown under the list. */
-export function managerProblems(what: ManageKind, paths: MultiFoxPaths): string[] {
+function managerProblems(what: ManageKind, paths: MultiFoxPaths): string[] {
   if (what === "agents") {
     return agentProblems(
       paths,

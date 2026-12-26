@@ -27,7 +27,7 @@ import { hostInfo, interpretDiagnose, type DiagnoseCheck, type HostInfo } from "
  */
 
 /** The kit sandboxes are created from: it ships the `claude` CLI (Node and Copilot are added by provisioning). */
-export const SBX_KIT = "claude";
+const SBX_KIT = "claude";
 
 /** Marker line the guest shell prints on stderr before it runs the command. */
 const PID_MARK = "__MFOX_PID=";
@@ -44,7 +44,7 @@ function knownLocations(): string[] {
 }
 
 /** The absolute path of the sbx binary, or undefined when it is not installed. Relative PATH entries are skipped. */
-export function findSbx(env: NodeJS.ProcessEnv = process.env): string | undefined {
+function findSbx(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return findBinary("sbx", knownLocations(), env);
 }
 

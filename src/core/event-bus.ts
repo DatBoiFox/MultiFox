@@ -68,10 +68,6 @@ export class MessageBus extends EventEmitter {
     return msg;
   }
 
-  pending(agentId: string): number {
-    return this.inboxes.get(agentId)?.length ?? 0;
-  }
-
   /** Remove and return all pending messages for an agent. */
   drain(agentId: string): BusMessage[] {
     const box = this.inboxes.get(agentId);

@@ -27,8 +27,6 @@ import { CallCancelled, RunnerError, SandboxRunner, runnerArgv } from "./runner"
 export interface DirEntry {
   name: string;
   dir: boolean;
-  file: boolean;
-  link: boolean;
 }
 
 export interface FileInfo {
@@ -147,7 +145,7 @@ export function shellArgs(shell: string, command: string): { args: string[]; ver
  * A script tool's `inputSchema` is either a zod object, or a plain map of
  * `{ arg: "string" | "number" | "boolean" }` where a trailing `?` makes the argument optional.
  */
-export function scriptShape(schema: unknown): ZodRawShape {
+function scriptShape(schema: unknown): ZodRawShape {
   if (!schema || typeof schema !== "object") {
     return {};
   }
@@ -183,7 +181,7 @@ export function scriptShape(schema: unknown): ZodRawShape {
 }
 
 /** What the runner reports about a script tool's arguments, as a zod shape. */
-export function shapeFromInfo(
+function shapeFromInfo(
   schema: Record<string, { type?: string; optional?: boolean; description?: string }>,
 ): ZodRawShape {
   const shape: Record<string, z.ZodTypeAny> = {};
@@ -210,7 +208,7 @@ function scriptOutput(out: unknown): string {
 }
 
 /** Tools run on this machine. */
-export class LocalToolHost implements ToolHost {
+class LocalToolHost implements ToolHost {
   readonly kind = "local" as const;
 
   shellFor(configured: string | undefined, purpose: "agent" | "step"): string {
@@ -242,8 +240,6 @@ export class LocalToolHost implements ToolHost {
     return (await readdir(path, { withFileTypes: true })).map((e) => ({
       name: e.name,
       dir:  e.isDirectory(),
-      file: e.isFile(),
-      link: e.isSymbolicLink(),
     }));
   }
 
@@ -783,7 +779,7 @@ export class SandboxToolHost implements ToolHost {
 }
 
 /** An MCP stdio connection to a server running inside the sandbox. */
-export class SandboxStdioTransport implements Transport {
+class SandboxStdioTransport implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;

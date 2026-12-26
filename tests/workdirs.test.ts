@@ -227,15 +227,19 @@ describe("Working folders in the manager", () => {
     const { config, paths } = loadConfig(l.project, { additionalDirectories: ["../api"] });
 
     manager = new AgentManager(config, paths, l.project, { persist: false });
-    expect(manager.workDirs).toEqual([l.api].map((d) => expect.stringMatching(new RegExp(`${d.slice(-3)}$`, "i"))));
+
+    expect(manager.rootsFor(l.project).extra).toEqual(
+      [l.api].map((d) => expect.stringMatching(new RegExp(`${d.slice(-3)}$`, "i"))),
+    );
+
     expect(manager.addWorkDir(l.other)).toMatch(/Added working folder/);
-    expect(manager.workDirs).toHaveLength(2);
+    expect(manager.rootsFor(l.project).extra).toHaveLength(2);
     expect(manager.addWorkDir(l.other)).toMatch(/already/);
     expect(() => manager!.addWorkDir(join(l.project, "nope"))).toThrow(/No such folder/);
     expect(() => manager!.addWorkDir(join(l.project, ".multifox"))).toThrow(/configuration/);
-    expect(() => manager!.removeWorkDir(l.api)).toThrow(/config\.yaml/);
-    expect(manager.removeWorkDir(l.other)).toMatch(/Removed/);
-    expect(manager.workDirs).toHaveLength(1);
+    expect(() => manager!.removeWorkspace(l.api)).toThrow(/config\.yaml/);
+    expect(manager.removeWorkspace(l.other)).toMatch(/Removed/);
+    expect(manager.rootsFor(l.project).extra).toHaveLength(1);
   });
 
   it('an "always" answer never covers a call outside the working folders', () => {
@@ -293,6 +297,6 @@ describe("Working folders in the manager", () => {
 
     // Added folders are listed by their real path (the temp folder may be a link or a short name).
     expect(a.modeNote).toContain(realpathSync.native(l.api));
-    expect(insideRoots({ cwd: l.project, extra: manager.workDirs }, join(l.api, "x"))).toBe(true);
+    expect(insideRoots({ cwd: l.project, extra: manager.rootsFor(l.project).extra }, join(l.api, "x"))).toBe(true);
   });
 });

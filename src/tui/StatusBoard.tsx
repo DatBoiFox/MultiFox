@@ -39,7 +39,7 @@ export function orderAgents(agents: AgentSnapshot[]): Array<AgentSnapshot & { de
 }
 
 /** The agents holding the most context right now, biggest first: "lead 38.0k (71%) · scout 9.1k (48%*)". */
-export function contextBurners(agents: AgentSnapshot[], max = 3): string | undefined {
+function contextBurners(agents: AgentSnapshot[], max = 3): string | undefined {
   const using = agents
     .filter((a) => (a.contextTokens ?? 0) > 0 && a.state !== "stopped")
     .sort((a, b) => (b.contextTokens ?? 0) - (a.contextTokens ?? 0));

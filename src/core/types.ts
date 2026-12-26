@@ -13,9 +13,9 @@ export type AgentState =
 
 export type AgentRole = "lead" | "helper" | "solo";
 export type PermissionMode = "ask" | "auto-edits" | "yolo";
-export type WorkspaceMode = "shared" | "worktree" | "path";
+type WorkspaceMode = "shared" | "worktree" | "path";
 
-export interface WorkspaceSpec {
+interface WorkspaceSpec {
   mode: WorkspaceMode;
   path?: string;
 }

@@ -11,7 +11,7 @@ import { probeCopilot } from "./probes/copilot";
 import { probeOpenAICompat } from "./probes/openai-compat";
 
 /** Probe results are reused for this long unless the user refreshes. */
-export const USAGE_TTL_MS = 60_000;
+const USAGE_TTL_MS = 60_000;
 
 /** What the opt-in live quota probe reads, per adapter type. */
 const LIVE_SOURCES: Partial<Record<ProviderDef["type"], string>> = {

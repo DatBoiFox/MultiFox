@@ -8,7 +8,7 @@ import type { SetupStep, SupportResult } from "./backend";
  */
 
 /** The oldest sbx MultiFox was checked with. */
-export const MIN_SBX_VERSION = "0.56.0";
+const MIN_SBX_VERSION = "0.56.0";
 
 export interface HostInfo {
   platform: NodeJS.Platform;
@@ -78,7 +78,7 @@ function linuxDistro(): HostInfo["distro"] {
 }
 
 /** The commands to install or update sbx on this OS. */
-export function installCommand(platform: NodeJS.Platform, update = false): SetupStep {
+function installCommand(platform: NodeJS.Platform, update = false): SetupStep {
   if (platform === "win32") {
     return {
       label:   update ? "Update sbx" : "Install sbx (Docker Sandboxes)",

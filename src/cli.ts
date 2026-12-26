@@ -564,8 +564,7 @@ async function confirmCli(question: string): Promise<boolean> {
     throw new Error(`${question} Run it again with --yes to confirm.`);
   }
 
-  const { createInterface } = await import("node:readline/promises");
-  const rl                  = createInterface({ input: process.stdin, output: process.stdout });
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
 
   try {
     return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
@@ -861,10 +860,7 @@ sandbox
     withSandbox(async (m) => {
       await readySandbox(m);
 
-      if (m.sandbox.otherOwners().length) {
-        throw new Error("A MultiFox window still uses this sandbox; close it first.");
-      }
-
+      // rebuild() refuses while another MultiFox window uses the sandbox.
       await m.sandbox.rebuild();
 
       console.log(`Rebuilt ${m.sandbox.name}.`);

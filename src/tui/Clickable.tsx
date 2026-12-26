@@ -200,7 +200,8 @@ export function MouseProvider({
       events.off("mouse", onMouse);
       clearTimeout(recheck.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
+    // Not every value it reads on purpose: the handler reads the rest through refs.
   }, [events, altScreen, doubleClickMs]);
 
   const registry = useRef<MouseRegistry>({

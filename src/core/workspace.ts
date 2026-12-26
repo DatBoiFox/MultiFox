@@ -20,7 +20,7 @@ export interface WorkRoots {
   readOnly?: string[];
 }
 
-export function allRoots(w: WorkRoots): string[] {
+function allRoots(w: WorkRoots): string[] {
   return [w.cwd, ...(w.extra ?? [])];
 }
 
@@ -256,7 +256,7 @@ export function argsReachOutside(input: unknown, w: WorkRoots): string | undefin
 }
 
 /** The user's home folder, for messages. */
-export const HOME = homedir();
+const HOME = homedir();
 
 /**
  * Resolve a directory the user wants to add as a working folder: `~` and paths relative to `base`

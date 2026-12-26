@@ -4,7 +4,8 @@ export type ContextLevel = "ok" | "warn" | "high";
 
 /** Share of the window in use at which the meter turns yellow and red. */
 export const CONTEXT_WARN = 0.6;
-export const CONTEXT_HIGH = 0.8;
+
+const CONTEXT_HIGH = 0.8;
 
 /** Compact automatically above this share (providers that run MultiFox's own loop). */
 export const COMPACT_AT = 0.75;

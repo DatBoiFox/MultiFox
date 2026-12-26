@@ -9,11 +9,6 @@ import alignProperties from "./eslint-rules/align-properties.js";
  * before returns, and aligned values. `npm run format` runs both in the right order.
  */
 
-/** The code has a few `react-hooks` disable comments; this keeps them valid without the plugin. */
-const reactHooks = {
-  rules: { "exhaustive-deps": { meta: { schema: [] }, create: () => ({}) } },
-};
-
 const blocks = ["block-like", "if", "for", "while", "do", "switch", "try"];
 
 export default [
@@ -49,9 +44,8 @@ export default [
     },
     linterOptions: { reportUnusedDisableDirectives: "off" },
     plugins: {
-      "@stylistic":  stylistic,
-      "react-hooks": reactHooks,
-      local:         { rules: { "align-assignments": alignAssignments, "align-properties": alignProperties } },
+      "@stylistic": stylistic,
+      local:        { rules: { "align-assignments": alignAssignments, "align-properties": alignProperties } },
     },
     rules: {
       curly:                    ["error", "all"],

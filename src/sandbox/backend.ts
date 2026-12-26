@@ -92,7 +92,7 @@ export interface SandboxProcess {
   kill(): Promise<void>;
 }
 
-export type SupportState = "ready" | "setup" | "unsupported";
+type SupportState = "ready" | "setup" | "unsupported";
 
 export interface SetupStep {
   label: string;

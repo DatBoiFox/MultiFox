@@ -272,8 +272,6 @@ const handlers = {
     (await fsp.readdir(p.path, { withFileTypes: true })).map((e) => ({
       name: e.name,
       dir: e.isDirectory(),
-      file: e.isFile(),
-      link: e.isSymbolicLink(),
     })),
   stat: async (p) => {
     const s = await fsp.stat(p.path);
@@ -362,7 +360,7 @@ process.on("SIGTERM", shutdown);
 `;
 
 /** The `node -e` program that decodes and runs the runner source passed as the next argument. */
-export const RUNNER_BOOT = 'eval(Buffer.from(process.argv[1],"base64").toString("utf8"))';
+const RUNNER_BOOT = 'eval(Buffer.from(process.argv[1],"base64").toString("utf8"))';
 
 /** The guest command line that starts the runner with the given Node binary. */
 export function runnerArgv(node: string): string[] {

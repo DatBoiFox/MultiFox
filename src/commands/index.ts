@@ -1777,8 +1777,6 @@ export function completeArgs(input: string, ctx: CommandContext): Suggestion[] {
 
 import { helpTopics, helpTopicView } from "./help";
 
-export { listAgents, listSkills, listMcp, listProviders };
-
 /**
  * `/logout` and the accounts list: sign out after a yes. Signing out of Claude signs Claude Code
  * itself out on this machine, not only MultiFox, so it is never one keystroke.

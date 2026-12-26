@@ -1,32 +1,26 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
-import { AccountBook, SecretStore } from "./store";
+import { SecretStore } from "./store";
 import { ClaudeAuth } from "./claude";
 import { CopilotAuth } from "./copilot";
 import type { AuthProvider, AuthStatus } from "./types";
 
 export * from "./types";
-export { SecretStore, AccountBook } from "./store";
+export { SecretStore } from "./store";
 export { storedCopilotToken } from "./copilot";
 
 export interface AuthService {
   store: SecretStore;
-  book: AccountBook;
   providers: AuthProvider[];
   get(id: string): AuthProvider | undefined;
 }
 
 export function createAuth(paths: MultiFoxPaths): AuthService {
-  const store = new SecretStore(paths.global.root);
-  const book  = new AccountBook(paths.global.root);
+  const store                     = new SecretStore(paths.global.root);
+  const providers: AuthProvider[] = [new ClaudeAuth(undefined, undefined, undefined, store), new CopilotAuth(store)];
 
-  const providers: AuthProvider[] = [
-    new ClaudeAuth(undefined, undefined, undefined, store),
-    new CopilotAuth(store, book),
-  ];
-
-  return { store, book, providers, get: (id) => providers.find((p) => p.id === id) };
+  return { store, providers, get: (id) => providers.find((p) => p.id === id) };
 }
 
 /** Status of every provider that can warn about expiry. */

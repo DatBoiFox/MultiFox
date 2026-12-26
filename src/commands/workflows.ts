@@ -25,7 +25,6 @@ const SPEC = `A workflow is a YAML file:
 
 name: <name>
 description: <one line>
-trigger: { manual: true }
 inputs: { task: string }          # values the user gives when starting; refer to them as {{inputs.task}}
 steps:
   <step-id>:                       # ids start with a letter: letters, digits, - and _
@@ -139,7 +138,7 @@ export function shellLines(def: WorkflowDef): string[] {
 }
 
 /** Show the drafted graph and let the user save it, ask for a change, or drop it. */
-export function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: Scope): WizardSpec {
+function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: Scope): WizardSpec {
   const { paths } = ctx.manager;
   const existing  = getWorkflow(paths, draft.def.name);
 
@@ -187,7 +186,7 @@ export function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: S
 }
 
 /** `/workflow new`: name, then a description the model turns into steps. */
-export function workflowWizard(ctx: CommandContext, preset?: string): WizardSpec {
+function workflowWizard(ctx: CommandContext, preset?: string): WizardSpec {
   const { paths } = ctx.manager;
 
   return {
@@ -220,7 +219,7 @@ export function workflowWizard(ctx: CommandContext, preset?: string): WizardSpec
 
 const stamp = (t: number): string => new Date(t).toISOString().slice(5, 16).replace("T", " ");
 
-export function showRun(ctx: CommandContext, run: WorkflowRun): void {
+function showRun(ctx: CommandContext, run: WorkflowRun): void {
   ctx.ui.setView({ kind: "text", title: `workflow run · ${run.id}`, text: ctx.manager.workflows.describe(run) });
 }
 
@@ -305,7 +304,7 @@ function runsPicker(ctx: CommandContext): PickerSpec {
 }
 
 /** Start a run, asking for the inputs that were not given. */
-export function startRun(ctx: CommandContext, name: string, given: Record<string, string>): void {
+function startRun(ctx: CommandContext, name: string, given: Record<string, string>): void {
   const wf = getWorkflow(ctx.manager.paths, name);
 
   if (!wf) {

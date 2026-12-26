@@ -1,5 +1,5 @@
 import { findOnPath } from "../core/which";
-import type { Account, AuthProvider, AuthStatus, LoginHooks, LoginMethod } from "./types";
+import type { AuthProvider, AuthStatus, LoginHooks, LoginMethod } from "./types";
 import { classify } from "./types";
 import { CliMissingError, runCli } from "./cli";
 import type { SecretStore } from "./store";
@@ -13,7 +13,7 @@ const NOT_INSTALLED =
   "The claude CLI is not installed. Install Claude Code (npm i -g @anthropic-ai/claude-code), then try again, or paste a token from claude setup-token.";
 
 /** `claude <args>` through the shared CLI runner. */
-export const runClaudeCli: RunCli = (args, hooks) =>
+const runClaudeCli: RunCli = (args, hooks) =>
   runCli("claude", args, hooks).catch((e: Error) => {
     throw e instanceof CliMissingError ? new Error(NOT_INSTALLED) : e;
   });
@@ -193,12 +193,5 @@ export class ClaudeAuth implements AuthProvider {
     }
 
     return "Logged out of Claude";
-  }
-
-  /** The Agent SDK refreshes the CLI token whenever it spawns Claude Code; nothing to do here. */
-  listAccounts(): Account[] {
-    return readClaudeCredentials(this.env, this.home)?.accessToken
-      ? [{ id: "claude:default", provider: "claude", label: "Claude Code login", createdAt: 0 }]
-      : [];
   }
 }

@@ -7,7 +7,7 @@ import { listModes } from "../registry/modes";
 import { saveAgent } from "../registry/agents";
 
 /** "Start from" answer that means no saved agent: just a provider and model. */
-export const BLANK = "none";
+const BLANK = "none";
 
 /** What `/new [ref]` already said, to fill the form with (with flags, /new starts at once instead). */
 export interface NewAgentStart {

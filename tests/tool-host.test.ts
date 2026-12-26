@@ -124,7 +124,7 @@ describe("tool runner", () => {
     await h.writeFile(join(dir, "a", "b", "x.txt"), "héllo\nwörld");
     expect(readFileSync(join(dir, "a", "b", "x.txt"), "utf8")).toBe("héllo\nwörld");
     expect(await h.readFile(join(dir, "a", "b", "x.txt"))).toBe("héllo\nwörld");
-    expect(await h.readdir(join(dir, "a"))).toEqual([{ name: "b", dir: true, file: false, link: false }]);
+    expect(await h.readdir(join(dir, "a"))).toEqual([{ name: "b", dir: true }]);
     expect(await h.stat(join(dir, "a", "b", "x.txt"))).toMatchObject({ file: true, dir: false });
 
     // one runner serves every call

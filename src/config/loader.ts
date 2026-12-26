@@ -20,7 +20,7 @@ export interface LoadedConfig {
  * to needing trust). The default provider, model and aliases are left out: they decide which
  * provider (and whose paid key) gets the user's prompts and code.
  */
-export const UNTRUSTED_PROJECT_KEYS = new Set(["icons", "mouse", "theme", "modelInfo", "nudges", "limits", "rail"]);
+const UNTRUSTED_PROJECT_KEYS = new Set(["icons", "mouse", "theme", "modelInfo", "nudges", "limits", "rail"]);
 
 /** Limits an untrusted project may lower but never raise (more agents, deeper delegation, longer runs). */
 const CAPPED_LIMITS = ["maxConcurrentAgents", "maxDelegationDepth", "maxTurns"] as const;

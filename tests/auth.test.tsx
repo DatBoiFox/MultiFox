@@ -10,7 +10,7 @@ import { loadConfig } from "../src/config/loader";
 import { AgentManager } from "../src/core/agent-manager";
 import { App } from "../src/tui/App";
 import { MouseProvider } from "../src/tui/Clickable";
-import { AccountBook, SecretStore, classify, EXPIRY_WARN_MS, type AuthProvider } from "../src/auth";
+import { SecretStore, classify, EXPIRY_WARN_MS, type AuthProvider } from "../src/auth";
 import { ClaudeAuth } from "../src/auth/claude";
 import { CopilotAuth, readCopilotCliUser, type CopilotTools } from "../src/auth/copilot";
 import { claudeCredentials, withClaudeCredentials } from "../src/providers/claude";
@@ -144,17 +144,6 @@ describe("SecretStore", () => {
       expect(statSync(join(env.home, n)).mode & 0o777).toBe(0o600);
     }
   });
-
-  it("stores accounts as references only", () => {
-    env = tempEnv();
-
-    const book = new AccountBook(env.home);
-
-    book.add({ id: "x", provider: "copilot", label: "work", credentialRef: "x", createdAt: 1 });
-    expect(book.list("copilot")).toHaveLength(1);
-    expect(book.remove("x")?.label).toBe("work");
-    expect(book.list()).toHaveLength(0);
-  });
 });
 
 describe("ClaudeAuth", () => {
@@ -285,9 +274,8 @@ describe("CopilotAuth", () => {
     env = tempEnv();
 
     const store = new SecretStore(env.home, false);
-    const book  = new AccountBook(env.home);
 
-    return { store, book, run, auth: new CopilotAuth(store, book, envVars, tools(over), run, () => NOW) };
+    return { store, run, auth: new CopilotAuth(store, envVars, tools(over), run, () => NOW) };
   };
 
   it("offers only official sign-ins: the Copilot CLI (or installing it), the GitHub CLI and a token", async () => {
@@ -338,11 +326,9 @@ describe("CopilotAuth", () => {
     await auth.loginWith("token", { say: () => undefined }, "github_pat_abc");
     expect(await store.get("copilot:github")).toBe("github_pat_abc");
     expect((await auth.status()).state).toBe("ok");
-    expect(auth.listAccounts()).toHaveLength(1);
 
     await expect(auth.loginWith("cli", { say: () => undefined })).resolves.toContain("removed");
     expect(await store.get("copilot:github")).toBeUndefined();
-    expect(auth.listAccounts()).toHaveLength(0);
   });
 
   it("uses a saved token before an env token, and an env token before a CLI login", async () => {
@@ -402,12 +388,11 @@ describe("CopilotAuth", () => {
 
 function fakeProvider(over: Partial<AuthProvider>): AuthProvider {
   return {
-    id:           "claude",
-    title:        "Claude (subscription)",
-    status:       () => ({ state: "ok", detail: "Max" }),
-    login:        async () => "ok",
-    logout:       async () => "bye",
-    listAccounts: () => [],
+    id:     "claude",
+    title:  "Claude (subscription)",
+    status: () => ({ state: "ok", detail: "Max" }),
+    login:  async () => "ok",
+    logout: async () => "bye",
     ...over,
   };
 }
@@ -457,12 +442,10 @@ describe("/login /logout /accounts", () => {
   it("/login lists the ways to sign in and asks for a pasted token in a masked step", async () => {
     const m     = setup();
     const store = new SecretStore(env!.home, false);
-    const book  = new AccountBook(env!.home);
     const run   = vi.fn(async () => 0);
 
     m.auth.providers[1] = new CopilotAuth(
       store,
-      book,
       {},
       { copilotCli: async () => true, gh: () => false, npm: () => true },
       run,

@@ -46,7 +46,7 @@ export function mcpCommand(command: string, cwd: string, env: NodeJS.ProcessEnv 
 }
 
 /** Headers of an MCP server (tokens) never go over plain http to another machine. */
-export function checkMcpUrl(def: { url: string; headers?: Record<string, string> }): void {
+function checkMcpUrl(def: { url: string; headers?: Record<string, string> }): void {
   if (insecureBaseURL(def.url) && Object.values(def.headers ?? {}).some((v) => v)) {
     throw new Error(`${def.url} is plain http: its headers would travel unencrypted. Use https`);
   }

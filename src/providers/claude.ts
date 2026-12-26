@@ -195,7 +195,7 @@ export function claudeDisallowed(
  * workspace and protected-path checks. A PreToolUse hook that answers "ask" sends every call
  * through `canUseTool`. Deny rules still win.
  */
-export const routeThroughCanUseTool = {
+const routeThroughCanUseTool = {
   PreToolUse: [
     {
       hooks: [

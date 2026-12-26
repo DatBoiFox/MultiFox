@@ -2,7 +2,7 @@ import { Box, Text } from "ink";
 import { theme, shortPath } from "./theme";
 
 /** Plain ASCII fox, for terminals without Unicode (iconMode "ascii"). */
-export const FOX_ASCII = [" /\\     /\\ ", "/  \\___/  \\", "\\  o   o  /", " \\   v   / ", "  \\_____/  "];
+const FOX_ASCII = [" /\\     /\\ ", "/  \\___/  \\", "\\  o   o  /", " \\   v   / ", "  \\_____/  "];
 
 /** Block fox, about the size of a small mascot. */
 export const FOX_BLOCKS = ["█▄     ▄█", "███▄▄▄███", "██ ███ ██", "▝▜█████▛▘", "  ▝▜█▛▘  "];
