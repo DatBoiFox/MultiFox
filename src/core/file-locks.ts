@@ -64,7 +64,7 @@ export class FileLocks extends EventEmitter {
     return this.locks.get(normalizePath(path, cwd));
   }
 
-  acquire(path: string, owner: string, cwd?: string, ttlMs = this.ttlMs): { ok: boolean; holder?: string } {
+  acquire(path: string, owner: string, cwd?: string): { ok: boolean; holder?: string } {
     this.prune();
 
     const key      = normalizePath(path, cwd);
@@ -76,7 +76,7 @@ export class FileLocks extends EventEmitter {
 
     const now = Date.now();
 
-    this.locks.set(key, { path: key, owner, acquiredAt: existing?.acquiredAt ?? now, expiresAt: now + ttlMs });
+    this.locks.set(key, { path: key, owner, acquiredAt: existing?.acquiredAt ?? now, expiresAt: now + this.ttlMs });
     this.changed();
 
     return { ok: true };

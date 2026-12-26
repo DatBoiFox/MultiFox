@@ -872,12 +872,6 @@ export class SandboxManager extends EventEmitter {
     this.setState(this.enabled ? "stopped" : "off");
   }
 
-  /** Stop and start again (same folders; a rebuild is `rebuild()`). */
-  async restart(): Promise<void> {
-    await this.stop();
-    await this.start();
-  }
-
   /**
    * Look whether the sandbox this window uses still runs (it can be stopped from outside, e.g. by
    * `sbx stop`, or crash). Returns true when it was lost: its processes are gone, the state is
@@ -1030,13 +1024,6 @@ export class SandboxManager extends EventEmitter {
     this.opts.notify(`Stopped sandbox ${this.name}, left running by an earlier MultiFox session.`);
 
     return "stopped";
-  }
-
-  /** One line for notices and `multifox status`. */
-  describe(): string {
-    return this._state === "unavailable" || this._state === "error"
-      ? `sandbox: ${this._state} (${this.error ?? "unknown"})`
-      : `sandbox: ${this._state}`;
   }
 }
 

@@ -125,7 +125,6 @@ describe(".mcp.json and the Claude SDK", () => {
 
     const ctx = (trusted: boolean) =>
       ({
-        agentId:           "a",
         agentName:         "a",
         providerName:      "claude",
         def:               { type: "claude" },

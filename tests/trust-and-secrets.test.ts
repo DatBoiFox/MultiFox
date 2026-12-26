@@ -302,7 +302,6 @@ describe("credentials do not reach SDKs and MCP servers", () => {
       const { claudeAdapter } = await import("../src/providers/claude");
 
       const ctx = {
-        agentId:           "a",
         agentName:         "a",
         providerName:      "claude",
         def:               { type: "claude" },

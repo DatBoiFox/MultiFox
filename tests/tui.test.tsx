@@ -1162,7 +1162,6 @@ describe("Mouse", () => {
       ...(["claude", "copilot"] as const).map((id) => ({
         id,
         title:      id === "claude" ? "Claude" : "GitHub Copilot",
-        strategy:   "delegatedCli" as const,
         status:     () => ({ state, detail: state === "ok" ? "token saved in MultiFox (keychain)" : "not signed in" }),
         credential: async () => ({ source: state === "ok" ? "token saved in MultiFox (keychain)" : "not signed in" }),
         login:      async () => "ok",
@@ -2011,7 +2010,6 @@ describe("Mouse", () => {
       ...(["claude", "copilot"] as const).map((id) => ({
         id,
         title:        id === "claude" ? "Claude" : "GitHub Copilot",
-        strategy:     "delegatedCli" as const,
         status:       () => ({ state: "out" as const, detail: "not signed in" }),
         login:        async () => "ok",
         logout:       async () => "bye",

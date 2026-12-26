@@ -163,10 +163,10 @@ const refIsProvider = (ctx: CommandContext, args: ParsedArgs) => {
 };
 
 /**
- * Flags of /new and /delegate, with the values worth offering, in the order they are usually
- * given: what it is called, where it runs (provider, then that provider's models), what it is for.
+ * Flags of /new, with the values worth offering, in the order they are usually given: what it is
+ * called, where it runs (provider, then that provider's models), what it is for.
  */
-const launchFlags = (more: FlagSpec[] = []): FlagSpec[] => [
+const NEW_FLAGS: FlagSpec[] = [
   {
     name:   "name",
     detail: "what to call the agent",
@@ -221,7 +221,13 @@ const launchFlags = (more: FlagSpec[] = []): FlagSpec[] => [
     },
   },
   { name: "purpose", detail: "what the agent is for, shown in the rail (quote it)", value: true },
-  ...more,
+  {
+    name:   "group",
+    detail: "rail group",
+    value:  true,
+    values: (ctx) =>
+      [...new Set(ctx.manager.list().flatMap((a) => (a.group ? [a.group] : [])))].map((value) => ({ value })),
+  },
   {
     name:   "mode",
     detail: "mode to start in",
@@ -230,16 +236,6 @@ const launchFlags = (more: FlagSpec[] = []): FlagSpec[] => [
   },
   { name: "worktree", detail: "work in its own git worktree" },
 ];
-
-const NEW_FLAGS = launchFlags([
-  {
-    name:   "group",
-    detail: "rail group",
-    value:  true,
-    values: (ctx) =>
-      [...new Set(ctx.manager.list().flatMap((a) => (a.group ? [a.group] : [])))].map((value) => ({ value })),
-  },
-]);
 
 /** `/agents`, `/skills`, `/mcp`: the subcommand, then the entry it works on. */
 const manageArg =

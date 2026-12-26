@@ -16,8 +16,6 @@ import { resolveWorkDir } from "../core/workspace";
 
 export type Access = "read-write" | "read-only";
 
-export const ACCESS: Access[] = ["read-write", "read-only"];
-
 /** Names: letters, digits, `-`, `_` and `.`, unique without regard to case. */
 export const WORKSPACE_NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 

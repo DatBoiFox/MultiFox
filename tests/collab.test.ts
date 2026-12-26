@@ -5,6 +5,9 @@ import { simpleGit } from "simple-git";
 import { tempEnv } from "./helpers";
 import { MessageBus } from "../src/core/event-bus";
 import { TaskBoard } from "../src/core/task-board";
+import { AgentManager } from "../src/core/agent-manager";
+import { createCollabTools } from "../src/core/collab-tools";
+import { loadConfig } from "../src/config/loader";
 import { FileLocks } from "../src/core/file-locks";
 import { createWorktree, mergeWorktree, worktreeDiff } from "../src/core/worktree";
 import { decide } from "../src/providers/policy";
@@ -61,6 +64,33 @@ describe("task board", () => {
 
     board.releaseOwner("a");
     expect(board.get(t.id)).toMatchObject({ status: "open", owner: undefined });
+  });
+
+  it("report_progress refuses a task another agent claimed, but not an unclaimed one", async () => {
+    env = tempEnv();
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { defaultProvider: "mock" });
+    const manager           = new AgentManager(config, paths, env.project, { persist: false });
+
+    try {
+      const a        = await manager.spawn({ name: "a" });
+      const b        = await manager.spawn({ name: "b" });
+      const progress = (r: typeof a) => createCollabTools(manager, r).find((t) => t.name === "report_progress")!;
+      const mine     = manager.board.create("mine", { owner: a.id });
+      const open     = manager.board.create("open");
+
+      await expect(progress(b).handler({ percent: 50, task_id: mine.id })).rejects.toThrow(/owned by someone else/);
+      expect(manager.board.get(mine.id)!.progress).toBe(0);
+
+      expect(await progress(a).handler({ percent: 50, task_id: mine.id })).toBe("Progress recorded.");
+      expect(manager.board.get(mine.id)!.progress).toBe(50);
+
+      expect(await progress(b).handler({ percent: 30, task_id: open.id })).toBe("Progress recorded.");
+      expect(manager.board.get(open.id)!.progress).toBe(30);
+    } finally {
+      await manager.shutdown();
+    }
   });
 });
 

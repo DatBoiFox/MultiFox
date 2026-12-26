@@ -9,17 +9,10 @@ import { saveAgent } from "../registry/agents";
 /** "Start from" answer that means no saved agent: just a provider and model. */
 export const BLANK = "none";
 
-/** What `/new [ref] [--flags]` already said, to fill the form with. */
+/** What `/new [ref]` already said, to fill the form with (with flags, /new starts at once instead). */
 export interface NewAgentStart {
   /** A saved agent ("lead") or a provider ref ("claude", "ollama:qwen3"). */
   ref?: string;
-  name?: string;
-  provider?: string;
-  model?: string;
-  purpose?: string;
-  group?: string;
-  mode?: string;
-  worktree?: boolean;
 }
 
 /**
@@ -95,7 +88,7 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
     return modelChoices(v);
   };
 
-  // Start values: the saved agent or provider named on the line, then any flags.
+  // Start values: the saved agent or provider named on the line.
   const refProvider            = ref && !refDef && resolveProviderRef(manager.paths, ref) ? ref : undefined;
   const [refHead, ...refModel] = (refProvider ?? "").split(":");
 
@@ -103,13 +96,13 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
     from: refDef?.name ?? (!ref && cfg.defaultAgent && manager.agentDef(cfg.defaultAgent) ? cfg.defaultAgent : BLANK),
   };
 
-  values.provider = start.provider ?? (refProvider ? refHead! : (template(values)?.provider ?? cfg.defaultProvider));
-  values.model    = start.model ?? (refModel.length ? refModel.join(":") : defaultModel(values));
-  values.name     = start.name ?? freeAgentName(baseName(values));
-  values.purpose  = start.purpose ?? template(values)?.description ?? "";
-  values.group    = start.group ?? "";
-  values.mode     = start.mode ?? template(values)?.mode ?? "";
-  values.worktree = start.worktree || template(values)?.workspace.mode === "worktree" ? "on" : "";
+  values.provider = refProvider ? refHead! : (template(values)?.provider ?? cfg.defaultProvider);
+  values.model    = refModel.length ? refModel.join(":") : defaultModel(values);
+  values.name     = freeAgentName(baseName(values));
+  values.purpose  = template(values)?.description ?? "";
+  values.group    = "";
+  values.mode     = template(values)?.mode ?? "";
+  values.worktree = template(values)?.workspace.mode === "worktree" ? "on" : "";
 
   // `agent: ""` (not undefined) starts from nothing, so the configured default agent is not used either.
   const spawn = (v: Record<string, string>, agent: string) =>

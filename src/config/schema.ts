@@ -334,7 +334,6 @@ export type SandboxConfig = Config["sandbox"];
 export const SkillFrontmatterSchema = z.object({
   name:        z.string(),
   description: z.string().default(""),
-  tools:       z.array(z.string()).optional(),
 });
 
 export interface SkillDef {

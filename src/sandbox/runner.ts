@@ -262,7 +262,6 @@ function describeSchema(schema) {
 }
 
 const handlers = {
-  ping: async () => ({ node: process.version }),
   read: (p) => fsp.readFile(p.path, "utf8"),
   write: async (p) => {
     await fsp.mkdir(path.dirname(p.path), { recursive: true });

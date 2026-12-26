@@ -25,7 +25,6 @@ export const stateColor: Record<AgentState, string> = {
   thinking: theme.fox,
   tool:     theme.tool,
   waiting:  theme.warn,
-  blocked:  theme.warn,
   done:     theme.ok,
   error:    theme.err,
   stopped:  theme.muted,

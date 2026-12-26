@@ -79,7 +79,6 @@ export const defaultCopilotTools: CopilotTools = {
 export class CopilotAuth implements AuthProvider {
   readonly id = "copilot";
   readonly title = "GitHub Copilot";
-  readonly strategy = "delegatedCli" as const;
 
   constructor(
     private readonly store: SecretStore,

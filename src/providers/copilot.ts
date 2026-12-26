@@ -324,10 +324,7 @@ class CopilotAgentSession implements ProviderSession {
   private mcpStates = new Map<string, McpContext>();
   private opening?: Promise<CopilotSession>;
 
-  constructor(
-    private ctx: ProviderContext,
-    private def: ProviderDef,
-  ) {}
+  constructor(private ctx: ProviderContext) {}
 
   /** Session options; in sandbox mode with guest paths for the folders and local MCP servers. */
   private sessionConfig(sdk: SDK): import("@github/copilot-sdk").SessionConfig {
@@ -367,7 +364,7 @@ class CopilotAgentSession implements ProviderSession {
     }
 
     return {
-      model:            ctx.model ?? this.def.defaultModel,
+      model:            ctx.model ?? ctx.def.defaultModel,
       workingDirectory: cwd,
       ...(extra.length ? { additionalDirectories: extra } : {}),
       systemMessage: { mode: "append", content: ctx.systemPrompt },
@@ -440,7 +437,7 @@ class CopilotAgentSession implements ProviderSession {
 
   private async open(): Promise<CopilotSession> {
     const { ctx } = this;
-    const shared  = await getClient(this.def, ctx.bash, ctx.sandbox);
+    const shared  = await getClient(ctx.def, ctx.bash, ctx.sandbox);
 
     if (this.session && this.client === shared.client) {
       return this.session;
@@ -859,7 +856,7 @@ class CopilotAgentSession implements ProviderSession {
 export const copilotAdapter: ProviderAdapter = {
   type: "copilot",
   async createSession(ctx) {
-    return new CopilotAgentSession(ctx, ctx.def);
+    return new CopilotAgentSession(ctx);
   },
   async listModels(def) {
     const { client } = await getClient(def);

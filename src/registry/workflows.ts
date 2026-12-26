@@ -447,9 +447,9 @@ export function evalCondition(expr: string, ctx: EvalContext): boolean {
   return neg ? !truthy : truthy;
 }
 
-/** Replace {{path}} with values; `escape` is applied to each value (used for shell commands). */
-export function render(template: string, ctx: EvalContext, escape: (s: string) => string = (s) => s): string {
-  return template.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_all, expr: string) => escape(text(literalOrPath(expr, ctx))));
+/** Replace {{path}} with values (in step messages and prompts; never in shell commands). */
+export function render(template: string, ctx: EvalContext): string {
+  return template.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_all, expr: string) => text(literalOrPath(expr, ctx)));
 }
 
 /** Values placed in a shell command lose characters the shell would act on. */

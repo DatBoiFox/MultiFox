@@ -51,7 +51,6 @@ function providerCtx(over: Partial<ProviderContext>): ProviderContext {
   mkdirSync(env.home, { recursive: true });
 
   return {
-    agentId:           "a1",
     agentName:         "coder",
     providerName:      "p",
     def:               { type: "mock" } as ProviderContext["def"],

@@ -1869,27 +1869,25 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       body = <HomeView manager={manager} iconMode={iconMode} fill={fill} press={press} />;
       break;
     case "session":
-      body = activeAgent ? (
-        <SessionView
-          agent={activeAgent}
-          width={contentWidth}
-          height={mainHeight}
-          scroll={scroll}
-          thinking={display.thinking}
-          progress={display.progress}
-          lines={sessionLines}
-          iconMode={iconMode}
-          frame={frame}
-          nameOf={nameOf}
-          onApprove={(answer) => {
-            const pending = activeAgent.pendingPermission;
+      body =
+        activeAgent && sessionLines ? (
+          <SessionView
+            agent={activeAgent}
+            width={contentWidth}
+            height={mainHeight}
+            scroll={scroll}
+            lines={sessionLines}
+            iconMode={iconMode}
+            frame={frame}
+            onApprove={(answer) => {
+              const pending = activeAgent.pendingPermission;
 
-            if (pending && approvalReady(pending)) {
-              manager.resolvePermission(activeAgent.id, answer, pending.id);
-            }
-          }}
-        />
-      ) : null;
+              if (pending && approvalReady(pending)) {
+                manager.resolvePermission(activeAgent.id, answer, pending.id);
+              }
+            }}
+          />
+        ) : null;
 
       break;
     case "status":
@@ -1958,7 +1956,6 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         <SandboxView
           manager={manager}
           press={press}
-          now={Date.now()}
           onCopy={(command) => notify(copyToClipboard(command) ? `Copied: ${command}` : `Run: ${command}`, "info")}
         />
       );

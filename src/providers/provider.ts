@@ -8,7 +8,6 @@ import type { SandboxAgentHost } from "../sandbox/claude";
 import type { SessionContext } from "../core/context-report";
 
 export interface ProviderContext {
-  agentId: string;
   agentName: string;
   providerName: string;
   def: ProviderDef;

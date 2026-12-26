@@ -324,7 +324,6 @@ describe("Claude in the sandbox: host-side checks", () => {
     mkdirSync(join(root, ".claude"), { recursive: true });
 
     return {
-      agentId:           "a1",
       agentName:         "coder",
       providerName:      "p",
       def:               { type: "claude", options: { executable: "C:\\host\\claude.exe" } } as ProviderContext["def"],
@@ -495,7 +494,6 @@ describe("Claude progress in the transcript", () => {
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "token-for-tests-0001");
 
     const session = await claudeAdapter.createSession({
-      agentId:           "a1",
       agentName:         "coder",
       providerName:      "claude",
       def:               { type: "claude" } as ProviderContext["def"],
@@ -575,7 +573,6 @@ describe("Claude progress in the transcript", () => {
     ];
 
     const session = await claudeAdapter.createSession({
-      agentId:           "a1",
       agentName:         "coder",
       providerName:      "claude",
       def:               { type: "claude" } as ProviderContext["def"],

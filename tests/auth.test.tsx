@@ -404,7 +404,6 @@ function fakeProvider(over: Partial<AuthProvider>): AuthProvider {
   return {
     id:           "claude",
     title:        "Claude (subscription)",
-    strategy:     "delegatedCli",
     status:       () => ({ state: "ok", detail: "Max" }),
     login:        async () => "ok",
     logout:       async () => "bye",

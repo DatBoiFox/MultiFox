@@ -36,7 +36,6 @@ export function isClaudeOauthToken(value: string): boolean {
 export class ClaudeAuth implements AuthProvider {
   readonly id = "claude";
   readonly title = "Claude";
-  readonly strategy = "delegatedCli" as const;
 
   constructor(
     private readonly env: NodeJS.ProcessEnv = process.env,

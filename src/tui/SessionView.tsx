@@ -240,32 +240,16 @@ export interface SessionViewProps {
   width: number;
   height: number;
   scroll: number;
-  thinking: ThinkingDisplay;
-  progress: boolean;
   iconMode: IconMode;
   frame: number;
-  nameOf: (id: string) => string;
 
-  /** Precomputed toLines() output, when the caller already needed it. */
-  lines?: Line[];
+  /** The transcript as toLines() renders it (the caller needs it too, for scrolling). */
+  lines: Line[];
   onApprove?: (answer: "yes" | "no" | "always") => void;
 }
 
-export function SessionView({
-  agent,
-  width,
-  height,
-  scroll,
-  thinking,
-  progress,
-  iconMode,
-  frame,
-  nameOf,
-  lines: given,
-  onApprove,
-}: SessionViewProps) {
+export function SessionView({ agent, width, height, scroll, iconMode, frame, lines, onApprove }: SessionViewProps) {
   const s          = agent.snapshot();
-  const lines      = given ?? toLines(agent.transcript, width - 2, { thinking, progress, nameOf });
   const bodyHeight = transcriptRows(height, s.pendingPermission, width);
   const maxScroll  = Math.max(0, lines.length - bodyHeight);
   const offset     = Math.min(scroll, maxScroll);

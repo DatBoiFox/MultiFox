@@ -7,7 +7,6 @@ export type AgentState =
   | "thinking"
   | "tool"
   | "waiting" // waiting on a permission prompt or a helper agent
-  | "blocked" // blocked by a file lock
   | "done"
   | "error"
   | "stopped";
@@ -61,7 +60,6 @@ export type AgentEvent =
       outputTokens: number;
       costUsd?: number;
       cacheReadTokens?: number;
-      cacheWriteTokens?: number;
     }
 
   /**

@@ -98,7 +98,7 @@ class FakeBackend implements SandboxBackend {
     this.vms.get(name)!.state = "running";
   }
 
-  async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
+  async exec(_name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
     this.calls.push(`exec ${argv.join(" ").slice(0, 40)}${opts.env?.length ? ` env=${opts.env.join(",")}` : ""}`);
 
     return { code: 0, stdout: "/home/agent\nx86_64\n", stderr: "" };

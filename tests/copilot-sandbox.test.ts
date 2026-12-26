@@ -142,7 +142,6 @@ function fakeHost(root: string, execs: string[][] = []) {
 
 function ctx(over: Partial<ProviderContext>): ProviderContext {
   return {
-    agentId:      "a1",
     agentName:    "coder",
     providerName: "copilot",
     def:          { type: "copilot", apiKey: "ghp_secret_token" } as ProviderContext["def"],

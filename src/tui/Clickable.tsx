@@ -19,12 +19,11 @@ interface Target {
   setHover: (on: boolean) => void;
 }
 
-const interactive = (h: ClickableHandlers) => Boolean(h.onClick || h.onDoubleClick || h.onMiddleClick);
+const interactive = (h: ClickableHandlers) => Boolean(h.onClick || h.onDoubleClick);
 
 interface ClickableHandlers {
   onClick?: (at: ClickInfo) => void;
   onDoubleClick?: (at: ClickInfo) => void;
-  onMiddleClick?: () => void;
 }
 
 interface MouseRegistry {
@@ -176,8 +175,9 @@ export function MouseProvider({
       const h  = best.target.handlers();
       const at = { x: e.x - best.rect.x, y: y - best.rect.y };
 
+      // The middle button is ignored, also for double clicks.
       if (e.button === "middle") {
-        return h.onMiddleClick?.();
+        return;
       }
 
       const now    = Date.now();
@@ -236,14 +236,14 @@ export type ClickableProps = BoxProps & ClickableHandlers & { children?: React.R
  * A Box that reacts to mouse clicks and gets the hover background while the pointer is over it.
  * Without a MouseProvider (tests, --no-mouse) it is just a Box.
  */
-export function Clickable({ onClick, onDoubleClick, onMiddleClick, children, ...box }: ClickableProps) {
+export function Clickable({ onClick, onDoubleClick, children, ...box }: ClickableProps) {
   const registry          = useContext(MouseContext);
   const id                = useId();
   const ref               = useRef<DOMElement>(null);
   const [hover, setHover] = useState(false);
   const handlers          = useRef<ClickableHandlers>({});
 
-  handlers.current = { onClick, onDoubleClick, onMiddleClick };
+  handlers.current = { onClick, onDoubleClick };
 
   useEffect(
     () => registry?.register(id, { node: () => ref.current, handlers: () => handlers.current, setHover }),

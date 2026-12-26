@@ -32,7 +32,6 @@ const STATE_FACES: Partial<Record<AgentState, { emoji: string; ascii: string }>>
   idle:    { emoji: "💤", ascii: "zZ" },
   error:   { emoji: "💥", ascii: "x.x" },
   waiting: { emoji: "✋", ascii: "?!" },
-  blocked: { emoji: "🔒", ascii: "[L]" },
   done:    { emoji: "✅", ascii: "ok" },
   stopped: { emoji: "⏹", ascii: "[]" },
 };

@@ -208,12 +208,10 @@ export async function mergeWorktree(repoRoot: string, wt: Worktree, message: str
   return res.result ?? "merged";
 }
 
-export async function removeWorktree(repoRoot: string, wt: Worktree, deleteBranch = false): Promise<void> {
+/** Remove the worktree folder and delete its branch. */
+export async function removeWorktree(repoRoot: string, wt: Worktree): Promise<void> {
   const git = hooklessGit(repoRoot);
 
   await git.raw(["worktree", "remove", "--force", wt.path]).catch(() => undefined);
-
-  if (deleteBranch) {
-    await git.raw(["branch", "-D", wt.branch]).catch(() => undefined);
-  }
+  await git.raw(["branch", "-D", wt.branch]).catch(() => undefined);
 }

@@ -55,10 +55,8 @@ export class TaskBoard extends EventEmitter {
     }
   }
 
-  list(filter?: { owner?: string; status?: Task["status"] }): Task[] {
-    return [...this.tasks.values()].filter(
-      (t) => (!filter?.owner || t.owner === filter.owner) && (!filter?.status || t.status === filter.status),
-    );
+  list(filter?: { status?: Task["status"] }): Task[] {
+    return [...this.tasks.values()].filter((t) => !filter?.status || t.status === filter.status);
   }
 
   get(id: string): Task | undefined {

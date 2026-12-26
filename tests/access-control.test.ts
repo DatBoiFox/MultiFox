@@ -75,7 +75,6 @@ function providerCtx(over: Partial<ProviderContext> & { asked?: string[] }): Pro
   const asked = over.asked ?? [];
 
   return {
-    agentId:        "a1",
     agentName:      "coder",
     providerName:   "p",
     def:            { type: "mock" } as ProviderContext["def"],

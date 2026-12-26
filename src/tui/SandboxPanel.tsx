@@ -52,14 +52,12 @@ export interface SandboxViewProps {
 
   /** Copy a setup command (clicked). */
   onCopy?: (command: string) => void;
-
-  /** Re-render tick from the App: the panel reloads what the backend reports on sandbox changes. */
-  now?: number;
 }
 
 const label = (s: string) => <Text color={theme.muted}>{s.padEnd(10)}</Text>;
 
-export function SandboxView({ manager, press, onCopy, now = Date.now() }: SandboxViewProps) {
+export function SandboxView({ manager, press, onCopy }: SandboxViewProps) {
+  const now                   = Date.now();
   const sb                    = manager.sandbox;
   const [support, setSupport] = useState<SupportResult>();
 

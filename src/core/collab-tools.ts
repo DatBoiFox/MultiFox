@@ -207,8 +207,9 @@ export function createCollabTools(manager: AgentManager, self: AgentRuntime): Po
 
         const tid = task_id ?? self.taskId;
 
+        // A task another agent claimed is refused; an unclaimed one may be updated by anyone.
         if (tid && manager.board.get(tid)) {
-          manager.board.progress(tid, percent);
+          manager.board.progress(tid, percent, self.id);
         }
 
         return "Progress recorded.";

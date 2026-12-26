@@ -1,5 +1,3 @@
-export type AuthStrategy = "apiKey" | "oauthPkce" | "deviceCode" | "delegatedCli";
-
 export type AuthState = "ok" | "expiring" | "expired" | "out";
 
 export interface AuthStatus {
@@ -50,13 +48,11 @@ export interface AuthProvider {
   /** Provider type this handles: "claude" | "copilot". */
   id: string;
   title: string;
-  strategy: AuthStrategy;
   status(): Promise<AuthStatus> | AuthStatus;
 
   /** Sign in the default way, without questions (the expiry banner's Re-login). */
   login(hooks: LoginHooks): Promise<string>;
   logout(): Promise<string>;
-  refresh?(): Promise<void>;
   listAccounts(): Account[];
 
   /** The login an agent would use (for the Den's live quota probe). */

@@ -730,12 +730,12 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
-   * Add a working folder for every agent (`--add-dir`, `/add-dir`): for this session, saved to
-   * workspaces.json (`project`), or to the global config's additionalDirectories (`global`).
+   * Add a working folder for every agent (`--add-dir`, `/add-dir`): for this session, or saved to
+   * the global config's additionalDirectories (`global`). Saving to the project is addWorkspace.
    */
-  addWorkDir(dir: string, save?: "project" | "global"): string {
+  addWorkDir(dir: string, save?: "global"): string {
     if (save !== "global") {
-      return this.addWorkspace({ path: dir }, { session: save !== "project" });
+      return this.addWorkspace({ path: dir }, { session: true });
     }
 
     const r = checkWorkspaceDir(this.paths, this.cwd, dir);
@@ -1369,7 +1369,6 @@ ${note}`
 
     const ctx: ProviderContext = {
       notice:       (text) => runtime.system(text),
-      agentId:      id,
       agentName:    name,
       providerName: ref.name,
       def:          ref.def,
@@ -2194,7 +2193,7 @@ ${agent.mode.prompt}`
 
     if (opts.cleanup) {
       await this.kill(a.id);
-      await removeWorktree(this.paths.projectRoot, a.worktree, true);
+      await removeWorktree(this.paths.projectRoot, a.worktree);
     }
 
     return res;

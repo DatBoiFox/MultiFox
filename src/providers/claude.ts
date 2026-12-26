@@ -656,10 +656,9 @@ class ClaudeSession implements ProviderSession {
           type: "usage",
           inputTokens:
             (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0),
-          outputTokens:     u?.output_tokens ?? 0,
-          cacheReadTokens:  u?.cache_read_input_tokens ?? 0,
-          cacheWriteTokens: u?.cache_creation_input_tokens ?? 0,
-          costUsd:          msg.total_cost_usd,
+          outputTokens:    u?.output_tokens ?? 0,
+          cacheReadTokens: u?.cache_read_input_tokens ?? 0,
+          costUsd:         msg.total_cost_usd,
         });
 
         // An interrupted turn ends as error_during_execution: the user's doing, not a failure.

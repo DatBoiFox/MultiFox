@@ -224,7 +224,7 @@ export class ModelCatalog {
   }
 
   /** The model after `current` in the cycle of recents and favorites (undefined if there is nothing else). */
-  next(current: string, dir: 1 | -1 = 1): string | undefined {
+  next(current: string): string | undefined {
     const ring = [...new Set([...this.state.recents, ...this.state.favorites])];
 
     if (!ring.some((r) => r !== current)) {
@@ -234,10 +234,10 @@ export class ModelCatalog {
     const at = ring.indexOf(current);
 
     if (at < 0) {
-      return dir === 1 ? ring[0] : ring.at(-1);
+      return ring[0];
     }
 
-    return ring[(at + dir + ring.length) % ring.length];
+    return ring[(at + 1) % ring.length];
   }
 
   // ── Refreshing ──────────────────────────────────────────────────────

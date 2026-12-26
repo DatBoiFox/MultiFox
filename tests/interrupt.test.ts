@@ -114,7 +114,6 @@ async function slowShellTool(paths: ReturnType<typeof setup>["paths"], dir: stri
 
 function providerCtx(dir: string, tools: PortableTool[], type: string): ProviderContext {
   return {
-    agentId:        "a1",
     agentName:      "coder",
     providerName:   "p",
     def:            { type },

@@ -139,7 +139,7 @@ export function shellLines(def: WorkflowDef): string[] {
 }
 
 /** Show the drafted graph and let the user save it, ask for a change, or drop it. */
-export function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: Scope, request: string): WizardSpec {
+export function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: Scope): WizardSpec {
   const { paths } = ctx.manager;
   const existing  = getWorkflow(paths, draft.def.name);
 
@@ -181,7 +181,7 @@ export function confirmDraft(ctx: CommandContext, draft: WorkflowDraft, scope: S
 
       const next = await draftWorkflow((p) => askModel(ctx.manager, p), paths, draft.def.name, a.change!, draft.def);
 
-      ctx.ui.startWizard(confirmDraft(ctx, next, scope, request));
+      ctx.ui.startWizard(confirmDraft(ctx, next, scope));
     },
   };
 }
@@ -211,7 +211,7 @@ export function workflowWizard(ctx: CommandContext, preset?: string): WizardSpec
 
       const draft = await draftWorkflow((p) => askModel(ctx.manager, p), paths, a.name!, a.describe!);
 
-      ctx.ui.startWizard(confirmDraft(ctx, draft, a.scope as Scope, a.describe!));
+      ctx.ui.startWizard(confirmDraft(ctx, draft, a.scope as Scope));
     },
   };
 }
@@ -413,7 +413,7 @@ function editWorkflow(ctx: CommandContext, name: string): void {
 
       const draft = await draftWorkflow((p) => askModel(ctx.manager, p), ctx.manager.paths, name, a.change!, def);
 
-      ctx.ui.startWizard(confirmDraft(ctx, draft, scope, a.change!));
+      ctx.ui.startWizard(confirmDraft(ctx, draft, scope));
     },
   });
 }
