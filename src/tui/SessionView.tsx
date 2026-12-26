@@ -195,7 +195,6 @@ export function toLines(entries: TranscriptEntry[], width: number, opts: Transcr
   return lines;
 }
 
-/** Transcript rows a session view of this height has, below its two header lines. */
 /** At most this many lines of a tool call's input in the approval box. */
 const APPROVAL_LINES = 4;
 
@@ -231,6 +230,7 @@ function approvalRows(pending: Pending | undefined, width: number): number {
   return pending ? 4 + approvalDetail(pending.input, width).length + (pending.outside !== undefined ? 1 : 0) : 0;
 }
 
+/** Transcript rows a session view of this height has, below its two header lines. */
 export function transcriptRows(height: number, pending: Pending | undefined, width: number): number {
   return Math.max(3, height - 2 - approvalRows(pending, width));
 }

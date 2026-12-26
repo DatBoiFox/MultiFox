@@ -205,8 +205,10 @@ export function getAgent(paths: MultiFoxPaths, name: string): ScopedAgentDef | u
   return listAgents(paths).find((a) => a.name === name);
 }
 
-/** Writes `<name>.md`: frontmatter for the settings and the instructions as the body. */
-/** `keepTrust: false` (imports from .claude/) leaves the project untrusted until the user reviews it and runs /trust. */
+/**
+ * Writes `<name>.md`: frontmatter for the settings and the instructions as the body.
+ * `keepTrust: false` (imports from .claude/) leaves the project untrusted until the user reviews it and runs /trust.
+ */
 export function saveAgent(
   paths: MultiFoxPaths,
   def: AgentDef,

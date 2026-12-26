@@ -197,9 +197,30 @@ describe("approval requests", () => {
     mkdirSync(join(env.project, ".multifox"), { recursive: true });
 
     const { config, paths } = loadConfig(env.project, { defaultProvider: "mock" });
-    const manager           = new AgentManager(config, paths, env.project);
+    const manager           = new AgentManager(config, paths, env.project, { persist: false });
+    const a                 = await manager.spawn({ name: "a" });
 
-    expect(manager.resolvePermission("nobody", "yes", "abc")).toBe(false);
+    const ask = (command: string) =>
+      (
+        manager as unknown as {
+          requestPermission(r: unknown, t: string, i: unknown, s: unknown): Promise<boolean>;
+        }
+      ).requestPermission(a, "bash", { command }, undefined);
+
+    const first = ask("ls");
+    const oldId = a.pendingPermission!.id;
+
+    manager.resolvePermission(a.id, "no", oldId);
+    expect(await first).toBe(false);
+
+    const second = ask("pwd");
+
+    expect(manager.resolvePermission(a.id, "yes", oldId)).toBe(false);
+    expect(a.pendingPermission?.id).not.toBe(oldId);
+    expect(a.pendingPermission?.input).toEqual({ command: "pwd" });
+
+    expect(manager.resolvePermission(a.id, "yes", a.pendingPermission!.id)).toBe(true);
+    expect(await second).toBe(true);
     await manager.shutdown?.();
   });
 });

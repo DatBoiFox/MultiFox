@@ -130,7 +130,7 @@ export interface WizardSpec {
   onCancel?: () => void;
 }
 
-/** What commands may do to the UI. The CLI provides a headless implementation. */
+/** What commands may do to the UI. */
 export interface UiController {
   openWindow(agentId: string): void;
   closeWindow(agentId: string): void;

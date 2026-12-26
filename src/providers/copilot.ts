@@ -278,10 +278,6 @@ export function gatedHandler(
 }
 
 /**
- * GitHub Copilot adapter on top of @github/copilot-sdk. Copilot brings its own tools
- * (shell, file edits, MCP); harness tools are added as custom tools.
- */
-/**
  * What the Copilot CLI may pick up from the repository on its own. Repo hooks (`.github/hooks/`)
  * run commands and discovered config can add MCP servers. Neither is covered by the trust hash,
  * so both stay off even in trusted projects. The repository's instruction files (AGENTS.md,
@@ -856,6 +852,10 @@ class CopilotAgentSession implements ProviderSession {
   }
 }
 
+/**
+ * GitHub Copilot adapter on top of @github/copilot-sdk. Copilot brings its own tools
+ * (shell, file edits, MCP); harness tools are added as custom tools.
+ */
 export const copilotAdapter: ProviderAdapter = {
   type: "copilot",
   async createSession(ctx) {

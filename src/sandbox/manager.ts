@@ -220,7 +220,7 @@ export class SandboxManager extends EventEmitter {
     this.alive    = opts.isAlive ?? pidAlive;
   }
 
-  /** The backend (sbx), for commands that work on any sandbox. */
+  /** The configured backend (sbx, or Docker when `sandbox.backend` says so), for commands that work on any sandbox. */
   get backend(): SandboxBackend {
     return this.opts.backend;
   }

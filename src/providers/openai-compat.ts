@@ -83,10 +83,6 @@ class OpenAICompatSession implements ProviderSession {
       LAZY_SCHEMA_CHARS;
 
     this.messages.push({ role: "system", content: ctx.systemPrompt });
-
-    for (const e of mcp.errors) {
-      ctx.emit({ type: "error", message: `MCP server failed to start: ${e}` });
-    }
   }
 
   private toolDefs(): ChatCompletionTool[] {

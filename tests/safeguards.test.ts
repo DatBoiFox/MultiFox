@@ -355,12 +355,12 @@ describe("secrets file", () => {
 });
 
 describe("untrusted project config is an allowlist", () => {
-  it("keeps display settings and drops den, keybinds and unknown-risk keys", () => {
+  it("keeps display settings and drops den and unknown-risk keys", () => {
     const e = project();
 
     writeFileSync(
       join(e.project, ".multifox", "config.yaml"),
-      "theme: night\nden:\n  liveQuota: [claude]\nkeybinds:\n  approve: x\npermissions: yolo\n",
+      "theme: night\nden:\n  liveQuota: [claude]\npermissions: yolo\n",
     );
 
     const { config, paths } = loadConfig(e.project);
@@ -368,7 +368,6 @@ describe("untrusted project config is an allowlist", () => {
     expect(paths.trusted).toBe(false);
     expect(config.theme).toBe("night");
     expect(config.den.liveQuota).toEqual([]);
-    expect(config.keybinds).toEqual({});
     expect(config.permissions).toBe("ask");
     trustProject(paths);
     expect(loadConfig(e.project).config.den.liveQuota).toEqual(["claude"]);

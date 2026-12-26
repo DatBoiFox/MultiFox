@@ -20,7 +20,6 @@ export const WorkspaceSchema = z
     return { mode: w as "shared" | "worktree" };
   });
 
-/** Agent names end up in paths and git branch names, so keep them to a safe charset. */
 /** A list written as YAML list or as "a, b" (Claude Code style). */
 const listOf = (item: z.ZodString) =>
   z.preprocess(
@@ -52,6 +51,7 @@ const ToolsSchema = z.preprocess(
   z.object({ allow: z.array(z.string()).optional(), deny: z.array(z.string()).optional() }),
 );
 
+/** Agent names end up in paths and git branch names, so keep them to a safe charset. */
 export const AGENT_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
 export const AgentDefSchema = z.object({
@@ -228,7 +228,6 @@ export const ConfigSchema = z.object({
       keepDays: z.number().min(0).default(30),
     })
     .default({ keepDays: 30 }),
-  keybinds: z.record(z.string(), z.string()).default({}),
   bash: z
     .object({
       shell:     z.string().optional(),

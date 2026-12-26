@@ -95,11 +95,7 @@ describe("Shell commands that reach outside the working folders", () => {
     }
   });
 
-  it("reads Git Bash drive paths on Windows", () => {
-    if (process.platform !== "win32") {
-      return;
-    }
-
+  it.runIf(process.platform === "win32")("reads Git Bash drive paths on Windows", () => {
     const l    = layout();
     const msys = `/${l.project[0]!.toLowerCase()}${l.project.slice(2).replace(/\\/g, "/")}/src`;
     const w    = { cwd: l.project };

@@ -64,8 +64,10 @@ export type AgentEvent =
       cacheWriteTokens?: number;
     }
 
-  /** Size of the conversation the model saw on its latest call (what the context meter shows). */
-  /** Context size now; `window` when the provider also says how much fits. */
+  /**
+   * Size of the conversation the model saw on its latest call (what the context meter shows);
+   * `window` when the provider also says how much fits.
+   */
   | { type: "context"; tokens: number; window?: number }
   | { type: "error"; message: string }
 

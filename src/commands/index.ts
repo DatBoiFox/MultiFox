@@ -154,7 +154,6 @@ function launchProvider(ctx: CommandContext, args: ParsedArgs): string {
   return name && resolveProviderRef(m.paths, name) ? name.split(":")[0]! : m.config.defaultProvider;
 }
 
-/** Flags of /new and /delegate, with the values worth offering. */
 /** The first word of `/new <ref>` names a provider (`claude`, `ollama:qwen3`) rather than an agent. */
 const refIsProvider = (ctx: CommandContext, args: ParsedArgs) => {
   const ref  = args.positional[0];

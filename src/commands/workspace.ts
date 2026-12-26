@@ -159,7 +159,6 @@ export function workspaceEditor(
   };
 }
 
-/** Ask before removing: the confirmation names the folder. */
 /**
  * Ask before a delete started by one key (`d` in a manager or the Den), so a typed word that
  * starts with "d" deletes nothing. `run` does the delete and returns the message to show.
@@ -180,6 +179,7 @@ export function confirmDelete(what: string, run: () => string | Promise<string |
   };
 }
 
+/** Ask before removing: the confirmation names the folder. */
 export function confirmRemove(ctx: CommandContext, ws: Workspace): WizardSpec {
   return {
     title: "Remove workspace",

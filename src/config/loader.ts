@@ -99,8 +99,8 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
   const fileRaw = readYaml<Record<string, unknown>>(paths.project.config) ?? {};
 
   // Until the project is trusted only display and housekeeping settings apply. Everything else
-  // (permissions, bash, web, den probes that read credentials, keybinds, the default agent, keys
-  // added later) could widen what agents do or what MultiFox reads, so it waits for trust.
+  // (permissions, bash, web, den probes that read credentials, the default agent, keys added
+  // later) could widen what agents do or what MultiFox reads, so it waits for trust.
   const projectRaw = paths.trusted
     ? { ...fileRaw }
     : Object.fromEntries(Object.entries(fileRaw).filter(([k]) => UNTRUSTED_PROJECT_KEYS.has(k)));
