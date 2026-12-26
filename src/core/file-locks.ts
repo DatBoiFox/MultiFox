@@ -3,11 +3,10 @@ import { join, resolve } from "node:path";
 import { toolPath } from "./path-guard";
 import type { FileLock } from "./types";
 import { readJson, writeJson } from "../registry/fs-utils";
+import { pathKey } from "../config/paths";
 
 export function normalizePath(path: string, cwd = process.cwd()): string {
-  const abs = resolve(cwd, toolPath(path) ?? path);
-
-  return process.platform === "win32" ? abs.toLowerCase() : abs;
+  return pathKey(resolve(cwd, toolPath(path) ?? path));
 }
 
 /**

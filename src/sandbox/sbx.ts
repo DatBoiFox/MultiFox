@@ -1,18 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
-import type {
-  CreateSpec,
-  ExecOptions,
-  ExecResult,
-  Mount,
-  SandboxBackend,
-  SandboxProcess,
-  SupportResult,
-  VmInfo,
-  VmState,
-} from "./backend";
-import { findBinary, mustSucceed, runCli, type CliOptions } from "./cli";
+import type { CreateSpec, ExecOptions, Mount, SandboxBackend, SupportResult, VmInfo, VmState } from "./backend";
+import { CliBackend, findBinary } from "./cli";
 import { hostInfo, interpretDiagnose, type DiagnoseCheck, type HostInfo } from "./support";
 
 /**
@@ -28,9 +16,6 @@ import { hostInfo, interpretDiagnose, type DiagnoseCheck, type HostInfo } from "
 
 /** The kit sandboxes are created from: it ships the `claude` CLI (Node and Copilot are added by provisioning). */
 const SBX_KIT = "claude";
-
-/** Marker line the guest shell prints on stderr before it runs the command. */
-const PID_MARK = "__MFOX_PID=";
 
 /** Where sbx is installed when it is not on PATH. */
 function knownLocations(): string[] {
@@ -81,11 +66,6 @@ export function execArgs(name: string, argv: string[], opts: ExecOptions & { int
   ];
 }
 
-/** argv wrapped so the guest shell prints its pid first, then becomes the command (exported for tests). */
-export function withPid(argv: string[]): string[] {
-  return ["sh", "-c", `echo "${PID_MARK}$$" >&2; exec "$@"`, "sh", ...argv];
-}
-
 function stateOf(raw: string): VmState {
   return raw === "running" ? "running" : raw === "stopped" || raw === "exited" ? "stopped" : "other";
 }
@@ -96,30 +76,24 @@ interface InspectJson {
   host_mounts?: Array<{ host_path?: string; read_only?: boolean }>;
 }
 
-export class SbxBackend implements SandboxBackend {
+export class SbxBackend extends CliBackend implements SandboxBackend {
   readonly kind = "sbx" as const;
+  protected readonly cli = "sbx";
+  protected readonly shellFlags = ["--no-progress"];
 
   constructor(
-    private readonly bin: string | undefined = findSbx(),
+    protected readonly bin: string | undefined = findSbx(),
     private readonly host: () => HostInfo = hostInfo,
-  ) {}
-
-  private require(): string {
-    if (!this.bin) {
-      throw new Error("sbx is not installed (see `multifox sandbox doctor`)");
-    }
-
-    return this.bin;
+  ) {
+    super();
   }
 
-  /** Run sbx to the end and collect its output. */
-  private async run(args: string[], opts?: CliOptions): Promise<ExecResult> {
-    return runCli("sbx", this.require(), args, opts);
+  protected execArgs(name: string, argv: string[], opts?: ExecOptions & { interactive?: boolean }): string[] {
+    return execArgs(name, argv, opts);
   }
 
-  /** Run sbx and fail with its own message when it exits non-zero. */
-  private async must(args: string[], opts?: CliOptions): Promise<ExecResult> {
-    return mustSucceed("sbx", args, await this.run(args, opts));
+  protected stopArgs(name: string): string[] {
+    return ["stop", name];
   }
 
   async support(): Promise<SupportResult> {
@@ -203,27 +177,6 @@ export class SbxBackend implements SandboxBackend {
     await this.must(execArgs(name, ["true"]), { timeoutMs: 120_000 });
   }
 
-  async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
-    return this.run(execArgs(name, argv, { ...opts, interactive: opts.input !== undefined }), {
-      input:     opts.input,
-      timeoutMs: opts.timeoutMs,
-    });
-  }
-
-  spawn(name: string, argv: string[], opts: ExecOptions = {}): SandboxProcess {
-    const bin = this.require();
-
-    const child = spawn(bin, execArgs(name, withPid(argv), { ...opts, interactive: true }), {
-      windowsHide: true,
-      stdio:       ["pipe", "pipe", "pipe"],
-      ...(opts.hostEnv ? { env: { ...process.env, ...opts.hostEnv } } : {}),
-    });
-
-    return new GuestProcess(child, (pid, signal) =>
-      this.run(execArgs(name, ["kill", `-${signal}`, String(pid)]), { timeoutMs: 15_000 }).then(() => undefined),
-    );
-  }
-
   async stop(name: string): Promise<void> {
     await this.must(["stop", name], { timeoutMs: 60_000 });
   }
@@ -235,125 +188,6 @@ export class SbxBackend implements SandboxBackend {
   async allowNetwork(name: string, hosts: string[]): Promise<void> {
     if (hosts.length) {
       await this.must(["policy", "allow", "network", "--sandbox", name, hosts.join(",")], { timeoutMs: 30_000 });
-    }
-  }
-
-  stopDetached(name: string): void {
-    if (!this.bin) {
-      return;
-    }
-
-    try {
-      spawn(this.bin, ["stop", name], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-    } catch {
-      // nothing more can be done while exiting
-    }
-  }
-
-  execCommand(
-    name: string,
-    argv: string[],
-    opts: Pick<ExecOptions, "cwd" | "env"> = {},
-  ): { command: string; args: string[] } {
-    return { command: this.require(), args: execArgs(name, argv, { ...opts, interactive: true }) };
-  }
-
-  shellCommand(name: string, cwd?: string): { command: string; args: string[] } {
-    return {
-      command: this.require(),
-      args:    ["exec", "-it", "--no-progress", ...(cwd ? ["-w", cwd] : []), name, "bash"],
-    };
-  }
-}
-
-/** A process inside the sandbox, started through `withPid`; stderr is passed on without the pid marker line. Shared by the sbx and docker backends. */
-export class GuestProcess implements SandboxProcess {
-  readonly stderr = new PassThrough();
-  readonly guestPid: Promise<number | undefined>;
-  readonly exited: Promise<number | null>;
-
-  constructor(
-    private readonly child: ChildProcess,
-    private readonly killGuest: (pid: number, signal: "TERM" | "KILL") => Promise<void>,
-  ) {
-    let gotPid: (pid: number | undefined) => void = () => undefined;
-
-    this.guestPid = new Promise((r) => (gotPid = r));
-
-    this.exited = new Promise((r) => {
-      child.on("close", (code) => {
-        gotPid(undefined);
-        this.stderr.end();
-        r(code);
-      });
-
-      child.on("error", () => {
-        gotPid(undefined);
-        this.stderr.end();
-        r(null);
-      });
-    });
-
-    let head = "";
-    let done = false;
-
-    child.stderr!.on("data", (d: Buffer) => {
-      if (done) {
-        this.stderr.write(d);
-
-        return;
-      }
-
-      head += d.toString("latin1");
-
-      const nl = head.indexOf("\n");
-
-      if (nl < 0 && head.length < 200) {
-        return;
-      }
-
-      done = true;
-
-      const first = nl < 0 ? head : head.slice(0, nl);
-      const m     = new RegExp(`^${PID_MARK}(\\d+)\\r?$`).exec(first);
-
-      gotPid(m ? Number(m[1]) : undefined);
-
-      const rest = m ? head.slice(nl + 1) : head;
-
-      if (rest) {
-        this.stderr.write(Buffer.from(rest, "latin1"));
-      }
-    });
-  }
-
-  get stdin() {
-    return this.child.stdin!;
-  }
-
-  get stdout() {
-    return this.child.stdout!;
-  }
-
-  async kill(): Promise<void> {
-    const pid = await Promise.race([
-      this.guestPid,
-      new Promise<undefined>((r) => setTimeout(() => r(undefined), 2000)),
-    ]);
-
-    const finished = (ms: number) =>
-      Promise.race([this.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
-
-    if (pid !== undefined) {
-      await this.killGuest(pid, "TERM").catch(() => undefined);
-
-      if (!(await finished(3000))) {
-        await this.killGuest(pid, "KILL").catch(() => undefined);
-      }
-    }
-
-    if (!(await finished(pid === undefined ? 0 : 1000))) {
-      this.child.kill();
     }
   }
 }

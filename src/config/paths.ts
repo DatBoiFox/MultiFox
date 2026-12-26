@@ -50,10 +50,19 @@ function scope(root: string): ScopePaths {
   };
 }
 
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+/**
+ * A path as a key to compare or store: lower case on Windows, where paths have no case. `mac` folds
+ * on macOS as well (sandbox names and mounts). Keys already saved on disk use this form.
+ */
+export function pathKey(p: string, o: { mac?: boolean; platform?: NodeJS.Platform } = {}): string {
+  const platform = o.platform ?? process.platform;
 
-  return norm(a) === norm(b);
+  return platform === "win32" || (o.mac && platform === "darwin") ? p.toLowerCase() : p;
+}
+
+/** Whether two paths are the same by `pathKey` (neither is resolved). */
+export function samePath(a: string, b: string, o: { mac?: boolean } = {}): boolean {
+  return pathKey(a, o) === pathKey(b, o);
 }
 
 /** Walk up from cwd looking for an existing .multifox dir (or a .git root); fall back to cwd. */
@@ -65,7 +74,9 @@ function findProjectRoot(cwd: string, globalRoot?: string): string {
     const candidate = join(dir, ".multifox");
 
     // Global homes (~/.multifox, or MULTIFOX_HOME) are not project markers.
-    const isGlobal = [globalRoot, join(homedir(), ".multifox")].some((g) => g && samePath(g, candidate));
+    const isGlobal = [globalRoot, join(homedir(), ".multifox")].some(
+      (g) => g && samePath(resolve(g), resolve(candidate)),
+    );
 
     if (existsSync(candidate) && !isGlobal) {
       return dir;

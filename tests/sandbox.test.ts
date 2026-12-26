@@ -15,7 +15,9 @@ import {
   type DiagnoseCheck,
   type HostInfo,
 } from "../src/sandbox/support";
-import { createArgs, execArgs, withPid } from "../src/sandbox/sbx";
+import { createArgs, execArgs, SbxBackend } from "../src/sandbox/sbx";
+import { DockerBackend } from "../src/sandbox/docker";
+import { withPid } from "../src/sandbox/cli";
 import { terminalLaunch } from "../src/sandbox/terminal";
 import { defaultProvision, sandboxName, type FailureChoice } from "../src/sandbox/manager";
 import { sandboxFailurePrompt, ON_HOST, RETRY, STOP } from "../src/commands/sandbox";
@@ -382,6 +384,27 @@ describe("sbx command lines", () => {
       "node",
       "a b.js",
     ]);
+  });
+
+  it("sbx and docker build their own shell and exec lines on the shared CLI base", () => {
+    const sbx    = new SbxBackend("/bin/sbx");
+    const docker = new DockerBackend({ bin: "/bin/docker" });
+
+    expect(sbx.shellCommand("mfox-x", "/d/p")).toEqual({
+      command: "/bin/sbx",
+      args:    ["exec", "-it", "--no-progress", "-w", "/d/p", "mfox-x", "bash"],
+    });
+
+    expect(docker.shellCommand("mfox-x")).toEqual({ command: "/bin/docker", args: ["exec", "-it", "mfox-x", "bash"] });
+
+    expect(docker.execCommand("mfox-x", ["ls"], { cwd: "/d/p" })).toEqual({
+      command: "/bin/docker",
+      args:    ["exec", "-i", "-w", "/d/p", "mfox-x", "ls"],
+    });
+
+    expect(() => new DockerBackend({ bin: undefined }).execCommand("mfox-x", ["ls"])).toThrow(
+      /^docker is not installed/,
+    );
   });
 });
 

@@ -12,6 +12,7 @@ import { shellKind } from "../core/shell-args";
 import type { ExecOptions, Mount, SandboxProcess } from "./backend";
 import type { GuestLayout } from "./manager";
 import { CallCancelled, RunnerError, SandboxRunner, runnerArgv } from "./runner";
+import { pathKey } from "../config/paths";
 
 /**
  * Where agent tools do their work: the file and shell tools of the BYOM
@@ -500,14 +501,9 @@ function killTree(child: ReturnType<typeof spawn>): void {
 
 /** A path inside (or equal to) a folder: no case on Windows and macOS. */
 export function within(path: string, folder: string): boolean {
-  const fold = (p: string) => {
-    const r = resolve(p);
-
-    return process.platform === "win32" || process.platform === "darwin" ? r.toLowerCase() : r;
-  };
-
-  const p = fold(path);
-  const f = fold(folder).replace(/[\\/]+$/, "");
+  const fold = (p: string) => pathKey(resolve(p), { mac: true });
+  const p    = fold(path);
+  const f    = fold(folder).replace(/[\\/]+$/, "");
 
   return p === f || p.startsWith(f + sep);
 }

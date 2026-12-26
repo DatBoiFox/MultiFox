@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
 import { AGENT_NAME_RE, type Config, type McpServerDef, type ProviderDef } from "../config/schema";
-import type { MultiFoxPaths } from "../config/paths";
+import { pathKey, type MultiFoxPaths } from "../config/paths";
 import type { AgentRole, AgentSnapshot, AgentSpec, BusMessage, PermissionMode } from "./types";
 import { PERMISSION_RANK, type ToolLayer } from "../providers/policy";
 import { AgentRuntime } from "./agent-runtime";
@@ -106,8 +106,6 @@ export interface PendingPermission {
 
 const MAX_AUTO_WAKES = 10;
 
-/** Folder keys compare without case on Windows. */
-const keyOf = (d: string) => (process.platform === "win32" ? d.toLowerCase() : d);
 const lower = (s: string) => s.toLowerCase();
 
 /** What an agent is told about its mode, in front of its next prompt (`now`: it was just switched). */
@@ -360,7 +358,7 @@ export class AgentManager extends EventEmitter {
         return;
       }
 
-      const at = list.findIndex((w) => keyOf(w.dir) === keyOf(r.dir!));
+      const at = list.findIndex((w) => pathKey(w.dir) === pathKey(r.dir!));
 
       // The implicit project root gives way to an explicit entry; otherwise the first one wins.
       if (at >= 0 && !(list[at]!.source === "root" && source === "file")) {
@@ -424,12 +422,12 @@ export class AgentManager extends EventEmitter {
    * itself is not one of its folders.
    */
   rootsFor(cwd: string, worktree = false): { extra: string[]; readOnly: string[] } {
-    const root = keyOf(realPath(resolve(this.paths.projectRoot)) ?? resolve(this.paths.projectRoot));
-    const own  = keyOf(realPath(resolve(cwd)) ?? resolve(cwd));
-    const list = this.workspaces.filter((w) => !(worktree && keyOf(w.dir) === root));
+    const root = pathKey(realPath(resolve(this.paths.projectRoot)) ?? resolve(this.paths.projectRoot));
+    const own  = pathKey(realPath(resolve(cwd)) ?? resolve(cwd));
+    const list = this.workspaces.filter((w) => !(worktree && pathKey(w.dir) === root));
 
     return {
-      extra:    list.filter((w) => keyOf(w.dir) !== own).map((w) => w.dir),
+      extra:    list.filter((w) => pathKey(w.dir) !== own).map((w) => w.dir),
       readOnly: list.filter((w) => w.access === "read-only").map((w) => w.dir),
     };
   }
@@ -445,7 +443,7 @@ export class AgentManager extends EventEmitter {
 
     const r = resolveWorkDir(this.cwd, ref);
 
-    return r.dir ? all.find((w) => keyOf(w.dir) === keyOf(r.dir!)) : undefined;
+    return r.dir ? all.find((w) => pathKey(w.dir) === pathKey(r.dir!)) : undefined;
   }
 
   /** workspaces.json only applies in a trusted project, so writing it in an untrusted one would do nothing. */
@@ -462,12 +460,12 @@ export class AgentManager extends EventEmitter {
     return this.workspacesFile().entries.findIndex((e) => {
       const d = resolveWorkDir(this.paths.projectRoot, e.path).dir;
 
-      return !!d && keyOf(d) === keyOf(w.dir);
+      return !!d && pathKey(d) === pathKey(w.dir);
     });
   }
 
   private sessionIndex(w: Workspace): number {
-    return this.sessionEntries.findIndex((e) => keyOf(e.path) === keyOf(w.dir));
+    return this.sessionEntries.findIndex((e) => pathKey(e.path) === pathKey(w.dir));
   }
 
   private checkName(name: string, except?: Workspace): void {
@@ -495,7 +493,7 @@ export class AgentManager extends EventEmitter {
       throw new Error(r.error ?? `Not a folder: ${input.path}`);
     }
 
-    const existing = this.workspaces.find((w) => keyOf(w.dir) === keyOf(r.dir!));
+    const existing = this.workspaces.find((w) => pathKey(w.dir) === pathKey(r.dir!));
 
     if (existing) {
       return `${r.dir} is already a working folder ("${existing.name}"): change it with /workspace edit ${existing.name}`;
@@ -615,7 +613,7 @@ export class AgentManager extends EventEmitter {
         throw new Error(r.error ?? `Not a folder: ${patch.path}`);
       }
 
-      if (this.workspaces.some((o) => o.dir !== w.dir && keyOf(o.dir) === keyOf(r.dir!))) {
+      if (this.workspaces.some((o) => o.dir !== w.dir && pathKey(o.dir) === pathKey(r.dir!))) {
         throw new Error(`${r.dir} is already a working folder`);
       }
 
@@ -698,7 +696,7 @@ export class AgentManager extends EventEmitter {
         continue;
       }
 
-      if (!entries.some((e) => keyOf(resolveWorkDir(this.paths.projectRoot, e.path).dir ?? "") === keyOf(r.dir!))) {
+      if (!entries.some((e) => pathKey(resolveWorkDir(this.paths.projectRoot, e.path).dir ?? "") === pathKey(r.dir!))) {
         entries.push({ path: pathForFile(this.paths.projectRoot, r.dir), access: "read-write" });
       }
 
@@ -1855,10 +1853,10 @@ ${summary}`,
   /** The working folders as agents are told about them (system prompt, and a note when they change). */
   workDirsNote(agent: AgentRuntime, show: (hostPath: string) => string = (p) => p): string {
     const { extra, readOnly } = this.rootsFor(agent.cwd, !!agent.worktree);
-    const ro                  = new Set(readOnly.map(keyOf));
-    const cwdRo               = ro.has(keyOf(realPath(resolve(agent.cwd)) ?? agent.cwd));
-    const rw                  = extra.filter((d) => !ro.has(keyOf(d))).map(show);
-    const read                = extra.filter((d) => ro.has(keyOf(d))).map(show);
+    const ro                  = new Set(readOnly.map((d) => pathKey(d)));
+    const cwdRo               = ro.has(pathKey(realPath(resolve(agent.cwd)) ?? agent.cwd));
+    const rw                  = extra.filter((d) => !ro.has(pathKey(d))).map(show);
+    const read                = extra.filter((d) => ro.has(pathKey(d))).map(show);
 
     return [
       `Working directory: ${show(agent.cwd)}${cwdRo ? " (read-only: you may read files here but not change them)" : ""}`,

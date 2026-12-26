@@ -7,7 +7,7 @@ import { splitFrontmatter } from "../registry/frontmatter";
 import { listSkills, saveSkill } from "../registry/skills";
 import { listMcp } from "../registry/mcp";
 import { listModes } from "../registry/modes";
-import { saveShellTool } from "../registry/tools";
+import { placeholders, saveShellTool } from "../registry/tools";
 import type { Scope } from "../registry/agents";
 
 /** Sends one prompt to a model and returns its reply text. */
@@ -260,10 +260,8 @@ export async function draftTool(
     throw new Error("the model's draft needs a description and a command. Try again, or run the wizard by hand");
   }
 
-  const placeholders = [...new Set([...d.command.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)].map((m) => m[1]!))];
-
   const args = Object.fromEntries(
-    placeholders.map((p) => [p, { type: "string", required: true, ...(d.args?.[p] ?? {}) }]),
+    placeholders(d.command).map((p) => [p, { type: "string", required: true, ...(d.args?.[p] ?? {}) }]),
   );
 
   // Saved without carrying the project's trust over: a model wrote this command, so project tools

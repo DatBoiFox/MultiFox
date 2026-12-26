@@ -5,8 +5,8 @@ import type { MultiFoxPaths } from "../config/paths";
 import { saveAgent } from "../registry/agents";
 import { listSkills, saveSkill } from "../registry/skills";
 import { listMcp, mcpProblems, saveMcp } from "../registry/mcp";
-import { saveShellTool } from "../registry/tools";
-import { insecureBaseURL, listProviders, saveProvider } from "../registry/providers";
+import { placeholders, saveShellTool } from "../registry/tools";
+import { insecureBaseURL, listProviders, saveProvider, signsIn } from "../registry/providers";
 import { iconNames } from "../tui/icons";
 import { tokenize } from "./parse";
 
@@ -44,6 +44,31 @@ function withDraft(steps: WizardStep[], what: string, drafter?: Drafter): Wizard
       s.key === "scope" ? s : { ...s, when: s.when ? (a: Record<string, string>) => manual(a) && s.when!(a) : manual },
     ),
   ];
+}
+
+/**
+ * A yes/no question that runs `onYes` on yes and answers `onNo` otherwise. "no" comes first and is the
+ * default, so a stray Enter keeps things as they are.
+ */
+export function confirmWizard(
+  title: string,
+  prompt: string,
+  onYes: () => Promise<string | void> | string | void,
+  onNo = "Cancelled",
+): WizardSpec {
+  return {
+    title,
+    steps: [
+      {
+        key: "ok",
+        prompt,
+        options:  ["no", "yes"],
+        default:  "no",
+        validate: (v) => (v === "yes" || v === "no" ? undefined : "Pick yes or no"),
+      },
+    ],
+    onDone: (a) => (a.ok === "yes" ? onYes() : onNo),
+  };
 }
 
 export function agentWizard(paths: MultiFoxPaths, done: () => void, drafter?: Drafter): WizardSpec {
@@ -196,7 +221,7 @@ export function toolWizard(paths: MultiFoxPaths, done: () => void, drafter?: Dra
         return describeDraft("tool", a.name!, d);
       }
 
-      const names = [...new Set([...(a.command ?? "").matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)].map((m) => m[1]!))];
+      const names = placeholders(a.command ?? "");
       const args  = Object.fromEntries(names.map((n) => [n, { type: "string", required: true }]));
 
       const file = saveShellTool(
@@ -423,7 +448,7 @@ export function connectWizard(
 
       done(name, p.type);
 
-      return p.type === "claude" || p.type === "copilot"
+      return signsIn(p.type)
         ? `Saved ${name} → ${file}. Now choose how to sign in`
         : `${existing ? "Updated" : "Connected"} ${name} → ${file}. Start it with /new ${name}`;
     },

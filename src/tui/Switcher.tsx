@@ -4,10 +4,10 @@ import { theme, stateColor } from "./theme";
 import type { IconMode } from "./icons";
 import { Clickable, Hints, type Press } from "./Clickable";
 import { BUSY_STATES } from "./shared";
-import { StateDot, archivedIds, attention, type Attention } from "./AgentRail";
+import { REASON, StateDot, archivedIds, attention, type Attention } from "./AgentRail";
 import { orderAgents } from "./StatusBoard";
 import type { Line } from "./SessionView";
-import { fuzzyScore } from "../commands/fuzzy";
+import { fuzzyFilter } from "../commands/fuzzy";
 
 /** Columns the list takes when there is room for a preview next to it. */
 const listWidthFor = (width: number) => Math.min(44, Math.max(28, Math.floor(width * 0.45)));
@@ -57,45 +57,9 @@ export function switcherMatches(agents: AgentSnapshot[], query: string, activeId
 
   const rank    = (m: SwitcherMatch) => (m.reason ? 0 : m.archived ? 3 : m.agent.pinned ? 1 : 2);
   const ordered = [0, 1, 2, 3].flatMap((r) => base.filter((m) => rank(m) === r));
-  const terms   = query.trim().split(/\s+/).filter(Boolean);
 
-  if (!terms.length) {
-    return ordered;
-  }
-
-  const scored: Array<SwitcherMatch & { score: number }> = [];
-
-  for (const m of ordered) {
-    let score = 0;
-
-    for (const term of terms) {
-      const best = Math.max(
-        ...fields(m.agent, m.reason, m.archived).map(([text, weight]) => (fuzzyScore(term, text) ?? -1) * weight),
-      );
-
-      if (best < 0) {
-        score = -1;
-        break;
-      }
-
-      score += best;
-    }
-
-    if (score >= 0) {
-      scored.push({ ...m, score });
-    }
-  }
-
-  // Stable sort keeps the default order among equal scores.
-  return scored.sort((a, b) => b.score - a.score).map(({ score: _score, ...m }) => m);
+  return fuzzyFilter(ordered, query, (m) => fields(m.agent, m.reason, m.archived));
 }
-
-const REASON: Record<Attention, { label: string; color: string }> = {
-  approve: { label: "approve", color: theme.warn },
-  error:   { label: "error", color: theme.err },
-  paused:  { label: "paused", color: theme.warn },
-  new:     { label: "new", color: theme.info },
-};
 
 export interface SwitcherProps {
   matches: SwitcherMatch[];

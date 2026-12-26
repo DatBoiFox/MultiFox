@@ -2,6 +2,7 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { categoryFor, pathFromInput, urlHost, type ToolPolicy } from "../providers/policy";
 import { commandOf } from "../providers/access";
 import { isInside, mentionsProtectedPath } from "./path-guard";
+import { pathKey } from "../config/paths";
 
 /**
  * What an "always" answer to an approval covers for the rest of the session. It is narrower than
@@ -115,9 +116,8 @@ export function approvalScope(
       }
 
       const abs = dirname(full).replace(/\\/g, "/");
-      const key = process.platform === "win32" ? abs.toLowerCase() : abs;
 
-      return { kind: "edit", value: `abs:${key}`, label: `edits under ${abs}/` };
+      return { kind: "edit", value: `abs:${pathKey(abs)}`, label: `edits under ${abs}/` };
     }
 
     const dir = relative(cwd, dirname(full)).replace(/\\/g, "/") || ".";

@@ -1,9 +1,10 @@
 import { EventEmitter } from "node:events";
 import { existsSync, lstatSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { namesOnly, type ExecOptions, type ExecResult, type SandboxProcess } from "./backend";
 import type { GuestLayout } from "./manager";
+import { guestIfHostPath } from "./paths";
 import { guestBinPath, withGuestPath } from "./tool-host";
 import { readClaudeCredentials } from "../usage/probes/claude";
 
@@ -115,11 +116,6 @@ export function claudeLogin(
   };
 }
 
-/** A host path that names a file system location (not a flag, not a relative name). */
-function hostAbsolute(value: string): boolean {
-  return process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(value) : isAbsolute(value);
-}
-
 /** Flags whose value is a host folder. */
 const PATH_FLAGS = new Set(["--add-dir", "--project-config-root", "--plugin-dir", "--plugin-dir-no-mcp"]);
 
@@ -184,10 +180,10 @@ export function guestMcpConfig(value: string, toGuest: (host: string) => string 
     cfg = JSON.parse(value);
   } catch {
     // a file path rather than JSON
-    return hostAbsolute(value) ? (toGuest(value) ?? value) : value;
+    return guestIfHostPath(value, toGuest);
   }
 
-  const map = (s: string) => (hostAbsolute(s) ? (toGuest(s) ?? s) : s);
+  const map = (s: string) => guestIfHostPath(s, toGuest);
 
   for (const def of Object.values(cfg.mcpServers ?? {})) {
     if (typeof def.command === "string") {

@@ -80,6 +80,24 @@ export function resolveMcpCommands(
   return { servers: out, missing };
 }
 
+/** `resolveMcpCommands`, with a notice that names the servers left out. */
+export function resolveMcpWithNotice(
+  servers: Record<string, McpServerDef>,
+  cwd: string,
+  notice?: (msg: string) => void,
+): Record<string, McpServerDef> {
+  const r = resolveMcpCommands(servers, cwd);
+
+  if (r.missing.length) {
+    notice?.(`⚠ MCP servers left out: ${r.missing.join("; ")}`);
+  }
+
+  return r.servers;
+}
+
+/** A name in the form tool names use: anything but letters, digits, _ and - becomes _. */
+export const plain = (name: string): string => name.replace(/[^a-zA-Z0-9_-]/g, "_");
+
 /** One line per tool for the lazy catalog: exposed name and the start of its description. */
 export function mcpCatalog(tools: McpTool[]): string {
   return tools.map((t) => `- ${t.name}: ${t.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n");
@@ -171,7 +189,7 @@ export class McpPool {
 
     for (const t of tools) {
       this.tools.push({
-        name:        `mcp__${name}__${t.name}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64),
+        name:        plain(`mcp__${name}__${t.name}`).slice(0, 64),
         server:      name,
         toolName:    t.name,
         description: t.description ?? "",

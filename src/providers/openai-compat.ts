@@ -5,9 +5,9 @@ import type { ProviderDef } from "../config/schema";
 import type { PortableTool } from "../core/types";
 import { expandRecord, expandSecret } from "../config/secrets";
 import { builtinTools, OUTSIDE_APPROVED } from "./builtin-tools";
-import { guardAccess } from "./access";
+import { gate } from "./access";
 import { NOT_RUN, runPortable, toJsonSchema } from "./portable";
-import { decide, denyReason, HARNESS_TOOLS } from "./policy";
+import { decide, HARNESS_TOOLS } from "./policy";
 import type { SessionContext } from "../core/context-report";
 import { McpPool, LAZY_SCHEMA_CHARS, mcpCatalog, matchMcpTools } from "../mcp/client";
 import { z } from "zod";
@@ -298,20 +298,14 @@ ${mcpCatalog(mcpTools)}`,
 
     ctx.emit({ type: "tool_call", id, name, input: args });
 
-    const guarded = guardAccess(name, args, decide(name, ctx.permissions, ctx.toolPolicy, args), {
-      cwd:            ctx.cwd,
-      permissions:    ctx.permissions,
-      protectedRoots: ctx.protectedRoots,
-      customTools:    ctx.toolPolicy.customTools,
-    });
-
+    const guarded = gate(ctx, name, args);
     const verdict = guarded.verdict;
 
     if (verdict === "deny" || (verdict === "ask" && !(await ctx.requestPermission(name, args)))) {
       ctx.emit({ type: "tool_result", id, name, output: "Denied by user/policy", isError: true });
 
       if (verdict === "deny") {
-        return `${guarded.message ?? denyReason(name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
+        return `${guarded.message}. Try a different approach.`;
       }
 
       return "The user denied this tool call. Try a different approach or ask the user.";

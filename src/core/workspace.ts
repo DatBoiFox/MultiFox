@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUncOrDevicePath, realPath, resolveInside, toolPath } from "./path-guard";
+import { pathKey } from "../config/paths";
 
 /**
  * The working folders of an agent: its own working directory plus the extra directories the user
@@ -291,8 +292,6 @@ export function resolveWorkDir(base: string, dir: string): { dir?: string; error
   };
 }
 
-const keyOf = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
-
 /**
  * The read-only workspace `p` lies in, or undefined when it may be written (as far as access levels
  * go; protected folders and the outside check are separate). The most specific folder wins, so a
@@ -315,7 +314,7 @@ export function readOnlyRoot(w: WorkRoots & { projectRoot?: string }, p: string)
     return undefined;
   }
 
-  const ro = new Set(w.readOnly.map((d) => keyOf(realPath(resolve(d)) ?? d)));
+  const ro = new Set(w.readOnly.map((d) => pathKey(realPath(resolve(d)) ?? d)));
   let best: { len: number; root: string; readOnly: boolean } | undefined;
 
   for (const root of [...(w.projectRoot ? [w.projectRoot] : []), w.cwd, ...(w.extra ?? []), ...w.readOnly]) {
@@ -325,7 +324,7 @@ export function readOnlyRoot(w: WorkRoots & { projectRoot?: string }, p: string)
       continue;
     }
 
-    const readOnly = ro.has(keyOf(real));
+    const readOnly = ro.has(pathKey(real));
 
     if (!best || real.length > best.len || (real.length === best.len && readOnly)) {
       best = { len: real.length, root: real, readOnly };

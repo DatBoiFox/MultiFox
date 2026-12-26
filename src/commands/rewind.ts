@@ -2,7 +2,8 @@ import type { Command, CommandContext } from "./types";
 import { AGENT_NAME_RE } from "../config/schema";
 import { parseTurn, preview, turnsOf } from "../core/rewind";
 
-function active(ctx: CommandContext, ref?: string) {
+/** The agent named by `ref`, or the one on screen; throws when there is none. */
+export function active(ctx: CommandContext, ref?: string) {
   const id    = ref ? ctx.manager.find(ref)?.id : ctx.ui.activeAgentId();
   const agent = id ? ctx.manager.get(id) : undefined;
 
@@ -11,6 +12,14 @@ function active(ctx: CommandContext, ref?: string) {
   }
 
   return agent;
+}
+
+/** Say what a rewind dropped. */
+function notifyRewound(ctx: CommandContext, name: string, res: { turn: number; prompt: string }): void {
+  ctx.ui.notify(
+    `Rewound ${name} to before turn ${res.turn}. Files are not reverted. That prompt was: ${preview(res.prompt, 120)}`,
+    "ok",
+  );
 }
 
 /** Turn numbers and agent names, for `/rewind <turn> <agent>`. */
@@ -55,12 +64,7 @@ export const rewindCommand: Command = {
     const agent = active(ctx);
 
     return turnPicker(ctx, `Rewind ${agent.name} to before…`, async (turn) => {
-      const res = await ctx.manager.rewindSession(agent, turn);
-
-      ctx.ui.notify(
-        `Rewound ${agent.name} to before turn ${res.turn}. Files are not reverted. That prompt was: ${preview(res.prompt, 120)}`,
-        "ok",
-      );
+      notifyRewound(ctx, agent.name, await ctx.manager.rewindSession(agent, turn));
     });
   },
   async run({ positional }, ctx) {
@@ -71,12 +75,8 @@ export const rewindCommand: Command = {
     }
 
     const agent = active(ctx, positional[1]);
-    const res   = await ctx.manager.rewindSession(agent, turn);
 
-    ctx.ui.notify(
-      `Rewound ${agent.name} to before turn ${res.turn}. Files are not reverted. That prompt was: ${preview(res.prompt, 120)}`,
-      "ok",
-    );
+    notifyRewound(ctx, agent.name, await ctx.manager.rewindSession(agent, turn));
   },
 };
 

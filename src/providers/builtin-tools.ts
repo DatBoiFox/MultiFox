@@ -5,7 +5,7 @@ import type { ProviderContext } from "./provider";
 import { truncate } from "./portable";
 import { trimOutput } from "../core/tokens";
 import { isProtectedPath, isUncOrDevicePath, toolPath } from "../core/path-guard";
-import { PROTECTED_MESSAGE, readOnlyMessage } from "./access";
+import { PROTECTED_MESSAGE, lockedMessage, readOnlyMessage } from "./access";
 import { insideRoots, patternReachesOutside, readOnlyRoot, type WorkRoots } from "../core/workspace";
 import { localToolHost, type ShellResult } from "../sandbox/tool-host";
 
@@ -86,7 +86,7 @@ export function builtinTools(
     const lock = ctx.checkWrite(full);
 
     if (!lock.ok) {
-      throw new Error(`File is locked by agent '${lock.holder}'. Message them or pick another file.`);
+      throw new Error(lockedMessage(lock.holder));
     }
 
     return full;

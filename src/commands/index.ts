@@ -17,24 +17,33 @@ import { parseArgs, splitLeadingFlags, stripFlags, textAfter, tokenize } from ".
 import { fuzzyFilter } from "./fuzzy";
 import { askModel, type Drafter } from "./draft";
 import { handoffAgent } from "./handoff";
-import { PROVIDER_PRESETS, agentWizard, connectWizard, mcpWizard, skillWizard, toolWizard } from "./wizards";
+import {
+  PROVIDER_PRESETS,
+  agentWizard,
+  confirmWizard,
+  connectWizard,
+  mcpWizard,
+  skillWizard,
+  toolWizard,
+  type ExistingProvider,
+} from "./wizards";
 import { startLogin } from "./login";
 import { getAgent, listAgents, removeAgent } from "../registry/agents";
 import { listSkills, removeSkill } from "../registry/skills";
 import { describeImport, importClaudeAgents, importClaudeSkills } from "../registry/claude-import";
 import { listMcp, removeMcp, setMcpDisabled } from "../registry/mcp";
 import { listTools, removeTool } from "../registry/tools";
-import { listProviders, removeProvider, resolveProviderRef } from "../registry/providers";
+import { listProviders, removeProvider, resolveProviderRef, signsIn } from "../registry/providers";
 import { initProject, setConfigValue } from "../config/loader";
 import { maskSecrets } from "../config/secrets";
 import { getAdapter } from "../providers/provider";
 import { untrustProject, trustReview, trustReviewed, formatTrustReview } from "../config/trust";
-import { AGENT_NAME_RE, type ProviderDef } from "../config/schema";
+import { AGENT_NAME_RE } from "../config/schema";
 import { modeCommand } from "./modes";
 import { listModes } from "../registry/modes";
-import { newAgentForm } from "./new-agent";
+import { groupNames, modelSuggestions, newAgentForm } from "./new-agent";
 import { workflowCommand } from "./workflows";
-import { branchCommand, rewindCommand } from "./rewind";
+import { active, branchCommand, rewindCommand } from "./rewind";
 import { addDirCommand, dirsCommand, removeDirCommand, workspaceCommand } from "./workspace";
 import { sandboxCommand } from "./sandbox";
 import YAML from "yaml";
@@ -54,17 +63,6 @@ const VALUE_FLAGS = [
   "path",
   "access",
 ];
-
-function active(ctx: CommandContext, ref?: string) {
-  const id    = ref ? ctx.manager.find(ref)?.id : ctx.ui.activeAgentId();
-  const agent = id ? ctx.manager.get(id) : undefined;
-
-  if (!agent) {
-    throw new Error(ref ? `No agent '${ref}'` : "No active agent window. Use /new or /open first.");
-  }
-
-  return agent;
-}
 
 const THINKING_MODES = ["collapsed", "expanded", "hidden"] as const;
 
@@ -196,28 +194,13 @@ const NEW_FLAGS: FlagSpec[] = [
     // `/new ollama:qwen3` has its model already.
     when: (ctx, args) => !(refIsProvider(ctx, args) && args.positional[0]!.includes(":")),
     values: (ctx, args) => {
-      const provider = launchProvider(ctx, args);
-      const catalog  = ctx.manager.models;
-
-      const mine = (refs: string[]) =>
-        refs.filter((r) => r.startsWith(`${provider}/`)).map((r) => r.slice(provider.length + 1));
-
-      const favs    = mine(catalog.favorites());
-      const recents = mine(catalog.recents());
-
       const aliases = Object.entries(ctx.manager.config.aliases).map(([value, to]) => ({
         value,
         detail: `alias for ${to}`,
         group:  "Aliases",
       }));
 
-      return [
-        ...[...new Set([...favs, ...recents, ...catalog.modelsOf(provider)])].map((value) => ({
-          value,
-          group: favs.includes(value) ? "★ Favorites" : recents.includes(value) ? "Recent" : provider,
-        })),
-        ...aliases,
-      ];
+      return [...modelSuggestions(ctx.manager, launchProvider(ctx, args)), ...aliases];
     },
   },
   { name: "purpose", detail: "what the agent is for, shown in the rail (quote it)", value: true },
@@ -225,8 +208,7 @@ const NEW_FLAGS: FlagSpec[] = [
     name:   "group",
     detail: "rail group",
     value:  true,
-    values: (ctx) =>
-      [...new Set(ctx.manager.list().flatMap((a) => (a.group ? [a.group] : [])))].map((value) => ({ value })),
+    values: (ctx) => groupNames(ctx.manager).map((value) => ({ value })),
   },
   {
     name:   "mode",
@@ -632,10 +614,7 @@ export const commands: Command[] = [
       i === 0
         ? [
             { value: "none", detail: "remove the group" },
-            ...[...new Set(ctx.manager.list().flatMap((a) => (a.group ? [a.group] : [])))].map((value) => ({
-              value,
-              group: "Groups",
-            })),
+            ...groupNames(ctx.manager).map((value) => ({ value, group: "Groups" })),
           ]
         : agentArg(1)!(ctx, i, partial, prev),
     run({ positional }, ctx) {
@@ -1051,28 +1030,7 @@ export const commands: Command[] = [
           throw new Error(`Not signed in to ${auth.title}`);
         }
 
-        ctx.ui.startWizard({
-          title: `Log out of ${auth.title}`,
-          steps: [
-            {
-              key:     "ok",
-              prompt:  `Log out of ${auth.title} (${status.detail})? Agents that are running keep going`,
-              options: ["yes", "no"],
-              default: "no",
-            },
-          ],
-          onDone: async (a) => {
-            if (a.ok !== "yes") {
-              return "Cancelled";
-            }
-
-            try {
-              await logoutNow(ctx, auth.id);
-            } finally {
-              void usage.refresh(undefined, true);
-            }
-          },
-        });
+        await doLogout(ctx, auth.id, { detail: status.detail, after: () => void usage.refresh(undefined, true) });
 
         return;
       }
@@ -1443,30 +1401,22 @@ export const commands: Command[] = [
 
       const changed = review.entries.filter((e) => e.status === "new" || e.status === "changed").length;
 
-      ctx.ui.startWizard({
-        title: "Trust project",
-        steps: [
-          {
-            key:     "ok",
-            prompt:  `Trust ${p.project.root}? ${changed} new or changed file${changed === 1 ? "" : "s"} shown above`,
-            options: ["no", "yes"],
-            default: "no",
+      ctx.ui.startWizard(
+        confirmWizard(
+          "Trust project",
+          `Trust ${p.project.root}? ${changed} new or changed file${changed === 1 ? "" : "s"} shown above`,
+          () => {
+            if (!trustReviewed(p, review.hash)) {
+              return "The files changed while you were reviewing them; run /trust again";
+            }
+
+            ctx.reload();
+
+            return `Trusted ${p.project.root}`;
           },
-        ],
-        onDone(a) {
-          if (a.ok !== "yes") {
-            return "Not trusted";
-          }
-
-          if (!trustReviewed(p, review.hash)) {
-            return "The files changed while you were reviewing them; run /trust again";
-          }
-
-          ctx.reload();
-
-          return `Trusted ${p.project.root}`;
-        },
-      });
+          "Not trusted",
+        ),
+      );
     },
   },
   workspaceCommand,
@@ -1778,28 +1728,34 @@ export function completeArgs(input: string, ctx: CommandContext): Suggestion[] {
 import { helpTopics, helpTopicView } from "./help";
 
 /**
- * `/logout` and the accounts list: sign out after a yes. Signing out of Claude signs Claude Code
- * itself out on this machine, not only MultiFox, so it is never one keystroke.
+ * `/logout`, the accounts list and the Den: sign out after a yes. Signing out of Claude signs Claude
+ * Code itself out on this machine, not only MultiFox, so it is never one keystroke. `detail` is shown
+ * with the name; `after` runs once the sign-out was tried.
  */
-async function doLogout(ctx: CommandContext, id: string): Promise<void> {
+async function doLogout(
+  ctx: CommandContext,
+  id: string,
+  o: { detail?: string; after?: () => void } = {},
+): Promise<void> {
   const p = ctx.manager.auth.get(id);
 
   if (!p) {
     throw new Error(`Unknown provider: ${id}`);
   }
 
-  ctx.ui.startWizard({
-    title: `Log out of ${p.title}`,
-    steps: [
-      {
-        key:     "ok",
-        prompt:  `Log out of ${p.title}? ${id === "claude" ? "This signs Claude Code out on this machine too. " : ""}Agents that are running keep going`,
-        options: ["no", "yes"],
-        default: "no",
+  ctx.ui.startWizard(
+    confirmWizard(
+      `Log out of ${p.title}`,
+      `Log out of ${p.title}${o.detail ? ` (${o.detail})` : ""}? ${id === "claude" ? "This signs Claude Code out on this machine too. " : ""}Agents that are running keep going`,
+      async () => {
+        try {
+          await logoutNow(ctx, id);
+        } finally {
+          o.after?.();
+        }
       },
-    ],
-    onDone: async (a) => (a.ok === "yes" ? logoutNow(ctx, id) : "Cancelled"),
-  });
+    ),
+  );
 }
 
 async function logoutNow(ctx: CommandContext, id: string): Promise<void> {
@@ -1817,7 +1773,7 @@ function connected(ctx: CommandContext): (name: string, type: string) => void {
     ctx.ui.setView({ kind: "den" });
     void ctx.manager.usage.refresh(saved, true);
 
-    if (type === "claude" || type === "copilot") {
+    if (signsIn(type)) {
       startLogin(ctx, type, () => void ctx.manager.usage.refresh(saved, true)).catch((e) =>
         ctx.ui.notify((e as Error).message, "error"),
       );
@@ -1826,8 +1782,8 @@ function connected(ctx: CommandContext): (name: string, type: string) => void {
 }
 
 /** Connect a provider that is already in the Den again. */
-async function reconnect(ctx: CommandContext, p: { name: string; def: ProviderDef; scope: string }): Promise<void> {
-  if (p.def.type === "claude" || p.def.type === "copilot") {
+async function reconnect(ctx: CommandContext, p: ExistingProvider): Promise<void> {
+  if (signsIn(p.def.type)) {
     await startLogin(ctx, p.def.type, () => void ctx.manager.usage.refresh(p.name, true));
 
     return;

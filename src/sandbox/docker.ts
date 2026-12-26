@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { join } from "node:path";
 import type {
   CreateSpec,
@@ -6,15 +5,14 @@ import type {
   ExecResult,
   Mount,
   SandboxBackend,
-  SandboxProcess,
   SetupStep,
   SupportResult,
   VmInfo,
   VmState,
 } from "./backend";
-import { findBinary, mustSucceed, runCli, type CliOptions } from "./cli";
+import { CliBackend, findBinary } from "./cli";
 import { toGuest } from "./paths";
-import { GuestProcess, execArgs as sbxExecArgs, withPid } from "./sbx";
+import { execArgs as sbxExecArgs } from "./sbx";
 import { hostInfo, type HostInfo } from "./support";
 
 /**
@@ -428,35 +426,30 @@ export interface DockerBackendOptions {
   platform?: NodeJS.Platform;
 }
 
-export class DockerBackend implements SandboxBackend {
+export class DockerBackend extends CliBackend implements SandboxBackend {
   readonly kind = "docker" as const;
-  private readonly bin: string | undefined;
+  protected readonly cli = "docker";
+  protected readonly shellFlags: string[] = [];
+  protected readonly bin: string | undefined;
   private readonly host: () => HostInfo;
   private readonly network: () => DockerNetwork;
   private readonly platform: NodeJS.Platform;
 
   constructor(o: DockerBackendOptions = {}) {
+    super();
     this.bin      = "bin" in o ? o.bin : findDocker();
     this.host     = o.host ?? hostInfo;
     this.network  = o.network ?? (() => "allowlist");
     this.platform = o.platform ?? process.platform;
   }
 
-  private require(): string {
-    if (!this.bin) {
-      throw new Error("docker is not installed (see `multifox sandbox doctor`)");
-    }
-
-    return this.bin;
+  protected execArgs(name: string, argv: string[], opts?: ExecOptions & { interactive?: boolean }): string[] {
+    return execArgs(name, argv, opts);
   }
 
-  private async run(args: string[], opts?: CliOptions): Promise<ExecResult> {
-    return runCli("docker", this.require(), args, opts);
-  }
-
-  /** Run docker and fail with its own message when it exits non-zero. */
-  private async must(args: string[], opts?: CliOptions): Promise<ExecResult> {
-    return mustSucceed("docker", args, await this.run(args, opts));
+  /** The proxy container is stopped with the sandbox. */
+  protected stopArgs(name: string): string[] {
+    return ["stop", "-t", "3", name, proxyName(name)];
   }
 
   async support(): Promise<SupportResult> {
@@ -565,28 +558,6 @@ export class DockerBackend implements SandboxBackend {
     }
   }
 
-  async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
-    return this.run(execArgs(name, argv, { ...opts, interactive: opts.input !== undefined }), {
-      input:     opts.input,
-      timeoutMs: opts.timeoutMs,
-    });
-  }
-
-  spawn(name: string, argv: string[], opts: ExecOptions = {}): SandboxProcess {
-    const bin = this.require();
-
-    const child = spawn(bin, execArgs(name, withPid(argv), { ...opts, interactive: true }), {
-      windowsHide: true,
-      stdio:       ["pipe", "pipe", "pipe"],
-      ...(opts.hostEnv ? { env: { ...process.env, ...opts.hostEnv } } : {}),
-    });
-
-    // Like sbx: ending the host-side `docker exec` leaves the process in the container running.
-    return new GuestProcess(child, (pid, signal) =>
-      this.run(execArgs(name, ["kill", `-${signal}`, String(pid)]), { timeoutMs: 15_000 }).then(() => undefined),
-    );
-  }
-
   async stop(name: string): Promise<void> {
     const proxy = (await this.inspect([proxyName(name)]))[0];
 
@@ -601,36 +572,5 @@ export class DockerBackend implements SandboxBackend {
   /** The allowlist is given to the proxy at create (`CreateSpec.allowNetwork`); changing it means a rebuild. */
   async allowNetwork(): Promise<void> {
     // nothing to do
-  }
-
-  stopDetached(name: string): void {
-    if (!this.bin) {
-      return;
-    }
-
-    try {
-      spawn(this.bin, ["stop", "-t", "3", name, proxyName(name)], {
-        detached:    true,
-        stdio:       "ignore",
-        windowsHide: true,
-      }).unref();
-    } catch {
-      // nothing more can be done while exiting
-    }
-  }
-
-  execCommand(
-    name: string,
-    argv: string[],
-    opts: Pick<ExecOptions, "cwd" | "env"> = {},
-  ): { command: string; args: string[] } {
-    return { command: this.require(), args: execArgs(name, argv, { ...opts, interactive: true }) };
-  }
-
-  shellCommand(name: string, cwd?: string): { command: string; args: string[] } {
-    return {
-      command: this.require(),
-      args:    ["exec", "-it", ...(cwd ? ["-w", cwd] : []), name, "bash"],
-    };
   }
 }

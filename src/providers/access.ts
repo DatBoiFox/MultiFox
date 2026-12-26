@@ -10,7 +10,8 @@ import {
   patternReachesOutside,
   type WorkRoots,
 } from "../core/workspace";
-import { categoryFor, pathFromInput, type ToolCategory } from "./policy";
+import { categoryFor, decide, denyReason, pathFromInput, type ToolCategory } from "./policy";
+import type { ProviderContext } from "./provider";
 
 export type Verdict = "allow" | "deny" | "ask";
 
@@ -217,3 +218,28 @@ export function guardAccess(
 
   return { verdict };
 }
+
+/**
+ * The verdict for an agent's tool call: its permission policy, tightened by `guardAccess`. A deny
+ * always carries the message to give the model.
+ */
+export function gate(
+  ctx: Pick<ProviderContext, "cwd" | "permissions" | "protectedRoots" | "toolPolicy" | "modeName">,
+  name: string,
+  input: unknown,
+): { verdict: Verdict; message?: string; outside?: string } {
+  const guarded = guardAccess(name, input, decide(name, ctx.permissions, ctx.toolPolicy, input), {
+    cwd:            ctx.cwd,
+    permissions:    ctx.permissions,
+    protectedRoots: ctx.protectedRoots,
+    customTools:    ctx.toolPolicy.customTools,
+  });
+
+  return guarded.verdict === "deny"
+    ? { ...guarded, message: guarded.message ?? denyReason(name, ctx.toolPolicy, ctx.modeName) }
+    : guarded;
+}
+
+/** What the model is told when another agent holds the lock on a file. */
+export const lockedMessage = (holder: string | undefined): string =>
+  `File is locked by agent '${holder}'. Message them or pick another file.`;

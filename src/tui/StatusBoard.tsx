@@ -4,7 +4,7 @@ import { theme, stateColor, formatDuration, formatTokens, progressBar, contextCh
 import { contextPercent } from "../core/tokens";
 import { agentIcon, stateBadge, type IconMode } from "./icons";
 import { Clickable, Hints, type Press } from "./Clickable";
-import { fit } from "./shared";
+import { BUSY_STATES, fit } from "./shared";
 
 export interface StatusBoardProps {
   agents: AgentSnapshot[];
@@ -88,7 +88,7 @@ export function StatusBoard({ agents, selected, iconMode, frame, width, nameOf, 
         {wide ? " TOKENS" : ""}
       </Text>
       {ordered.map((a, i) => {
-        const busy = a.state === "thinking" || a.state === "tool";
+        const busy = BUSY_STATES.has(a.state);
         const spin = ascii ? "-\\|/"[frame % 4] : "◐◓◑◒"[frame % 4];
         const name = `${"  ".repeat(a.depth)}${a.depth ? "└ " : ""}${agentIcon(a, iconMode)} ${a.name}`;
 

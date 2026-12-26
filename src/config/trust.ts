@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import type { MultiFoxPaths } from "./paths";
+import { pathKey, type MultiFoxPaths } from "./paths";
 import { readJson, readText, writeJson, existsSync } from "../registry/fs-utils";
 import { sanitizeTerminal } from "../core/sanitize";
 
@@ -249,9 +249,7 @@ function trustFile(paths: MultiFoxPaths): string {
 }
 
 function key(paths: MultiFoxPaths): string {
-  const k = resolve(paths.projectRoot);
-
-  return process.platform === "win32" ? k.toLowerCase() : k;
+  return pathKey(resolve(paths.projectRoot));
 }
 
 /**

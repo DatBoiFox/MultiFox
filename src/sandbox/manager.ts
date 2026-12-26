@@ -12,6 +12,7 @@ import { SandboxToolHost } from "./tool-host";
 import { supportReason } from "./support";
 import type { SandboxAgentHost } from "./claude";
 import { GitGuard, hooksPathIn } from "./git-guard";
+import { pathKey } from "../config/paths";
 
 /**
  * One sandbox per project (an sbx microVM, or a Docker container with the `docker` backend),
@@ -39,9 +40,11 @@ export const SANDBOX_PREFIX = "mfox-";
 /** The sandbox name of a project: `mfox-` and a hash of its root (no case on Windows and macOS). */
 export function sandboxName(projectRoot: string, platform: NodeJS.Platform = process.platform): string {
   const root = resolve(projectRoot);
-  const key  = platform === "win32" || platform === "darwin" ? root.toLowerCase() : root;
 
-  return `${SANDBOX_PREFIX}${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
+  return `${SANDBOX_PREFIX}${createHash("sha256")
+    .update(pathKey(root, { mac: true, platform }))
+    .digest("hex")
+    .slice(0, 12)}`;
 }
 
 /** What the guest gets installed into `~/.local/mfox`; a change means installing again. */
@@ -161,7 +164,8 @@ interface CreateRecord {
   createdAt: number;
 }
 
-function pidAlive(pid: number): boolean {
+/** True while a process with this pid exists, also when it belongs to another user. */
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
 
@@ -503,9 +507,7 @@ export class SandboxManager extends EventEmitter {
    * mounts, and sbx still reports each of them. Mounts sbx adds itself are ignored.
    */
   mountsMatch(have: Mount[] | undefined, want: Mount[] = this.mounts()): boolean {
-    const key = (m: Mount) =>
-      `${this.platform === "win32" || this.platform === "darwin" ? m.host.toLowerCase() : m.host}|${m.readOnly}`;
-
+    const key     = (m: Mount) => `${pathKey(m.host, { mac: true, platform: this.platform })}|${m.readOnly}`;
     const wanted  = new Set(want.map(key));
     const created = new Set((this.record()?.mounts ?? []).map(key));
 

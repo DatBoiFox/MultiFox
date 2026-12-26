@@ -4,10 +4,10 @@ import { dirname, join } from "node:path";
 import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provider";
 import type { McpServerDef } from "../config/schema";
 import type { SessionContext } from "../core/context-report";
-import { resolveMcpCommands } from "../mcp/client";
+import { plain, resolveMcpWithNotice } from "../mcp/client";
 import { runPortable } from "./portable";
-import { decide, denyReason, categorize, pathFromInput } from "./policy";
-import { guardAccess } from "./access";
+import { categorize, pathFromInput } from "./policy";
+import { gate, lockedMessage } from "./access";
 import { claudeKeeps, envOptions, scrubbedEnv } from "../core/env";
 import type { ProviderDef } from "../config/schema";
 import { expandSecret } from "../config/secrets";
@@ -249,13 +249,7 @@ class ClaudeSession implements ProviderSession {
       return this.ctx.mcpServers;
     }
 
-    const { servers, missing } = resolveMcpCommands(this.ctx.mcpServers, this.ctx.cwd);
-
-    if (missing.length) {
-      this.ctx.notice?.(`⚠ MCP servers left out: ${missing.join("; ")}`);
-    }
-
-    return servers;
+    return resolveMcpWithNotice(this.ctx.mcpServers, this.ctx.cwd, this.ctx.notice);
   }
 
   /** Options that run the CLI inside the sandbox (sandbox mode only). */
@@ -391,19 +385,12 @@ class ClaudeSession implements ProviderSession {
         canUseTool: async (toolName, guestInput) => {
           // In the sandbox Claude names guest paths; every check here works on host paths. The call
           // itself goes back unchanged.
-          const input = ctx.sandbox ? hostView(guestInput, (p) => ctx.sandbox!.hostPath(p)) : guestInput;
-
-          const guarded = guardAccess(toolName, input, decide(toolName, ctx.permissions, ctx.toolPolicy, input), {
-            cwd:            ctx.cwd,
-            permissions:    ctx.permissions,
-            protectedRoots: ctx.protectedRoots,
-            customTools:    ctx.toolPolicy.customTools,
-          });
-
+          const input   = ctx.sandbox ? hostView(guestInput, (p) => ctx.sandbox!.hostPath(p)) : guestInput;
+          const guarded = gate(ctx, toolName, input);
           const verdict = guarded.verdict;
 
           if (verdict === "deny") {
-            return { behavior: "deny", message: guarded.message ?? denyReason(toolName, ctx.toolPolicy, ctx.modeName) };
+            return { behavior: "deny", message: guarded.message! };
           }
 
           if (categorize(toolName) === "edit") {
@@ -411,10 +398,7 @@ class ClaudeSession implements ProviderSession {
             const lock = p ? ctx.checkWrite(p) : { ok: true };
 
             if (!lock.ok) {
-              return {
-                behavior: "deny",
-                message:  `File is locked by agent '${lock.holder}'. Message them or pick another file.`,
-              };
+              return { behavior: "deny", message: lockedMessage(lock.holder) };
             }
           }
 
@@ -739,9 +723,7 @@ class ClaudeSession implements ProviderSession {
     // "summary" works from the last reply and local estimates: no extra API calls.
     const use = await q.getContextUsage({ detail: "summary" });
 
-    // Tools carry the server's name in the form used in tool names.
-    const plain = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
-
+    // Tools carry the server's name in the form used in tool names (`plain`).
     const rows = (kind: string) =>
       use.categories.filter((c) => c.kind === kind && c.tokens > 0).map((c) => ({ label: c.name, tokens: c.tokens }));
 

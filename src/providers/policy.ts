@@ -19,9 +19,12 @@ export function minPermission(...levels: Array<PermissionMode | undefined>): Per
   return set.reduce((a, b) => (PERMISSION_RANK[b] < PERMISSION_RANK[a] ? b : a));
 }
 
+/** A tool name in lower case, without the prefix of MultiFox's own MCP server. */
+const bareName = (toolName: string) => toolName.toLowerCase().replace(/^mcp__multifox__/, "");
+
 /** Map provider-specific tool names onto a small set of categories. */
 export function categorize(toolName: string): ToolCategory {
-  const n = toolName.toLowerCase().replace(/^mcp__multifox__/, "");
+  const n = bareName(toolName);
 
   if (HARNESS_TOOLS.has(n)) {
     return "harness";
@@ -129,8 +132,6 @@ export interface ToolLayer {
   deny?: string[];
   only?: string[];
 }
-
-const bareName = (toolName: string) => toolName.toLowerCase().replace(/^mcp__multifox__/, "");
 
 /** The category used for decisions: custom tools are always "other" (by origin, not by name). */
 export function categoryFor(toolName: string, policy: Pick<ToolPolicy, "customTools">): ToolCategory {

@@ -13,7 +13,7 @@ import {
   type ScopedModeDef,
 } from "../registry/modes";
 
-export const modeLabel = (m: { name: string; icon?: string }): string => `${m.icon ? m.icon + " " : ""}${m.name}`;
+const modeLabel = (m: { name: string; icon?: string }): string => `${m.icon ? m.icon + " " : ""}${m.name}`;
 
 /** Short description of what a mode restricts, for pickers and /mode show. */
 function describePolicy(m: ScopedModeDef): string {
@@ -71,7 +71,7 @@ function activeAgent(ctx: CommandContext) {
 }
 
 /** Put the agent on screen in a mode and say what changed. */
-async function chooseMode(ctx: CommandContext, name: string | undefined): Promise<void> {
+export async function chooseMode(ctx: CommandContext, name: string | undefined): Promise<void> {
   const agent = activeAgent(ctx);
 
   if (!agent) {

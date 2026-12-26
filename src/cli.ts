@@ -32,7 +32,7 @@ import type { AgentRuntime } from "./core/agent-runtime";
 import { formatDuration, formatTokens, progressBar } from "./tui/theme";
 import { onShutdown, runShutdown } from "./core/shutdown";
 import { formatSupport } from "./sandbox/support";
-import { SANDBOX_PREFIX } from "./sandbox/manager";
+import { SANDBOX_PREFIX, pidAlive } from "./sandbox/manager";
 
 const program = new Command();
 
@@ -317,12 +317,7 @@ program
         return;
       }
 
-      const rl     = createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await rl.question(`\nTrust ${p.project.root}? [y/N] `);
-
-      rl.close();
-
-      if (!/^y(es)?$/i.test(answer.trim())) {
+      if (!(await confirmCli(`\nTrust ${p.project.root}?`))) {
         return console.log("Not trusted.");
       }
     }
@@ -502,7 +497,7 @@ program
 
     const tasks   = readJson<{ tasks: unknown[] }>(join(p.project.state, "tasks.json"))?.tasks ?? [];
     const locks   = readJson<unknown[]>(join(p.project.state, "locks.json")) ?? [];
-    const alive   = snap ? isAlive(snap.pid) : false;
+    const alive   = snap ? pidAlive(snap.pid) : false;
     const trusted = isTrusted(p);
 
     if (o.json) {
@@ -540,16 +535,6 @@ program
       console.log(sanitizeTerminal(`Locks:\n${YAML.stringify(locks)}`, { keepSgr: false }));
     }
   });
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const scopeOpt = (o: { global?: boolean }) => (o.global ? "global" : "project");
 

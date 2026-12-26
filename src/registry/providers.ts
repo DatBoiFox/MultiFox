@@ -45,6 +45,11 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderDef> = {
 
 const PROVIDER_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** Claude and Copilot connect by signing in; the rest by URL and key. */
+export function signsIn(type: string): boolean {
+  return type === "claude" || type === "copilot";
+}
+
 /**
  * True for an `http://` base URL that is not on this machine: the API key, prompts and code would
  * cross the network unencrypted. localhost, 127.x and ::1 are fine (local model servers).

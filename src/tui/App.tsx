@@ -33,19 +33,19 @@ import type { KeyPlace } from "../commands/keys";
 import { ContextView, contextLines, contextRows } from "./ContextView";
 import { ManagerView, managerRows } from "./Manager";
 import { WorkspacesView } from "./Workspaces";
-import { confirmDelete, confirmRemove, workspaceEditor } from "../commands/workspace";
+import { confirmDelete, confirmRemove, notifyResult, workspaceEditor } from "../commands/workspace";
 import { mask } from "../config/secrets";
-import { DenView, denRows, signsIn } from "./DenView";
+import { DenView, denRows } from "./DenView";
 import { PromptLine, editLine, emptyLine, type LineState, type PromptSuggestion } from "./PromptLine";
 import { theme, contextChip } from "./theme";
 import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
-import { topicOffer, phaseOffer } from "../commands/handoff";
+import { topicOffer } from "../commands/handoff";
 import type { AgentRuntime } from "../core/agent-runtime";
 import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
-import { resolveProviderRef } from "../registry/providers";
+import { resolveProviderRef, signsIn } from "../registry/providers";
 import { authStatuses } from "../auth";
-import { modeLabel, nextMode } from "../commands/modes";
+import { chooseMode, nextMode } from "../commands/modes";
 import { loadRailState, saveRailState } from "./rail-state";
 import { pausedAgentPrompt, rebuildNowPrompt, sandboxFailurePrompt } from "../commands/sandbox";
 import { SandboxBadge, SandboxView } from "./SandboxPanel";
@@ -721,7 +721,18 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
   const mRows       = view.kind === "manage" ? managerRows(view.what, manager.paths, iconMode) : [];
   const dRows       = view.kind === "den" ? denRows(manager) : [];
   const wsRows      = view.kind === "workspaces" ? manager.workspaces : [];
-  const runCmd      = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
+
+  /** Rows in the list view on screen. */
+  const listCount = () =>
+    view.kind === "status"
+      ? statusOrder.length
+      : view.kind === "den"
+        ? dRows.length
+        : view.kind === "workspaces"
+          ? wsRows.length
+          : mRows.length;
+
+  const runCmd = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
 
   // Agents in tree order, without archived ones.
   const liveOrder = () => {
@@ -733,33 +744,11 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
 
   /** Shift+Tab / the chip: the next mode for the agent on screen (none → plan → build → … → off). */
   const cycleMode = () => {
-    if (!activeAgent) {
-      return;
+    if (activeAgent) {
+      chooseMode(ctx, nextMode(manager.paths, activeAgent.mode?.name)).catch((e) =>
+        notify((e as Error).message, "error"),
+      );
     }
-
-    const previous = activeAgent.mode?.name;
-    const next     = nextMode(manager.paths, previous);
-
-    manager
-      .setMode(activeAgent, next)
-      .then(({ mode, note }) => {
-        const offer = phaseOffer(manager, activeAgent, previous, mode?.name);
-
-        if (offer) {
-          ui.startWizard(offer);
-        }
-
-        return { mode, note };
-      })
-      .then(({ mode, note }) =>
-        notify(
-          mode
-            ? `${activeAgent.name} → ${modeLabel(mode)} mode${mode.exitTo ? ` · next: /mode ${mode.exitTo}` : ""}${note ? `. ${note}` : ""}`
-            : `${activeAgent.name}: mode off`,
-          note ? "warn" : "ok",
-        ),
-      )
-      .catch((e) => notify((e as Error).message, "error"));
   };
 
   const cycle = (dir: 1 | -1) => {
@@ -1451,14 +1440,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         return;
       }
 
-      const count =
-        view.kind === "status"
-          ? statusOrder.length
-          : view.kind === "den"
-            ? dRows.length
-            : view.kind === "workspaces"
-              ? wsRows.length
-              : mRows.length;
+      const count = listCount();
 
       if (key.upArrow) {
         return textPage ? setScroll((s) => Math.max(0, s - 1)) : setSelected((s) => Math.max(0, s - 1));
@@ -1507,15 +1489,14 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       }
 
       if (view.kind === "manage") {
-        const r   = mRows[selected];
-        const run = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
+        const r = mRows[selected];
 
         if (input === "n") {
-          return run(`/${view.what} new`);
+          return runCmd(`/${view.what} new`);
         }
 
         if (input === "i" && (view.what === "agents" || view.what === "skills")) {
-          return run(`/${view.what} import`);
+          return runCmd(`/${view.what} import`);
         }
 
         if (!r) {
@@ -1523,7 +1504,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         }
 
         if (input === "v") {
-          return run(`/${view.what} show ${r.name}`);
+          return runCmd(`/${view.what} show ${r.name}`);
         }
 
         if (input === "d") {
@@ -1533,21 +1514,21 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
 
           return ui.startWizard(
             confirmDelete(`the ${r.scope} ${view.what.replace(/s$/, "")} ${r.name}`, () =>
-              run(`/${view.what} rm ${r.name} --scope ${r.scope}`),
+              runCmd(`/${view.what} rm ${r.name} --scope ${r.scope}`),
             ),
           );
         }
 
         if (view.what === "agents" && key.return) {
-          return run(`/new ${r.name}`);
+          return runCmd(`/new ${r.name}`);
         }
 
         if (view.what === "mcp" && input === "e") {
-          return run(`/mcp ${r.cols[0] === "disabled" ? "enable" : "disable"} ${r.name}`);
+          return runCmd(`/mcp ${r.cols[0] === "disabled" ? "enable" : "disable"} ${r.name}`);
         }
 
         if (view.what === "providers" && input === "t") {
-          return run(`/den test ${r.name}`);
+          return runCmd(`/den test ${r.name}`);
         }
       }
 
@@ -1556,9 +1537,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
 
         const act = (fn: () => string) => {
           try {
-            const msg = fn();
-
-            notify(msg, msg.includes("⚠") ? "warn" : "ok");
+            notifyResult(ctx, fn());
           } catch (e) {
             notify((e as Error).message, "error");
           }
@@ -1764,14 +1743,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     } else if (textPage) {
       setScroll((s) => Math.max(0, Math.min(scrollLimit(), s - step)));
     } else if (view.kind === "status" || view.kind === "manage" || view.kind === "den" || view.kind === "workspaces") {
-      const count =
-        view.kind === "status"
-          ? statusOrder.length
-          : view.kind === "den"
-            ? dRows.length
-            : view.kind === "workspaces"
-              ? wsRows.length
-              : mRows.length;
+      const count = listCount();
 
       setSelected((s) => Math.max(0, Math.min(count - 1, s + (dir === "up" ? -1 : 1))));
     }
@@ -1789,20 +1761,20 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
   const width        = Math.max(40, columns - 1);
   const contentWidth = width - (railShown ? RAIL_WIDTH : 0);
 
+  const defaultModel =
+    manager.config.defaultModel ??
+    resolveProviderRef(manager.paths, manager.config.defaultProvider)?.def.defaultModel ??
+    "default";
+
   const modelChip = activeAgent
     ? `${activeAgent.providerName}/${activeAgent.model}`
-    : `${manager.config.defaultProvider}/${manager.config.defaultModel ?? resolveProviderRef(manager.paths, manager.config.defaultProvider)?.def.defaultModel ?? "default"} (default)`;
+    : `${manager.config.defaultProvider}/${defaultModel} (default)`;
 
   const ctxChip = activeAgent ? contextChip(activeAgent.contextTokens, activeAgent.contextWindow?.()) : undefined;
 
   const modelLabel = activeAgent
     ? `${activeAgent.providerName}:${activeAgent.model} (${activeAgent.name})`
-    : (() => {
-        const p   = manager.config.defaultProvider;
-        const ref = resolveProviderRef(manager.paths, p);
-
-        return `${p}:${manager.config.defaultModel ?? ref?.def.defaultModel ?? "default"} (default)`;
-      })();
+    : `${manager.config.defaultProvider}:${defaultModel} (default)`;
 
   const nameOf = (id: string) => (id === "user" ? "user" : (manager.get(id)?.name ?? id));
 

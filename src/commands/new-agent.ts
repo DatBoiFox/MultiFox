@@ -1,4 +1,5 @@
 import type { CommandContext, FormSpec, Suggestion } from "./types";
+import type { AgentManager } from "../core/agent-manager";
 import { AGENT_NAME_RE } from "../config/schema";
 import { describeModel } from "../core/model-catalog";
 import { freeName } from "../core/names";
@@ -20,6 +21,35 @@ export interface NewAgentStart {
  * all filled in, so Enter starts the agent at once. Bare /new also asks what to start from.
  * "Save as agent" writes the answers to an agent file (reusable as /new <name>) and starts it.
  */
+/** The rail groups agents are in now, for suggestions. */
+export function groupNames(manager: AgentManager): string[] {
+  return [...new Set(manager.list().flatMap((a) => (a.group ? [a.group] : [])))];
+}
+
+/**
+ * The models of a provider for suggestions: favourites, then recent ones, then the rest of what it
+ * lists. `detail` adds what is known about each model (context, price).
+ */
+export function modelSuggestions(manager: AgentManager, provider: string, o: { detail?: boolean } = {}): Suggestion[] {
+  const catalog = manager.models;
+
+  const mine = (refs: string[]) =>
+    refs.filter((r) => r.startsWith(`${provider}/`)).map((r) => r.slice(provider.length + 1));
+
+  const favs    = mine(catalog.favorites());
+  const recents = mine(catalog.recents());
+
+  return [...new Set([...favs, ...recents, ...catalog.modelsOf(provider)])].map((value) => {
+    const info = o.detail ? catalog.byRef(`${provider}/${value}`) : undefined;
+
+    return {
+      value,
+      ...(info ? { detail: describeModel(info) || undefined } : {}),
+      group: favs.includes(value) ? "★ Favorites" : recents.includes(value) ? "Recent" : provider,
+    };
+  });
+}
+
 export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): FormSpec {
   const manager  = ctx.manager;
   const cfg      = manager.config;
@@ -52,26 +82,8 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
   /** The provider field can be typed by hand, so "Ollama" counts as "ollama". */
   const providerOf = (v: Record<string, string>) => manager.canonicalRef(v.provider ?? "") ?? v.provider ?? "";
 
-  const modelChoices = (v: Record<string, string>): Suggestion[] => {
-    const provider = providerOf(v);
-    const catalog  = manager.models;
-
-    const mine = (refs: string[]) =>
-      refs.filter((r) => r.startsWith(`${provider}/`)).map((r) => r.slice(provider.length + 1));
-
-    const favs    = mine(catalog.favorites());
-    const recents = mine(catalog.recents());
-
-    return [...new Set([...favs, ...recents, ...catalog.modelsOf(provider)])].map((value) => {
-      const info = catalog.byRef(`${provider}/${value}`);
-
-      return {
-        value,
-        detail: info ? describeModel(info) || undefined : undefined,
-        group:  favs.includes(value) ? "★ Favorites" : recents.includes(value) ? "Recent" : provider,
-      };
-    });
-  };
+  const modelChoices = (v: Record<string, string>): Suggestion[] =>
+    modelSuggestions(manager, providerOf(v), { detail: true });
 
   /** Until the provider is asked, only its configured, default and recent models are known. */
   const loadModels = async (v: Record<string, string>): Promise<Suggestion[]> => {
@@ -165,8 +177,7 @@ export function newAgentForm(ctx: CommandContext, start: NewAgentStart = {}): Fo
         kind:        "choice",
         advanced:    true,
         placeholder: "none",
-        choices: () =>
-          [...new Set(manager.list().flatMap((a) => (a.group ? [a.group] : [])))].map((value) => ({ value })),
+        choices:     () => groupNames(manager).map((value) => ({ value })),
       },
       {
         key:         "mode",

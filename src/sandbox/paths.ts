@@ -1,4 +1,4 @@
-import { posix, win32 } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
 
 /**
  * Host ↔ guest path mapping for the sandbox. The guest is always Linux.
@@ -55,4 +55,14 @@ export function toHost(guestPath: string, platform: HostPlatform = process.platf
   }
 
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
+}
+
+/** A host path that names a file system location (not a flag, not a relative name). */
+function hostAbsolute(value: string): boolean {
+  return process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(value) : isAbsolute(value);
+}
+
+/** `value` as a guest path when it is an absolute host path that `toGuest` can map; otherwise unchanged. */
+export function guestIfHostPath(value: string, toGuest: (host: string) => string | undefined): string {
+  return hostAbsolute(value) ? (toGuest(value) ?? value) : value;
 }

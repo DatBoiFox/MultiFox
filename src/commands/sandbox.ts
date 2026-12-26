@@ -2,6 +2,8 @@ import type { FailureChoice } from "../sandbox/manager";
 import type { AgentRuntime } from "../core/agent-runtime";
 import { openInTerminal, terminalLaunch } from "../sandbox/terminal";
 import type { Command, CommandContext, WizardSpec } from "./types";
+import { confirmWizard } from "./wizards";
+import { notifyResult } from "./workspace";
 
 export const RETRY = "Retry";
 export const ON_HOST = "Continue without sandbox (this session)";
@@ -54,28 +56,14 @@ export function sandboxFailurePrompt(
 
 // ── /sandbox ───────────────────────────────────────────────────────────
 
-const YES = "yes";
-const NO  = "no";
-
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-/** A yes/no prompt that runs `action` on yes. */
-function confirm(title: string, prompt: string, action: () => Promise<string>): WizardSpec {
-  return {
-    title,
-    steps:  [{ key: "ok", prompt, options: [YES, NO], default: NO }],
-    onDone: (a) => (a.ok === YES ? action() : "Cancelled"),
-  };
-}
 
 /** Run a sandbox action with a progress notice; the result (or error) is the next notice. */
 async function act(ctx: CommandContext, doing: string, action: () => Promise<string>): Promise<void> {
   ctx.ui.notify(doing);
 
   try {
-    const msg = await action();
-
-    ctx.ui.notify(msg, msg.includes("⚠") ? "warn" : "ok");
+    notifyResult(ctx, await action());
   } catch (err) {
     ctx.ui.notify((err as Error).message, "error");
   }
@@ -139,7 +127,7 @@ function sandboxModeAction(ctx: CommandContext, on: boolean, yes = false): void 
   }
 
   ctx.ui.startWizard(
-    confirm(
+    confirmWizard(
       `Sandbox mode ${on ? "on" : "off"}`,
       `Turn sandbox mode ${on ? "on" : "off"} for this session? ${plural(live.length, "agent")} restart ${on ? "inside the sandbox" : "on the host"}${manager.busyInSandbox().length || live.some((a) => a.busy) ? " (turns in progress are cancelled)" : ""}. MultiFox keeps their history; the Claude or Copilot session itself starts over, with the conversation passed in as text.`,
       run,
@@ -161,7 +149,7 @@ function sandboxAction(ctx: CommandContext, what: "start" | "stop" | "restart" |
 
       return using && !yes
         ? ctx.ui.startWizard(
-            confirm(
+            confirmWizard(
               "Stop the sandbox",
               `${using}, stop it? Their turns are cancelled and they pause (history kept) until it runs again.`,
               run,
@@ -174,7 +162,7 @@ function sandboxAction(ctx: CommandContext, what: "start" | "stop" | "restart" |
 
       return using && !yes
         ? ctx.ui.startWizard(
-            confirm(
+            confirmWizard(
               "Restart the sandbox",
               `${using}, restart it? Their turns are cancelled; they continue in the restarted sandbox.`,
               run,
@@ -188,7 +176,7 @@ function sandboxAction(ctx: CommandContext, what: "start" | "stop" | "restart" |
       return yes
         ? void act(ctx, `Rebuilding the sandbox ${name}…`, run)
         : ctx.ui.startWizard(
-            confirm(
+            confirmWizard(
               "Rebuild the sandbox",
               `Delete ${name} and create it again with the current workspaces? Your files stay; packages installed inside it are lost.${using ? ` ${using}: they continue in the new one.` : ""}`,
               run,
@@ -201,7 +189,7 @@ function sandboxAction(ctx: CommandContext, what: "start" | "stop" | "restart" |
       return yes
         ? void act(ctx, `Removing the sandbox ${name}…`, run)
         : ctx.ui.startWizard(
-            confirm(
+            confirmWizard(
               "Remove the sandbox",
               `Delete ${name}? Your files on the host are kept; packages installed inside it are lost.${using ? ` ${using}: they pause.` : ""}`,
               run,
@@ -238,7 +226,6 @@ export function rebuildNowPrompt(ctx: CommandContext): WizardSpec {
 }
 
 const START_SANDBOX = "Start sandbox";
-const WITHOUT       = "Continue without sandbox (this session)";
 
 /**
  * A message for an agent that waits for a stopped sandbox: start it, or turn sandbox mode off for
@@ -246,7 +233,7 @@ const WITHOUT       = "Continue without sandbox (this session)";
  */
 export function pausedAgentPrompt(ctx: CommandContext, agent: AgentRuntime, send: () => void): WizardSpec {
   const CANCEL  = "Cancel";
-  const options = ctx.manager.config.sandbox.required ? [START_SANDBOX, CANCEL] : [START_SANDBOX, WITHOUT, CANCEL];
+  const options = ctx.manager.config.sandbox.required ? [START_SANDBOX, CANCEL] : [START_SANDBOX, ON_HOST, CANCEL];
 
   return {
     title: `${agent.name} is paused`,

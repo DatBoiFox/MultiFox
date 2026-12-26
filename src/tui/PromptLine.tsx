@@ -1,6 +1,7 @@
 import { Box, Text } from "ink";
 import { theme } from "./theme";
 import { Clickable } from "./Clickable";
+import { stringWidth } from "./shared";
 import type { WizardStep } from "../commands/types";
 import { mask } from "../config/secrets";
 
@@ -137,9 +138,6 @@ export interface PromptLineProps {
   onClickInput?: (column: number) => void;
 }
 
-/** Terminal cells taken by the label (emoji are two cells wide). */
-const cells = (s: string) => [...s].reduce((n, ch) => n + ((ch.codePointAt(0) ?? 0) >= 0x1f000 ? 2 : 1), 0);
-
 export function PromptLine({
   line,
   active,
@@ -198,7 +196,7 @@ export function PromptLine({
         borderColor={active ? theme.fox : theme.muted}
         paddingX={1}
         width={width}
-        onClick={({ x }) => onClickInput?.(Math.max(0, Math.min(line.value.length, x - 2 - cells(label) - 1)))}
+        onClick={({ x }) => onClickInput?.(Math.max(0, Math.min(line.value.length, x - 2 - stringWidth(label) - 1)))}
       >
         <Text color={theme.fox}>{label} </Text>
         {line.value.length === 0 ? (

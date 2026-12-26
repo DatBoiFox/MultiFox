@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { guestIfHostPath } from "./paths";
 import type { SandboxAgentHost } from "./claude";
 import { guestBinPath } from "./tool-host";
 
@@ -73,17 +73,12 @@ export function copilotRuntimeCommand(host: SandboxAgentHost, allow: readonly st
   return { path: cmd.command, args: cmd.args, pidFile };
 }
 
-/** A host path that names a file system location (not a flag, not a relative name). */
-function hostAbsolute(value: string): boolean {
-  return process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(value) : isAbsolute(value);
-}
-
 /** Copilot MCP server definitions with host paths of local servers turned into guest paths. */
 export function guestCopilotMcp(
   servers: Record<string, unknown>,
   toGuest: (host: string) => string | undefined,
 ): Record<string, unknown> {
-  const map = (s: unknown) => (typeof s === "string" && hostAbsolute(s) ? (toGuest(s) ?? s) : s);
+  const map = (s: unknown) => (typeof s === "string" ? guestIfHostPath(s, toGuest) : s);
 
   return Object.fromEntries(
     Object.entries(servers).map(([name, def]) => {

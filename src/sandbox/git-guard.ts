@@ -12,6 +12,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { isAbsolute, join, resolve } from "node:path";
 import { configListing, repoProgramKeys } from "../core/worktree";
+import { samePath } from "../config/paths";
 
 /**
  * The sandbox mounts `.git/config` and `.git/hooks` read-only; the rest of `.git` stays writable,
@@ -160,7 +161,7 @@ export class GitGuard {
           real = undefined;
         }
 
-        if (!real || !samePath(real, home)) {
+        if (!real || !same(real, home)) {
           writeFileSync(file, "../..\n");
           out.push(`Put back ${file}: it pointed git at ${value || "nothing"}. Something in the sandbox changed it.`);
         }
@@ -179,9 +180,8 @@ function readSmall(file: string): string {
   }
 }
 
-function samePath(a: string, b: string): boolean {
-  return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
+/** Paths compare without case on Windows and macOS here. */
+const same = (a: string, b: string) => samePath(a, b, { mac: true });
 
 /** Hooks git would run: files in the hooks folder without the `.sample` suffix. */
 function activeHooks(dir: string): string[] {
@@ -218,7 +218,7 @@ export function hooksPathIn(dir: string): string | undefined {
   const abs = resolve(dir, value);
   const rel = abs.slice(resolve(dir).length);
 
-  return abs !== resolve(dir) && samePath(abs.slice(0, resolve(dir).length), resolve(dir)) && /^[\\/]/.test(rel)
+  return abs !== resolve(dir) && same(abs.slice(0, resolve(dir).length), resolve(dir)) && /^[\\/]/.test(rel)
     ? abs
     : undefined;
 }

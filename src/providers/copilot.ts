@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderAdapter, ProviderContext, ProviderSession } from "./provider";
 import type { McpServerDef, ProviderDef } from "../config/schema";
-import { resolveMcpCommands } from "../mcp/client";
+import { plain, resolveMcpWithNotice } from "../mcp/client";
 import { expandSecret } from "../config/secrets";
 import { runPortable, toJsonSchema } from "./portable";
 import { estimateTokens } from "../core/tokens";
 import { defaultSecretStore, storedCopilotToken } from "../auth";
 import { decide, denyReason, pathFromInput, HARNESS_TOOLS } from "./policy";
-import { guardAccess } from "./access";
+import { gate, lockedMessage } from "./access";
 import { copilotKeeps, envOptions, scrubbedEnv, type BashSettings } from "../core/env";
 import type { PortableTool } from "../core/types";
 import type { McpContext, SessionContext } from "../core/context-report";
@@ -253,17 +253,12 @@ export function gatedHandler(
 ): (args: unknown) => Promise<string> {
   return async (args: unknown) => {
     // Taken now: after a long approval the session may already be in its next turn.
-    const signal  = turnSignal?.();
-    const verdict = decide(t.name, ctx.permissions, ctx.toolPolicy, args);
+    const signal = turnSignal?.();
 
+    // Harness tools (messages, tasks) name no paths: only the policy applies to them.
     const guarded = HARNESS_TOOLS.has(t.name)
-      ? { verdict, message: undefined }
-      : guardAccess(t.name, args, verdict, {
-          cwd:            ctx.cwd,
-          permissions:    ctx.permissions,
-          protectedRoots: ctx.protectedRoots,
-          customTools:    ctx.toolPolicy.customTools,
-        });
+      ? { verdict: decide(t.name, ctx.permissions, ctx.toolPolicy, args), message: undefined }
+      : gate(ctx, t.name, args);
 
     if (guarded.verdict === "deny") {
       return `${guarded.message ?? denyReason(t.name, ctx.toolPolicy, ctx.modeName)}. Try a different approach.`;
@@ -336,13 +331,7 @@ class CopilotAgentSession implements ProviderSession {
 
     if (!box) {
       // On the host each stdio command is resolved on PATH first (see resolveMcpCommands).
-      const resolved = resolveMcpCommands(ctx.mcpServers, ctx.cwd);
-
-      if (resolved.missing.length) {
-        ctx.notice?.(`⚠ MCP servers left out: ${resolved.missing.join("; ")}`);
-      }
-
-      mcp = toCopilotMcp(resolved.servers);
+      mcp = toCopilotMcp(resolveMcpWithNotice(ctx.mcpServers, ctx.cwd, ctx.notice));
     }
 
     if (box) {
@@ -391,23 +380,13 @@ class CopilotAgentSession implements ProviderSession {
         const raw = request as unknown as Record<string, unknown>;
 
         // In the sandbox Copilot names guest paths; every check here works on host paths.
-        const req  = box ? copilotHostView(raw, (p) => box.hostPath(p)) : raw;
-        const name = permissionToolName(req);
-
-        const guarded = guardAccess(name, req, decide(name, ctx.permissions, ctx.toolPolicy, req), {
-          cwd:            ctx.cwd,
-          permissions:    ctx.permissions,
-          protectedRoots: ctx.protectedRoots,
-          customTools:    ctx.toolPolicy.customTools,
-        });
-
+        const req     = box ? copilotHostView(raw, (p) => box.hostPath(p)) : raw;
+        const name    = permissionToolName(req);
+        const guarded = gate(ctx, name, req);
         const verdict = guarded.verdict;
 
         if (verdict === "deny") {
-          return {
-            kind:     "reject",
-            feedback: guarded.message ?? denyReason(name, ctx.toolPolicy, ctx.modeName),
-          } as never;
+          return { kind: "reject", feedback: guarded.message } as never;
         }
 
         if (name === "write") {
@@ -415,7 +394,7 @@ class CopilotAgentSession implements ProviderSession {
           const lock = p ? ctx.checkWrite(p) : { ok: true };
 
           if (!lock.ok) {
-            return { kind: "reject", feedback: `File is locked by agent '${lock.holder}'` } as never;
+            return { kind: "reject", feedback: lockedMessage(lock.holder) } as never;
           }
         }
 
@@ -751,7 +730,6 @@ class CopilotAgentSession implements ProviderSession {
   /** The session's MCP servers with what their tools cost; from the runtime's events when it cannot be asked. */
   private async mcpInfo(session: CopilotSession): Promise<McpContext[]> {
     const states = new Map(this.mcpStates);
-    const plain = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
     let costs: Array<{ serverName: string; totalTokens: number; tools: Array<{ deferred: boolean }> }> = [];
 
     try {

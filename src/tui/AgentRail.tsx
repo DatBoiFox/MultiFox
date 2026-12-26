@@ -300,7 +300,8 @@ export function moveRailCursor(rows: RailRow[], key: string | undefined, dir: 1 
   return agentRows[Math.max(0, Math.min(agentRows.length - 1, i + dir))]!.key;
 }
 
-const REASON: Record<Attention, { label: string; color: string }> = {
+/** Label and colour for why an agent needs the user (rail and switcher). */
+export const REASON: Record<Attention, { label: string; color: string }> = {
   approve: { label: "approve", color: theme.warn },
   error:   { label: "error", color: theme.err },
   paused:  { label: "paused", color: theme.warn },

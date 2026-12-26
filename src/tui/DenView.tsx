@@ -8,6 +8,7 @@ import { theme, formatTokens, progressBar } from "./theme";
 import { cleanLabel } from "../core/sanitize";
 import { Clickable, Hints, type Press } from "./Clickable";
 import { fit } from "./shared";
+import { signsIn } from "../registry/providers";
 
 export type DenRow = { kind: "provider"; status: ProviderStatus } | { kind: "connect" };
 
@@ -197,11 +198,6 @@ export function DenView({
       />
     </Box>
   );
-}
-
-/** Claude and Copilot connect by signing in; the rest by URL and key. */
-export function signsIn(type: string): boolean {
-  return type === "claude" || type === "copilot";
 }
 
 const LABEL = 18;

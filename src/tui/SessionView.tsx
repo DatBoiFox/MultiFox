@@ -4,6 +4,7 @@ import type { TranscriptEntry } from "../core/types";
 import { theme, stateColor, formatDuration, formatTokens, shortPath, progressBar } from "./theme";
 import { agentIcon, stateBadge, type IconMode } from "./icons";
 import { Clickable } from "./Clickable";
+import { BUSY_STATES, cellWidth } from "./shared";
 import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 
 export interface Line {
@@ -11,38 +12,6 @@ export interface Line {
   color?: string;
   dim?: boolean;
   bold?: boolean;
-}
-
-/** Terminal cells a character takes: 2 for East Asian wide and emoji, 0 for combining marks. */
-function cellWidth(ch: string): number {
-  const c = ch.codePointAt(0)!;
-
-  if (
-    (c >= 0x300 && c <= 0x36f) ||
-    (c >= 0x200b && c <= 0x200f) ||
-    (c >= 0xfe00 && c <= 0xfe0f) ||
-    (c >= 0x20d0 && c <= 0x20ff)
-  ) {
-    return 0;
-  }
-
-  const wide =
-    (c >= 0x1100 && c <= 0x115f) ||
-    (c >= 0x2e80 && c <= 0x303e) ||
-    (c >= 0x3041 && c <= 0x33ff) ||
-    (c >= 0x3400 && c <= 0x4dbf) ||
-    (c >= 0x4e00 && c <= 0x9fff) ||
-    (c >= 0xa000 && c <= 0xa4cf) ||
-    (c >= 0xac00 && c <= 0xd7a3) ||
-    (c >= 0xf900 && c <= 0xfaff) ||
-    (c >= 0xfe30 && c <= 0xfe4f) ||
-    (c >= 0xff00 && c <= 0xff60) ||
-    (c >= 0xffe0 && c <= 0xffe6) ||
-    (c >= 0x1f300 && c <= 0x1f64f) ||
-    (c >= 0x1f900 && c <= 0x1f9ff) ||
-    (c >= 0x20000 && c <= 0x3fffd);
-
-  return wide ? 2 : 1;
 }
 
 /**
@@ -254,7 +223,7 @@ export function SessionView({ agent, width, height, scroll, iconMode, frame, lin
   const maxScroll  = Math.max(0, lines.length - bodyHeight);
   const offset     = Math.min(scroll, maxScroll);
   const visible    = lines.slice(Math.max(0, lines.length - bodyHeight - offset), lines.length - offset);
-  const busy       = s.state === "thinking" || s.state === "tool";
+  const busy       = BUSY_STATES.has(s.state);
   const spinner    = iconMode === "emoji" ? ["🐾", "  ", "🐾", "  "][frame % 4] : "-\\|/"[frame % 4];
 
   return (

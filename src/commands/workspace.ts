@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import type { Command, CommandContext, ParsedArgs, Suggestion, WizardSpec } from "./types";
+import { confirmWizard } from "./wizards";
 import { checkWorkspaceDir, WORKSPACE_NAME_RE, type Access, type Workspace } from "../config/workspaces";
 
 /**
@@ -164,36 +165,17 @@ export function workspaceEditor(
  * starts with "d" deletes nothing. `run` does the delete and returns the message to show.
  */
 export function confirmDelete(what: string, run: () => string | Promise<string | void> | void): WizardSpec {
-  return {
-    title: "Delete",
-    steps: [
-      {
-        key:      "ok",
-        prompt:   `Delete ${what}?`,
-        options:  [NO, YES],
-        default:  NO,
-        validate: (v) => ([YES, NO].includes(v) ? undefined : "Pick yes or no"),
-      },
-    ],
-    onDone: (a) => (a.ok === YES ? run() : "Kept"),
-  };
+  return confirmWizard("Delete", `Delete ${what}?`, run, "Kept");
 }
 
 /** Ask before removing: the confirmation names the folder. */
 export function confirmRemove(ctx: CommandContext, ws: Workspace): WizardSpec {
-  return {
-    title: "Remove workspace",
-    steps: [
-      {
-        key:      "ok",
-        prompt:   `Remove "${ws.name}" (${ws.dir})? Agents will no longer use it; the folder itself is kept`,
-        options:  [NO, YES],
-        default:  NO,
-        validate: (v) => ([YES, NO].includes(v) ? undefined : "Pick yes or no"),
-      },
-    ],
-    onDone: (a) => (a.ok === YES ? ctx.manager.removeWorkspace(ws.name) : "Kept"),
-  };
+  return confirmWizard(
+    "Remove workspace",
+    `Remove "${ws.name}" (${ws.dir})? Agents will no longer use it; the folder itself is kept`,
+    () => ctx.manager.removeWorkspace(ws.name),
+    "Kept",
+  );
 }
 
 function find(ctx: CommandContext, ref: string | undefined, usage: string): Workspace {
@@ -210,7 +192,8 @@ function find(ctx: CommandContext, ref: string | undefined, usage: string): Work
   return ws;
 }
 
-function notifyResult(ctx: CommandContext, msg: string): void {
+/** Show a result: as a warning when it carries a ⚠ line, else as done. */
+export function notifyResult(ctx: CommandContext, msg: string): void {
   ctx.ui.notify(msg, msg.includes("⚠") ? "warn" : "ok");
 }
 
@@ -333,7 +316,7 @@ export const addDirCommand: Command = {
       ctx.reload();
     }
 
-    ctx.ui.notify(msgs.join("\n"), msgs.some((m) => m.includes("⚠")) ? "warn" : "ok");
+    notifyResult(ctx, msgs.join("\n"));
   },
 };
 

@@ -151,8 +151,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
       continue;
     }
 
-    const used    = new Set([...parsed.data.command.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)].map((m) => m[1]!));
-    const unknown = [...used].filter((u) => !(u in parsed.data.args));
+    const unknown = placeholders(parsed.data.command).filter((u) => !(u in parsed.data.args));
 
     if (unknown.length) {
       out.problems.push(`${label}: command uses {{${unknown.join("}}, {{")}}} but args does not declare it`);
@@ -222,6 +221,14 @@ function shapeOf(args: NonNullable<ToolDef["args"]>): ZodRawShape {
   return shape;
 }
 
+/** A `{{name}}` argument placeholder in a shell tool's command. */
+const PLACEHOLDER = /\{\{\s*([A-Za-z_]\w*)\s*\}\}/g;
+
+/** The argument names a shell tool's command uses, each once, in order. */
+export function placeholders(command: string): string[] {
+  return [...new Set([...command.matchAll(PLACEHOLDER)].map((m) => m[1]!))];
+}
+
 /**
  * Fill the {{placeholders}} of a command. Each argument goes into an environment variable
  * (`MF_ARG_<NAME>`) and the command refers to it, so no value is ever parsed as shell syntax,
@@ -234,7 +241,7 @@ export function renderCommand(
 ): Rendered {
   return renderWithEnv(
     def.command ?? "",
-    /\{\{\s*([A-Za-z_]\w*)\s*\}\}/g,
+    PLACEHOLDER,
     shell,
     (m) => {
       const key   = m[1]!;

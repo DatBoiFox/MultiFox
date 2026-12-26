@@ -223,6 +223,17 @@ function showRun(ctx: CommandContext, run: WorkflowRun): void {
   ctx.ui.setView({ kind: "text", title: `workflow run · ${run.id}`, text: ctx.manager.workflows.describe(run) });
 }
 
+/** Show a run, with what can be done with it now. */
+function openRun(ctx: CommandContext, run: WorkflowRun): void {
+  showRun(ctx, run);
+
+  const menu = runMenu(ctx, run);
+
+  if (menu) {
+    ctx.ui.startWizard(menu);
+  }
+}
+
 /** What can be done with a run right now, as one clickable choice. */
 function runMenu(ctx: CommandContext, run: WorkflowRun): WizardSpec | undefined {
   const engine            = ctx.manager.workflows;
@@ -292,13 +303,7 @@ function runsPicker(ctx: CommandContext): PickerSpec {
         return;
       }
 
-      showRun(ctx, run);
-
-      const menu = runMenu(ctx, run);
-
-      if (menu) {
-        ctx.ui.startWizard(menu);
-      }
+      openRun(ctx, run);
     },
   };
 }
@@ -577,15 +582,7 @@ export const workflowCommand: Command = {
       case "runs":
         return ctx.ui.pick(runsPicker(ctx));
       case "status": {
-        const r = run(name);
-
-        showRun(ctx, r);
-
-        const menu = runMenu(ctx, r);
-
-        if (menu) {
-          ctx.ui.startWizard(menu);
-        }
+        openRun(ctx, run(name));
 
         return;
       }
