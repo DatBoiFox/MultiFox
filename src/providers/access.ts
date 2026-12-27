@@ -10,6 +10,7 @@ import {
   patternReachesOutside,
   type WorkRoots,
 } from "../core/workspace";
+import { deleteReachesOutside } from "../core/delete-check";
 import { categoryFor, decide, denyReason, pathFromInput, type ToolCategory } from "./policy";
 import type { ProviderContext } from "./provider";
 
@@ -124,7 +125,10 @@ export function outsideReach(
 
   if (cat === "bash") {
     const cmd = commandOf(input);
-    const hit = cmd === undefined ? undefined : commandReachesOutside(cmd, w);
+
+    // A delete also counts when its target only gets outside through a link or a `cd` first, or
+    // cannot be known from the text (`rm -rf $X`, `… | xargs rm`).
+    const hit = cmd === undefined ? undefined : (commandReachesOutside(cmd, w) ?? deleteReachesOutside(cmd, w));
 
     if (hit) {
       return hit;
