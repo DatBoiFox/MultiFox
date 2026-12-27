@@ -1,4 +1,5 @@
 import type { AgentEvent, PermissionMode, PortableTool } from "../core/types";
+import type { ListedMcpTool } from "../mcp/client";
 import type { McpServerDef, ProviderDef } from "../config/schema";
 import type { ToolPolicy } from "./policy";
 import type { ProtectedRoots } from "../core/path-guard";
@@ -81,6 +82,9 @@ export interface ProviderContext {
 
   /** Pass response headers so the Den can show rate limits (only rate-limit headers are kept). */
   recordHeaders?(headers: Headers): void;
+
+  /** Told the tools of each MCP server MultiFox connects to (the capability registry keeps them). */
+  onMcpTools?(server: string, def: McpServerDef, tools: ListedMcpTool[]): void;
 }
 
 export interface ProviderSession {

@@ -78,6 +78,11 @@ function loadDir(dir: string, scope: Scope): Loaded {
   return out;
 }
 
+/** Every skill of both scopes, untrusted project ones included: for reading them, never loading them. */
+export function allSkillDefs(paths: MultiFoxPaths): SkillDef[] {
+  return [...loadDir(paths.global.skills, "global").skills, ...loadDir(paths.project.skills, "project").skills];
+}
+
 export function listSkills(paths: MultiFoxPaths): SkillDef[] {
   const byName = new Map<string, SkillDef>(BUILTIN_SKILLS.map((s) => [s.name, s]));
 

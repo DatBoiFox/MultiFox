@@ -89,6 +89,14 @@ function loadFile(file: string): { servers: Record<string, McpServerDef>; proble
 
 const load = (file: string) => loadFile(file).servers;
 
+/**
+ * The servers of an `mcpServers` file as written (MultiFox's mcp.json, Claude's .mcp.json, Copilot's
+ * mcp-config.json), untrusted ones included: for reading them, never starting them.
+ */
+export function mcpServersIn(file: string): Record<string, McpServerDef> {
+  return load(file);
+}
+
 /** Same shape as Claude Code / VS Code `mcpServers`, so files can be copied across tools. */
 export function listMcp(paths: MultiFoxPaths): ScopedMcpServer[] {
   const out = new Map<string, ScopedMcpServer>();

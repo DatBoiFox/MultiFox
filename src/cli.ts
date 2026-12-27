@@ -204,6 +204,9 @@ program.action(async () => {
       }
 
       shownProblems = key;
+
+      // A tool, skill or MCP server added or changed: look at it again.
+      void manager.scanCapabilities().catch(() => undefined);
     } catch (err) {
       manager.notify(`Config error: ${(err as Error).message}`);
     }
@@ -231,6 +234,10 @@ program.action(async () => {
 
   // Support check and leftovers from a killed session, in the background (startup is not slowed).
   void manager.sandbox.startupCheck();
+
+  // What every tool, skill, plugin and MCP server can do, in the background (the capability registry).
+  manager.capabilityScans = true;
+  void manager.scanCapabilities().catch(() => undefined);
 
   const altScreen = opts.altScreen !== false;
   const useMouse  = opts.mouse !== false && loaded.config.mouse && Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -363,6 +370,11 @@ program
       const { config, paths: p }        = loadConfig(cwd(), overrides(globalOpts()));
       const manager                     = new AgentManager(config, p, cwd());
       const permissions: PermissionMode = o.yolo ? "yolo" : o.autoEdits ? "auto-edits" : config.permissions;
+
+      // The quick file scan only: MCP servers are listed when the agent connects to them.
+      manager.capabilityScans = true;
+
+      await manager.capabilities.refresh().catch(() => undefined);
 
       addDirs(manager, (line) => console.error(line));
       manager.on("notify", (m: string) => console.error(m));

@@ -24,6 +24,8 @@ import { createWorktree, isGitRepo, mergeWorktree, removeWorktree, worktreeDiff,
 import { getAgent, listAgents, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
 import { listMcp, mcpProblems } from "../registry/mcp";
+import { CapabilityRegistry } from "../registry/capabilities";
+import { listMcpTools } from "../mcp/client";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
 import { insecureBaseURL, resolveProviderRef } from "../registry/providers";
 import { expandRecord } from "../config/secrets";
@@ -159,6 +161,15 @@ export class AgentManager extends EventEmitter {
 
   /** The project's sandbox (sandbox mode, see src/sandbox). */
   readonly sandbox: SandboxManager;
+
+  /** What every tool, MCP tool, skill and plugin can do (see registry/capabilities.ts). */
+  readonly capabilities: CapabilityRegistry;
+
+  /**
+   * Whether the capability registry scans (the app turns it on; tests leave it off, so they never
+   * read the real ~/.claude or start MCP servers in the background).
+   */
+  capabilityScans = false;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, ApprovalScope[]>();
@@ -170,7 +181,14 @@ export class AgentManager extends EventEmitter {
     public config: Config,
     public paths: MultiFoxPaths,
     readonly cwd = process.cwd(),
-    opts: { persist?: boolean; sandboxBackend?: SandboxBackend; sandboxProvision?: ProvisionSpec | false } = {},
+    opts: {
+      persist?: boolean;
+      sandboxBackend?: SandboxBackend;
+      sandboxProvision?: ProvisionSpec | false;
+
+      /** The home folder whose ~/.claude and ~/.copilot the capability registry reads (tests). */
+      home?: string;
+    } = {},
   ) {
     super();
 
@@ -197,6 +215,7 @@ export class AgentManager extends EventEmitter {
 
     this.board.on("change", () => this.changed());
     this.locks.on("change", () => this.changed());
+    this.capabilities = new CapabilityRegistry(() => this.paths, { home: opts.home });
 
     this.usage = new UsageService({
       paths:  () => this.paths,
@@ -1341,7 +1360,13 @@ ${note}`
     const adapter  = await getAdapter(ref.def.type);
     const mgr      = this;
     const toolHost = await this.toolHostFor();
-    const custom   = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash, host: toolHost });
+
+    // Claude Code and Copilot load their own skills, plugins and hooks: look at them first.
+    if (this.capabilityScans && (ref.def.type === "claude" || ref.def.type === "copilot")) {
+      await this.capabilities.refresh().catch(() => undefined);
+    }
+
+    const custom = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash, host: toolHost });
 
     for (const p of custom.problems) {
       runtime.system(`⚠ ${p}`);
@@ -1447,6 +1472,11 @@ ${note}`
       },
       emit:          (ev) => runtime.handleEvent(ev),
       recordHeaders: (headers) => this.usage.recordHeaders(ref.name, headers),
+      onMcpTools: (server, def, tools) => {
+        if (this.capabilityScans) {
+          void this.capabilities.recordMcpTools(server, def, tools).catch(() => undefined);
+        }
+      },
     };
 
     const session = await adapter.createSession(ctx);
@@ -2214,6 +2244,23 @@ ${agent.mode.prompt}`
     }
 
     return res;
+  }
+
+  /**
+   * Scan everything the capability registry knows about, then list the tools of MCP servers not
+   * listed yet. In sandbox mode servers are not started here (they would run outside the
+   * sandbox): their tools are listed when an agent first connects to them, inside it.
+   */
+  async scanCapabilities(): Promise<void> {
+    if (!this.capabilityScans) {
+      return;
+    }
+
+    await this.capabilities.refresh();
+
+    if (!this.sandbox.enabled) {
+      await this.capabilities.scanMcp((def) => listMcpTools(def, this.paths.projectRoot, { bash: this.config.bash }));
+    }
   }
 
   async shutdown(): Promise<void> {

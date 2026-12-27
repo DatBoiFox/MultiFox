@@ -118,6 +118,80 @@ export function matchMcpTools(tools: McpTool[], names: string[] = [], query = ""
   );
 }
 
+/** A client connected to one server: stdio (in the sandbox when `host` has one) or http/sse. */
+async function connectClient(
+  def: McpServerDef,
+  cwd: string,
+  bash?: Pick<BashSettings, "passSecrets" | "env">,
+  host?: ToolHost,
+): Promise<Client> {
+  const client = new Client({ name: "multifox", version: VERSION });
+
+  if ("command" in def && host?.stdioTransport) {
+    await client.connect(host.stdioTransport({ command: def.command, args: def.args, env: def.env }, cwd));
+  } else if ("command" in def) {
+    await client.connect(
+      new StdioClientTransport({
+        command: mcpCommand(def.command, cwd),
+        args:    def.args ?? [],
+        env:     scrubbedEnv({ ...envOptions(bash), extra: def.env }),
+        cwd,
+        stderr: "ignore",
+      }),
+    );
+  } else {
+    checkMcpUrl(def);
+
+    const url  = new URL(def.url);
+    const opts = { requestInit: { headers: def.headers ?? {} } };
+
+    await client.connect(
+      def.type === "sse" ? new SSEClientTransport(url, opts) : new StreamableHTTPClientTransport(url, opts),
+    );
+  }
+
+  return client;
+}
+
+/** The tools of a server as `tools/list` gives them (with the server's own hints), before an agent uses it. */
+export interface ListedMcpTool {
+  name: string;
+  description?: string;
+  annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean; openWorldHint?: boolean; title?: string };
+}
+
+/**
+ * Start a server only to list its tools, then stop it (for the capability registry). Gives up
+ * after `timeoutMs`.
+ */
+export async function listMcpTools(
+  def: McpServerDef,
+  cwd: string,
+  opts: { bash?: Pick<BashSettings, "passSecrets" | "env">; host?: ToolHost; timeoutMs?: number } = {},
+): Promise<ListedMcpTool[]> {
+  let client: Client | undefined;
+  let timer: NodeJS.Timeout | undefined;
+
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the server did not answer in time")), opts.timeoutMs ?? 15_000);
+  });
+
+  try {
+    return await Promise.race([
+      (async () => {
+        client = await connectClient(def, cwd, opts.bash, opts.host);
+
+        return (await client.listTools()).tools as ListedMcpTool[];
+      })(),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+
+    await client?.close().catch(() => undefined);
+  }
+}
+
 /**
  * MCP client connections for providers without native MCP support (the BYOM loop).
  * Claude and Copilot receive MCP server configs directly and manage their own connections.
@@ -136,13 +210,16 @@ export class McpPool {
     cwd: string,
     bash?: Pick<BashSettings, "passSecrets" | "env">,
     host?: ToolHost,
+
+    /** Told each server's tools as it lists them (the capability registry keeps them). */
+    onTools?: (server: string, def: McpServerDef, tools: ListedMcpTool[]) => void,
   ): Promise<McpPool> {
     const pool = new McpPool();
 
     await Promise.all(
       Object.entries(servers).map(async ([name, def]) => {
         try {
-          await pool.add(name, def, cwd, bash, host);
+          await pool.add(name, def, cwd, bash, host, onTools);
         } catch (err) {
           pool.errors.push(`${name}: ${(err as Error).message}`);
         }
@@ -158,35 +235,19 @@ export class McpPool {
     cwd: string,
     bash?: Pick<BashSettings, "passSecrets" | "env">,
     host?: ToolHost,
+    onTools?: (server: string, def: McpServerDef, tools: ListedMcpTool[]) => void,
   ): Promise<void> {
-    const client = new Client({ name: "multifox", version: VERSION });
-
-    if ("command" in def && host?.stdioTransport) {
-      await client.connect(host.stdioTransport({ command: def.command, args: def.args, env: def.env }, cwd));
-    } else if ("command" in def) {
-      await client.connect(
-        new StdioClientTransport({
-          command: mcpCommand(def.command, cwd),
-          args:    def.args ?? [],
-          env:     scrubbedEnv({ ...envOptions(bash), extra: def.env }),
-          cwd,
-          stderr: "ignore",
-        }),
-      );
-    } else {
-      checkMcpUrl(def);
-
-      const url  = new URL(def.url);
-      const opts = { requestInit: { headers: def.headers ?? {} } };
-
-      await client.connect(
-        def.type === "sse" ? new SSEClientTransport(url, opts) : new StreamableHTTPClientTransport(url, opts),
-      );
-    }
+    const client = await connectClient(def, cwd, bash, host);
 
     this.clients.set(name, client);
 
     const { tools } = await client.listTools();
+
+    try {
+      onTools?.(name, def, tools as ListedMcpTool[]);
+    } catch {
+      // the registry's trouble, not the agent's
+    }
 
     for (const t of tools) {
       this.tools.push({

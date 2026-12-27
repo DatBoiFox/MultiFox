@@ -174,6 +174,11 @@ function loadDir(dir: string, scope: Scope): Loaded {
   return out;
 }
 
+/** Every tool file of both scopes, untrusted project ones included: for reading them, never running them. */
+export function allToolDefs(paths: MultiFoxPaths): ToolDef[] {
+  return [...loadDir(paths.global.tools, "global").defs, ...loadDir(paths.project.tools, "project").defs];
+}
+
 /** global <- project (project wins by name). Project tools run code, so they wait for trust. */
 export function listTools(paths: MultiFoxPaths, trusted = projectTrusted(paths)): ToolDef[] {
   const byName = new Map<string, ToolDef>();
