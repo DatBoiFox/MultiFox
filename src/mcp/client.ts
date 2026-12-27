@@ -211,8 +211,11 @@ export class McpPool {
     bash?: Pick<BashSettings, "passSecrets" | "env">,
     host?: ToolHost,
 
-    /** Told each server's tools as it lists them (the capability registry keeps them). */
-    onTools?: (server: string, def: McpServerDef, tools: ListedMcpTool[]) => void,
+    /**
+     * Told each server's tools as it lists them (the capability registry keeps them). A returned
+     * reason means the server must not be used: it is closed and none of its tools are offered.
+     */
+    onTools?: (server: string, def: McpServerDef, tools: ListedMcpTool[]) => string | undefined | void,
   ): Promise<McpPool> {
     const pool = new McpPool();
 
@@ -235,18 +238,27 @@ export class McpPool {
     cwd: string,
     bash?: Pick<BashSettings, "passSecrets" | "env">,
     host?: ToolHost,
-    onTools?: (server: string, def: McpServerDef, tools: ListedMcpTool[]) => void,
+    onTools?: (server: string, def: McpServerDef, tools: ListedMcpTool[]) => string | undefined | void,
   ): Promise<void> {
     const client = await connectClient(def, cwd, bash, host);
 
     this.clients.set(name, client);
 
     const { tools } = await client.listTools();
+    let block: string | undefined | void;
 
     try {
-      onTools?.(name, def, tools as ListedMcpTool[]);
+      block = onTools?.(name, def, tools as ListedMcpTool[]);
     } catch {
       // the registry's trouble, not the agent's
+    }
+
+    if (block) {
+      this.clients.delete(name);
+
+      await client.close().catch(() => undefined);
+
+      throw new Error(block);
     }
 
     for (const t of tools) {

@@ -27,6 +27,8 @@ import { cleanupSaved } from "./core/cleanup";
 import { welcomeSeen } from "./tui/welcome-state";
 import { cleanLabel, sanitizeTerminal } from "./core/sanitize";
 import { headlessDenial, type HeadlessRequest } from "./core/headless";
+import { askModel } from "./commands/draft";
+import { CapabilityRegistry, type CapabilityEntry } from "./registry/capabilities";
 import { tokenize } from "./commands/parse";
 import type { AgentSnapshot, PermissionMode, TranscriptEntry } from "./core/types";
 import type { AgentRuntime } from "./core/agent-runtime";
@@ -237,6 +239,9 @@ program.action(async () => {
 
   // What every tool, skill, plugin and MCP server can do, in the background (the capability registry).
   manager.capabilityScans = true;
+
+  // A model's second opinion on flagged items (it explains; it never clears a flag).
+  manager.reviewer = (prompt) => askModel(manager, prompt, 120_000);
   void manager.scanCapabilities().catch(() => undefined);
 
   const altScreen = opts.altScreen !== false;
@@ -371,13 +376,20 @@ program
       const manager                     = new AgentManager(config, p, cwd());
       const permissions: PermissionMode = o.yolo ? "yolo" : o.autoEdits ? "auto-edits" : config.permissions;
 
+      addDirs(manager, (line) => console.error(line));
+      manager.on("notify", (m: string) => console.error(m));
+
+      // Flagged items are skipped: one error line each (no model review without a TUI).
+      manager.on("flagged", (entries: CapabilityEntry[]) => {
+        for (const e of entries) {
+          console.error(`✖ ${CapabilityRegistry.blockReason(e)}`);
+        }
+      });
+
       // The quick file scan only: MCP servers are listed when the agent connects to them.
       manager.capabilityScans = true;
 
       await manager.capabilities.refresh().catch(() => undefined);
-
-      addDirs(manager, (line) => console.error(line));
-      manager.on("notify", (m: string) => console.error(m));
 
       onShutdown(
         () => manager.shutdown(),

@@ -24,7 +24,8 @@ import { createWorktree, isGitRepo, mergeWorktree, removeWorktree, worktreeDiff,
 import { getAgent, listAgents, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
 import { listMcp, mcpProblems } from "../registry/mcp";
-import { CapabilityRegistry } from "../registry/capabilities";
+import { CapabilityRegistry, type CapabilityEntry } from "../registry/capabilities";
+import { cleanReview, reviewFiles, reviewPrompt } from "../registry/model-review";
 import { listMcpTools } from "../mcp/client";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
 import { insecureBaseURL, resolveProviderRef } from "../registry/providers";
@@ -170,6 +171,13 @@ export class AgentManager extends EventEmitter {
    * read the real ~/.claude or start MCP servers in the background).
    */
   capabilityScans = false;
+
+  /**
+   * Asks a model about a flagged item (the TUI sets it; headless runs have no model review). The
+   * answer is only shown: it never clears a flag.
+   */
+  reviewer?: (prompt: string) => Promise<string>;
+  private reviewing?: Promise<void>;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, ApprovalScope[]>();
@@ -215,7 +223,8 @@ export class AgentManager extends EventEmitter {
 
     this.board.on("change", () => this.changed());
     this.locks.on("change", () => this.changed());
-    this.capabilities = new CapabilityRegistry(() => this.paths, { home: opts.home });
+    this.capabilities           = new CapabilityRegistry(() => this.paths, { home: opts.home });
+    this.capabilities.onFlagged = (entries) => this.flaggedFound(entries);
 
     this.usage = new UsageService({
       paths:  () => this.paths,
@@ -1361,12 +1370,30 @@ ${note}`
     const mgr      = this;
     const toolHost = await this.toolHostFor();
 
-    // Claude Code and Copilot load their own skills, plugins and hooks: look at them first.
-    if (this.capabilityScans && (ref.def.type === "claude" || ref.def.type === "copilot")) {
+    // Scan tools, skills, plugins and MCP servers again first, so nothing flagged since loads
+    // (only changes are logged). Claude Code and Copilot load their own items, so one flagged
+    // item of theirs stops the agent.
+    if (this.capabilityScans) {
+      // npx MCP servers: their package is checked before it first runs (cached afterwards).
+      await this.capabilities.scanPackages().catch(() => undefined);
       await this.capabilities.refresh().catch(() => undefined);
+
+      if (ref.def.type === "claude" || ref.def.type === "copilot") {
+        const block = this.capabilities.providerBlock(ref.def.type, projectTrustedNow(this.paths));
+
+        if (block) {
+          throw new Error(block);
+        }
+      }
     }
 
-    const custom = await buildCustomTools(this.paths, { cwd, agentName: name, bash: this.config.bash, host: toolHost });
+    const custom = await buildCustomTools(this.paths, {
+      cwd,
+      agentName: name,
+      bash:      this.config.bash,
+      host:      toolHost,
+      blocked:   (file) => this.blockedFile(file),
+    });
 
     for (const p of custom.problems) {
       runtime.system(`⚠ ${p}`);
@@ -1391,6 +1418,13 @@ ${note}`
       runtime.system(`⚠ MCP: ${p}`);
     }
 
+    const mcpBlocked: string[] = [];
+    const mcpServers           = this.mcpFor(spec.mcp, mcpBlocked);
+
+    for (const b of [...mcpBlocked, ...this.blockedSkills(runtime)]) {
+      runtime.system(`✖ ${b}`);
+    }
+
     const ctx: ProviderContext = {
       notice:       (text) => runtime.system(text),
       agentName:    name,
@@ -1407,8 +1441,8 @@ ${note}`
       // Re-hashed here rather than cached: project .claude/ hooks load from this flag.
       projectTrusted: projectTrustedNow(this.paths),
       systemPrompt:   this.systemPrompt(runtime, this.guestPaths(runtime, ref.def.type, toolHost.kind === "sandbox")),
-      mcpServers:     this.mcpFor(spec.mcp),
-      tools:          [...createCollabTools(this, runtime), ...custom.tools],
+      mcpServers,
+      tools: [...createCollabTools(this, runtime), ...custom.tools],
 
       // Read at every tool call, so a mode change applies to the running session.
       get permissions() {
@@ -1473,9 +1507,21 @@ ${note}`
       emit:          (ev) => runtime.handleEvent(ev),
       recordHeaders: (headers) => this.usage.recordHeaders(ref.name, headers),
       onMcpTools: (server, def, tools) => {
-        if (this.capabilityScans) {
-          void this.capabilities.recordMcpTools(server, def, tools).catch(() => undefined);
+        if (!this.capabilityScans) {
+          return undefined;
         }
+
+        void this.capabilities.recordMcpTools(server, def, tools).catch(() => undefined);
+
+        // A tool description that carries instructions for the agent: the server is not used.
+        const scope = listMcp(this.paths).find((m) => m.name === server)?.scope ?? "global";
+        const block = this.capabilities.mcpToolsBlock(server, tools, scope);
+
+        if (block) {
+          runtime.system(`✖ ${block}`);
+        }
+
+        return block;
       },
     };
 
@@ -1835,6 +1881,13 @@ ${summary}`,
 
       def = getAgent(this.paths, ref);
 
+      // An agent file the security scan flagged is not used.
+      const block = def?.file ? this.blockedFile(def.file) : undefined;
+
+      if (block) {
+        throw new Error(`${block}. Review it in /capabilities.`);
+      }
+
       if (!def) {
         if (resolveProviderRef(this.paths, ref)) {
           providerFromRef = ref;
@@ -1844,6 +1897,12 @@ ${summary}`,
       }
     } else if (this.config.defaultAgent && opts.agent !== "") {
       def = getAgent(this.paths, this.config.defaultAgent);
+
+      // A flagged default agent: start a plain one instead and say why.
+      if (def?.file && this.blockedFile(def.file)) {
+        this.notify(`✖ ${this.blockedFile(def.file)}; started without it`);
+        def = undefined;
+      }
     }
 
     const asked    = opts.provider ? (this.canonicalRef(opts.provider) ?? opts.provider) : undefined;
@@ -1932,7 +1991,75 @@ ${summary}`,
 
   /** The skills an agent has: the ones its definition names, or every skill for `*`. */
   agentSkills(agent: AgentRuntime): SkillDef[] {
+    return this.namedSkills(agent).filter((s) => !(s.scope !== "builtin" && this.blockedFile(s.dir)));
+  }
+
+  private namedSkills(agent: AgentRuntime): SkillDef[] {
     return listSkills(this.paths).filter((s) => agent.spec.skills.includes(s.name) || agent.spec.skills.includes("*"));
+  }
+
+  /** The skills an agent names that the security scan blocked, as lines to show. */
+  private blockedSkills(agent: AgentRuntime): string[] {
+    return this.namedSkills(agent)
+      .filter((s) => s.scope !== "builtin")
+      .map((s) => this.blockedFile(s.dir))
+      .filter((r): r is string => Boolean(r))
+      .map((r) => `${r}; it was left out`);
+  }
+
+  /** Why a MultiFox tool, skill or agent file must not load (only while the scans run). */
+  private blockedFile(file: string): string | undefined {
+    return this.capabilityScans ? this.capabilities.blockedFile(file) : undefined;
+  }
+
+  /**
+   * Items the security scan just found flagged: warn at once (the TUI shows a banner and a notice
+   * in the open transcript; headless runs print an error line). They are already blocked.
+   */
+  private flaggedFound(entries: CapabilityEntry[]): void {
+    const first = entries[0]!;
+    const more  = entries.length > 1 ? ` (+${entries.length - 1} more)` : "";
+
+    this.emit("flagged", entries);
+    this.notify(`✖ ${CapabilityRegistry.blockReason(first)}${more}. Review it in /capabilities.`);
+    void this.reviewFlagged();
+  }
+
+  /**
+   * A model's second opinion on flagged items that have none for their current version, a few at
+   * a time, one after another. The explanation is kept with the item; the flag stays.
+   */
+  reviewFlagged(limit = 3): Promise<void> {
+    const ask = this.reviewer;
+
+    if (!ask) {
+      return Promise.resolve();
+    }
+
+    this.reviewing ??= (async () => {
+      const todo = this.capabilities
+        .flagged()
+        .filter((e) => e.review?.hash !== e.hash)
+        .slice(0, limit);
+
+      for (const e of todo) {
+        try {
+          const answer = cleanReview(await ask(reviewPrompt(e, reviewFiles(e))));
+
+          if (answer) {
+            this.capabilities.setReview(e.id, answer);
+            this.emit("reviewed", e);
+            this.changed();
+          }
+        } catch {
+          // no model available: the findings speak for themselves
+        }
+      }
+    })().finally(() => {
+      this.reviewing = undefined;
+    });
+
+    return this.reviewing;
   }
 
   private systemPrompt(agent: AgentRuntime, show?: (hostPath: string) => string): string {
@@ -1991,7 +2118,7 @@ ${agent.mode.prompt}`
         names(listAgents(this.paths)) +
         ".",
       "Skills: " +
-        names(listSkills(this.paths)) +
+        names(listSkills(this.paths).filter((s) => s.scope === "builtin" || !this.blockedFile(s.dir))) +
         ". Workflows: " +
         names(listWorkflows(this.paths).filter((w) => !w.problem)) +
         " (run with /workflow run <name>).",
@@ -2002,12 +2129,23 @@ ${agent.mode.prompt}`
    * An agent with no `mcp` list gets every enabled server (like Claude Code), `*` means the same,
    * a list picks servers by name, and `none` opts out.
    */
-  private mcpFor(names: string[]): Record<string, McpServerDef> {
+  private mcpFor(names: string[], blocked: string[] = []): Record<string, McpServerDef> {
     const everything = names.length === 0 || names.includes("*");
 
-    const all = listMcp(this.paths).filter(
-      (m) => !m.def.disabled && !names.includes("none") && (everything || names.includes(m.name)),
-    );
+    const all = listMcp(this.paths).filter((m) => {
+      if (m.def.disabled || names.includes("none") || !(everything || names.includes(m.name))) {
+        return false;
+      }
+
+      // A server the security scan flagged is not started.
+      const block = this.capabilityScans ? this.capabilities.blockedServer(m.name, m.scope) : undefined;
+
+      if (block) {
+        blocked.push(`${block}; it was not started`);
+      }
+
+      return !block;
+    });
 
     return Object.fromEntries(
       all.map((m) => [
@@ -2257,6 +2395,9 @@ ${agent.mode.prompt}`
     }
 
     await this.capabilities.refresh();
+
+    // Packages first: listing a server's tools starts it, and npx would install it.
+    await this.capabilities.scanPackages();
 
     if (!this.sandbox.enabled) {
       await this.capabilities.scanMcp((def) => listMcpTools(def, this.paths.projectRoot, { bash: this.config.bash }));

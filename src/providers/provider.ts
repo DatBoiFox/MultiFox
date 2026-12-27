@@ -83,8 +83,11 @@ export interface ProviderContext {
   /** Pass response headers so the Den can show rate limits (only rate-limit headers are kept). */
   recordHeaders?(headers: Headers): void;
 
-  /** Told the tools of each MCP server MultiFox connects to (the capability registry keeps them). */
-  onMcpTools?(server: string, def: McpServerDef, tools: ListedMcpTool[]): void;
+  /**
+   * Told the tools of each MCP server MultiFox connects to (the capability registry keeps them).
+   * Returns a reason when the server must not be used (the security scan flagged a tool).
+   */
+  onMcpTools?(server: string, def: McpServerDef, tools: ListedMcpTool[]): string | undefined | void;
 }
 
 export interface ProviderSession {

@@ -257,7 +257,7 @@ const PROTECTED_MENTION = new RegExp(
  * command, Invoke-Expression, base64-decoded commands and PowerShell's `-EncodedCommand`. Treated
  * like a protected mention, so they need approval too.
  */
-const OBFUSCATION =
+export const OBFUSCATION =
   /(^|[;&|(`"']\s*)(eval|iex)\s|\binvoke-expression\b|frombase64string|\bbase64\s+(-d|--decode)\b|\b(powershell|pwsh)(\.exe)?\b[^;|&]*\s-(e|ec|enc|encodedcommand)\s+[a-z0-9+/=]{16,}/i;
 
 const PROTECTED_NAMES = ["git", "claude", "multifox", "copilot", "mcp.json"];

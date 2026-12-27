@@ -20,6 +20,23 @@ import {
   type McpToolInfo,
 } from "./capability-scan";
 import { mcpServersIn } from "./mcp";
+import {
+  exactVersion,
+  npxPackage,
+  scanPackage,
+  type FetchPackage,
+  type PackageCreated,
+  type PackageScan,
+} from "./package-scan";
+import {
+  findingLine,
+  isFlagged,
+  scanItem,
+  scanLaunch,
+  scanText,
+  scanToolDescription,
+  type Finding,
+} from "./security-scan";
 import { allSkillDefs } from "./skills";
 import { allToolDefs } from "./tools";
 
@@ -61,6 +78,12 @@ export interface CapabilityEntry {
 
   /** Why it is not scanned, or what to know about the scan. */
   note?: string;
+
+  /** What the security scan found (security-scan.ts). A high finding makes it `flagged`. */
+  findings: Finding[];
+
+  /** A model's explanation of a flagged item, for the version with `hash`. It never clears a flag. */
+  review?: { text: string; hash: string; at: number };
 }
 
 /** An MCP server's tools as last listed, for the definition with this hash. */
@@ -75,12 +98,24 @@ interface StoreFile {
   version: 1;
   items: Record<string, CapabilityEntry>;
   mcp: Record<string, McpCache>;
+
+  /** npm packages of MCP servers, checked before they first start (`name@version`; user's store only). */
+  packages?: Record<string, PackageScan>;
+
+  /** The latest version seen of a package started without a version, and when it was looked up. */
+  latest?: Record<string, { version: string; checkedAt: number }>;
 }
 
 /** What changed since the last scan, as the log writes it. */
 export interface CapabilityChange {
-  kind: "new" | "changed" | "removed";
+  kind: "new" | "changed" | "removed" | "allowed" | "blocked";
   entry: CapabilityEntry;
+}
+
+/** Versions the user allowed after a review: id → the hash allowed. Only in the user's own folder. */
+interface AllowedFile {
+  version: 1;
+  items: Record<string, { hash: string; at: number }>;
 }
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);
@@ -125,7 +160,10 @@ function listDir(dir: string): string[] {
 }
 
 /** An item before it is compared with the store. */
-type Found = Omit<CapabilityEntry, "id" | "caps" | "scannedAt" | "status"> & { status?: ItemStatus };
+type Found = Omit<CapabilityEntry, "id" | "caps" | "scannedAt" | "status" | "findings"> & {
+  status?: ItemStatus;
+  findings?: Finding[];
+};
 
 function entryId(f: Pick<Found, "owner" | "kind" | "scope" | "name">): string {
   return `${f.owner}:${f.kind}:${f.scope}:${f.name}`;
@@ -238,28 +276,30 @@ function multifoxTools(paths: MultiFoxPaths, trusted: boolean): Found[] {
       const text = readText(t.file) ?? "";
 
       return {
-        kind:    "tool" as const,
-        owner:   "multifox" as const,
-        scope:   t.scope,
-        name:    t.name,
-        source:  t.file,
-        reasons: dedupe([{ cap: "shell", why: "runs a command" }, ...scanShellText(t.command ?? "", basename(t.file))]),
-        hash:    sha(text),
-        trusted: !project || trusted,
+        kind:     "tool" as const,
+        owner:    "multifox" as const,
+        scope:    t.scope,
+        name:     t.name,
+        source:   t.file,
+        reasons:  dedupe([{ cap: "shell", why: "runs a command" }, ...scanShellText(t.command ?? "", basename(t.file))]),
+        findings: scanItem([{ name: basename(t.file), text }]),
+        hash:     sha(text),
+        trusted:  !project || trusted,
       };
     }
 
     const files = scriptFiles(t.file);
 
     return {
-      kind:    "script" as const,
-      owner:   "multifox" as const,
-      scope:   t.scope,
-      name:    t.name,
-      source:  t.file,
-      reasons: scanFiles(files),
-      hash:    sha(files.map((f) => `${f.name}\n${f.text}`).join("\n")),
-      trusted: !project || trusted,
+      kind:     "script" as const,
+      owner:    "multifox" as const,
+      scope:    t.scope,
+      name:     t.name,
+      source:   t.file,
+      reasons:  scanFiles(files),
+      findings: scanItem(files),
+      hash:     sha(files.map((f) => `${f.name}\n${f.text}`).join("\n")),
+      trusted:  !project || trusted,
     };
   });
 }
@@ -270,9 +310,10 @@ function folderItem(dir: string, base: Pick<Found, "kind" | "owner" | "scope" | 
 
   return {
     ...base,
-    source:  dir,
-    reasons: scanFiles(files),
-    hash:    sha(files.map((f) => `${f.name}\n${f.text}`).join("\n")),
+    source:   dir,
+    reasons:  scanFiles(files),
+    findings: scanItem(files),
+    hash:     sha(files.map((f) => `${f.name}\n${f.text}`).join("\n")),
     ...(truncated ? { note: "a large item: only part of it was read" } : {}),
   };
 }
@@ -331,10 +372,11 @@ function markdownItems(
 
     out.push({
       ...base,
-      name:    `${prefix}${e.replace(/\.(md|ya?ml)$/i, "")}`,
-      source:  full,
-      reasons: scanFile(e.replace(/\.ya?ml$/i, ".md"), text),
-      hash:    sha(text),
+      name:     `${prefix}${e.replace(/\.(md|ya?ml)$/i, "")}`,
+      source:   full,
+      reasons:  scanFile(e.replace(/\.ya?ml$/i, ".md"), text),
+      findings: scanItem([{ name: e, text }]),
+      hash:     sha(text),
     });
   }
 
@@ -349,9 +391,12 @@ function mcpServerItem(
   source: string,
 ): Found {
   const reasons: CapabilityReason[] = [];
+  let findings: Finding[]           = [];
 
   if ("command" in def) {
     const label = programLabel(def.command, def.args);
+
+    findings = scanLaunch(def.command, def.args ?? [], label);
 
     reasons.push({ cap: "shell", why: `runs a program on this machine: ${label}` });
 
@@ -368,6 +413,7 @@ function mcpServerItem(
     }
 
     reasons.push({ cap: "network", why: `connects to ${host}` });
+    findings = scanText("url", def.url).map((f) => ({ ...f, line: 0, excerpt: host }));
   }
 
   return {
@@ -376,6 +422,7 @@ function mcpServerItem(
     name,
     source,
     reasons,
+    findings,
     hash: mcpDefHash(def),
   };
 }
@@ -423,6 +470,7 @@ function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted"
         ];
 
         let hashText = h.command;
+        const files  = [{ name: `${event} hook.sh`, text: h.command }];
 
         // A hook that runs a script file: what the script does counts too.
         for (const m of h.command.matchAll(/["']?([^\s"']+\.(?:js|mjs|cjs|ts|py|sh|ps1))["']?/g)) {
@@ -431,6 +479,7 @@ function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted"
 
           if (text !== undefined) {
             reasons.push(...scanFile(basename(script), text));
+            files.push({ name: basename(script), text });
             hashText += `\n${text}`;
           }
         }
@@ -438,10 +487,11 @@ function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted"
         out.push({
           kind: "hook",
           ...base,
-          name:    `${event}${g.matcher ? `:${g.matcher}` : ""}#${i + 1}`,
-          source:  file,
-          reasons: dedupe(reasons),
-          hash:    sha(hashText),
+          name:     `${event}${g.matcher ? `:${g.matcher}` : ""}#${i + 1}`,
+          source:   file,
+          reasons:  dedupe(reasons),
+          findings: scanItem(files),
+          hash:     sha(hashText),
         });
       }
     }
@@ -450,41 +500,99 @@ function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted"
   return out;
 }
 
-/** Plugins Claude Code has installed (`plugins/installed_plugins.json`), each a folder. */
-function claudePlugins(claudeHome: string): Found[] {
-  const raw = readJsonFile(join(claudeHome, "plugins", "installed_plugins.json")) as
-    { plugins?: Record<string, unknown> } | undefined;
+/** Folders under `root` (a few levels down) that hold a plugin (`.claude-plugin/`). Dot folders are skipped. */
+function pluginDirs(root: string, depth = 3): string[] {
+  const out: string[] = [];
 
-  const out: Found[] = [];
+  for (const e of listDir(root)) {
+    const full = join(root, e);
 
-  for (const [name, v] of Object.entries(raw?.plugins ?? {})) {
-    const installs = (Array.isArray(v) ? v : [v]) as Array<{ installPath?: string }>;
+    if (e.startsWith(".") || !isDir(full)) {
+      continue;
+    }
 
-    for (const inst of installs) {
-      if (inst?.installPath && isDir(inst.installPath)) {
-        out.push(
-          folderItem(inst.installPath, { kind: "plugin", owner: "claude", scope: "global", name, trusted: true }),
-        );
-
-        break;
-      }
+    if (isDir(join(full, ".claude-plugin"))) {
+      out.push(full);
+    } else if (depth > 1) {
+      out.push(...pluginDirs(full, depth - 1));
     }
   }
 
   return out;
 }
 
-/** Skill folders under `dir` (each with a SKILL.md). */
-function skillFolders(dir: string, base: Pick<Found, "owner" | "scope" | "trusted">): Found[] {
-  return listDir(dir)
-    .filter((e) => existsSync(join(dir, e, "SKILL.md")))
-    .map((e) => folderItem(join(dir, e), { kind: "skill", ...base, name: e }));
+/**
+ * Plugins Claude Code has installed: those `plugins/installed_plugins.json` names, and the plugin
+ * folders it keeps in `plugins/cache` and `plugins/synced` (each a folder with `.claude-plugin/`).
+ */
+function claudePlugins(claudeHome: string): Found[] {
+  const raw = readJsonFile(join(claudeHome, "plugins", "installed_plugins.json")) as
+    { plugins?: Record<string, unknown> } | undefined;
+
+  const out: Found[] = [];
+  const seen         = new Set<string>();
+
+  const add = (dir: string, name: string) => {
+    const key = resolve(dir).toLowerCase();
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(folderItem(dir, { kind: "plugin", owner: "claude", scope: "global", name, trusted: true }));
+    }
+  };
+
+  for (const [name, v] of Object.entries(raw?.plugins ?? {})) {
+    const installs = (Array.isArray(v) ? v : [v]) as Array<{ installPath?: string }>;
+    const inst     = installs.find((i) => i?.installPath && isDir(i.installPath));
+
+    if (inst) {
+      add(inst.installPath!, name);
+    }
+  }
+
+  for (const group of ["cache", "synced"]) {
+    for (const dir of pluginDirs(join(claudeHome, "plugins", group), 4)) {
+      add(dir, basename(dir).replace(/~g\d+$/, ""));
+    }
+  }
+
+  return out;
+}
+
+/** Skill folders under `dir` (each with a SKILL.md), and in synced buckets one level down (`synced/<bucket>/<skill>`). */
+function skillFolders(dir: string, base: Pick<Found, "owner" | "scope" | "trusted">, depth = 2): Found[] {
+  const out: Found[] = [];
+
+  for (const e of listDir(dir)) {
+    const full = join(dir, e);
+
+    if (e.startsWith(".") || !isDir(full)) {
+      continue;
+    }
+
+    if (existsSync(join(full, "SKILL.md"))) {
+      out.push(folderItem(full, { kind: "skill", ...base, name: e }));
+    } else if (depth > 0) {
+      out.push(...skillFolders(full, base, depth - 1));
+    }
+  }
+
+  return out;
 }
 
 export interface ScanOptions {
   /** The user's home (where ~/.claude and ~/.copilot are). Tests pass their own. */
   home?: string;
+
+  /** How packages are downloaded and dated (tests pass their own; default npm). */
+  packages?: { fetch?: FetchPackage; created?: PackageCreated };
 }
+
+/** A package started without a version is looked up again after this long. */
+const LATEST_TTL = 24 * 60 * 60 * 1000;
+
+/** A package that could not be checked (offline) is tried again after this long. */
+const RETRY_TTL = 60 * 60 * 1000;
 
 /** Everything there is to know about, read from disk now. MCP tools come from the stored lists. */
 function inventory(
@@ -579,25 +687,80 @@ function loadStore(file: string): StoreFile {
   return raw && raw.version === 1 && raw.items && raw.mcp ? raw : emptyStore();
 }
 
-/** One log line: when, what happened, what it is, what it can do and why. */
+function loadAllowed(file: string): AllowedFile {
+  const raw = readJsonFile(file) as AllowedFile | undefined;
+
+  return raw && raw.version === 1 && raw.items && typeof raw.items === "object" ? raw : { version: 1, items: {} };
+}
+
+/** The findings of two scans are the same (same rules at the same places). */
+function sameFindings(a: Finding[] | undefined, b: Finding[]): boolean {
+  const key = (l: Finding[]) => l.map((f) => `${f.rule}@${f.file}:${f.line}`).join("|");
+
+  return key(a ?? []) === key(b);
+}
+
+/** One log line: when, what happened, what it is, what it can do and why, and what the scan found. */
 export function logLine(change: CapabilityChange, now = new Date()): string {
   const e    = change.entry;
   const what = `${e.owner} ${e.kind} ${e.name} (${e.scope}${e.trusted ? "" : ", not trusted"})`;
-  const caps = change.kind === "removed" ? "" : `: ${e.caps.length ? e.caps.join(", ") : "nothing found"}`;
-  const why  = change.kind === "removed" ? "" : e.reasons.length ? ` (${e.reasons.map((r) => r.why).join("; ")})` : "";
+  const gone = change.kind === "removed" || change.kind === "allowed" || change.kind === "blocked";
+  const caps = gone ? "" : `: ${e.caps.length ? e.caps.join(", ") : "nothing found"}`;
+  const why  = gone ? "" : e.reasons.length ? ` (${e.reasons.map((r) => r.why).join("; ")})` : "";
   const note = e.note ? ` [${e.note}]` : "";
 
-  return `${now.toISOString()} ${change.kind} ${what}${caps}${why}${note}`;
+  const scan =
+    change.kind === "removed" || !e.findings?.length
+      ? ""
+      : ` ${e.status === "flagged" ? "FLAGGED" : e.status === "allowed" ? "ALLOWED" : "WARNINGS"}: ${e.findings
+          .slice(0, 5)
+          .map((f) => `${f.severity} ${f.rule} at ${f.line ? `${f.file}:${f.line}` : f.file}`)
+          .join("; ")}`;
+
+  return `${now.toISOString()} ${change.kind} ${what}${caps}${why}${note}${scan}`;
+}
+
+/**
+ * The flagged items in full, for a notice: why each is blocked, every finding, and the model's
+ * explanation when there is one.
+ */
+export function flaggedReport(entries: CapabilityEntry[]): string {
+  const lines = [
+    `✖ The security scan blocked ${entries.length === 1 ? "an item" : `${entries.length} items`}; ${entries.length === 1 ? "it is" : "they are"} not loaded until you review ${entries.length === 1 ? "it" : "them"} in /capabilities.`,
+  ];
+
+  for (const e of entries) {
+    lines.push("", `${e.owner} ${e.kind} ${e.name} (${e.scope}) · ${e.source}`);
+    lines.push(...e.findings.slice(0, 10).map((f) => `  ${findingLine(f)}`));
+
+    if (e.findings.length > 10) {
+      lines.push(`  … ${e.findings.length - 10} more`);
+    }
+
+    if (e.review) {
+      lines.push(`  Model's view (it can't clear the flag): ${e.review.text}`);
+    }
+  }
+
+  return lines.join("\n");
 }
 
 export class CapabilityRegistry {
   private current: CapabilityEntry[] = [];
   private running?: Promise<CapabilityChange[]>;
 
+  /** Told the items a scan found flagged that were not flagged before (new, or changed). */
+  onFlagged?: (entries: CapabilityEntry[]) => void;
+
   constructor(
     private readonly getPaths: () => MultiFoxPaths,
     private readonly opts: ScanOptions = {},
   ) {}
+
+  /** The versions the user allowed: in the user's own MultiFox folder, which a project can't reach. */
+  private allowedFile(): string {
+    return join(this.paths.global.root, "state", "allowed-items.json");
+  }
 
   private get paths(): MultiFoxPaths {
     return this.getPaths();
@@ -664,18 +827,22 @@ export class CapabilityRegistry {
     const now                         = Date.now();
     const changes: CapabilityChange[] = [];
     const next: CapabilityEntry[]     = [];
+    const allowed                     = loadAllowed(this.allowedFile()).items;
+    const wasFlagged                  = new Set(this.current.filter((e) => e.status === "flagged").map((e) => e.id));
 
     const keep = (f: Found): void => {
-      const id   = entryId(f);
-      const caps = capsOf(f.reasons);
+      const id       = entryId(f);
+      const caps     = capsOf(f.reasons);
+      const findings = f.findings ?? [];
 
-      const entry: CapabilityEntry = {
-        ...f,
-        id,
-        caps,
-        scannedAt: now,
-        status:    f.status ?? (f.trusted || f.kind !== "mcp-tool" ? "clean" : "not-scanned"),
-      };
+      // A high finding blocks the item, unless the user allowed exactly this version.
+      const status: ItemStatus = isFlagged(findings)
+        ? allowed[id]?.hash === f.hash
+          ? "allowed"
+          : "flagged"
+        : (f.status ?? (f.trusted || f.kind !== "mcp-tool" ? "clean" : "not-scanned"));
+
+      const entry: CapabilityEntry = { ...f, id, caps, findings, scannedAt: now, status };
 
       if (f.scope === "builtin") {
         next.push(entry);
@@ -686,25 +853,63 @@ export class CapabilityRegistry {
       const s    = store(this.fileFor(f.scope));
       const prev = s.items[id];
 
-      if (prev && prev.hash === entry.hash && prev.trusted === entry.trusted) {
-        next.push({
-          ...entry,
-          scannedAt: prev.scannedAt,
-          status:    prev.status === "allowed" ? "allowed" : entry.status,
-        });
+      // A model's explanation stays with the version it was written for.
+      if (prev?.review && prev.review.hash === entry.hash) {
+        entry.review = prev.review;
+      }
+
+      if (
+        prev &&
+        prev.hash === entry.hash &&
+        prev.trusted === entry.trusted &&
+        prev.status === entry.status &&
+        sameFindings(prev.findings, findings)
+      ) {
+        next.push({ ...entry, scannedAt: prev.scannedAt });
 
         return;
       }
 
       if (!prev) {
         changes.push({ kind: "new", entry });
-      } else if (prev.caps.join() !== caps.join() || prev.trusted !== entry.trusted) {
+      } else if (
+        prev.caps.join() !== caps.join() ||
+        prev.trusted !== entry.trusted ||
+        prev.status !== entry.status ||
+        !sameFindings(prev.findings, findings)
+      ) {
         changes.push({ kind: "changed", entry });
       }
 
       s.items[id] = entry;
       next.push(entry);
     };
+
+    // npx MCP servers: what the check of their package found counts as theirs, and the version
+    // checked is part of what an allow covers.
+    const g = store(this.globalFile());
+
+    for (const [id, src] of servers) {
+      const spec = npxPackage(src.def);
+      const item = spec && found.find((f) => entryId(f) === id);
+
+      if (!spec || !item) {
+        continue;
+      }
+
+      const ver  = spec.version ?? g.latest?.[spec.name]?.version;
+      const scan = ver ? g.packages?.[`${spec.name}@${ver}`] : undefined;
+
+      if (scan && !scan.error) {
+        item.findings = [...(item.findings ?? []), ...scan.findings];
+        item.hash     = sha(`${item.hash}|${scan.name}@${scan.version}`);
+        item.note     = `package ${scan.name}@${scan.version} checked`;
+      } else {
+        item.note = scan?.error
+          ? `its package could not be checked: ${scan.error}`
+          : "its package is checked before it first starts";
+      }
+    }
 
     for (const f of found) {
       keep(f);
@@ -720,13 +925,17 @@ export class CapabilityRegistry {
         const server = next.find((e) => e.id === serverId);
 
         if (server) {
-          server.status = "not-scanned";
+          // A flagged launch line stays flagged; only a clean server waits for its tools.
+          server.status = server.status === "clean" ? "not-scanned" : server.status;
 
-          server.note = !src.trusted
+          const tools = !src.trusted
             ? "project not trusted: its tools are not listed"
             : cache?.error && fresh
               ? `its tools could not be listed: ${cache.error}`
               : "its tools are listed when it is first used, or with a rescan";
+
+          // Keep what the package check said.
+          server.note = server.note ? `${server.note}; ${tools}` : tools;
         }
 
         continue;
@@ -734,14 +943,15 @@ export class CapabilityRegistry {
 
       for (const t of cache.tools) {
         keep({
-          kind:    "mcp-tool",
-          owner:   src.owner,
-          scope:   src.scope,
-          name:    `${name}/${t.name}`,
-          source:  `${name} (${src.file})`,
-          reasons: scanMcpTool(t),
-          hash:    sha(JSON.stringify(t)),
-          trusted: src.trusted,
+          kind:     "mcp-tool",
+          owner:    src.owner,
+          scope:    src.scope,
+          name:     `${name}/${t.name}`,
+          source:   `${name} (${src.file})`,
+          reasons:  scanMcpTool(t),
+          findings: scanToolDescription(name, t),
+          hash:     sha(JSON.stringify(t)),
+          trusted:  src.trusted,
         });
       }
     }
@@ -768,19 +978,200 @@ export class CapabilityRegistry {
 
     this.current = next;
 
+    const flagged = next.filter((e) => e.status === "flagged" && !wasFlagged.has(e.id));
+
+    if (flagged.length) {
+      try {
+        this.onFlagged?.(flagged);
+      } catch {
+        // the listener's trouble
+      }
+    }
+
     return changes;
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // The security scan: what is blocked, and the user's review.
+
+  /** Items the scan blocked, project ones included (they are shown even before the project is trusted). */
+  flagged(): CapabilityEntry[] {
+    return this.current.filter((e) => e.status === "flagged");
+  }
+
+  /** Why an entry is blocked, in one line naming the file and the first high finding. */
+  static blockReason(e: CapabilityEntry): string {
+    const f = e.findings.find((x) => x.severity === "high") ?? e.findings[0];
+
+    return `${e.owner === "multifox" ? "" : `${e.owner} `}${e.kind} ${e.name} is blocked by the security scan${f ? `: ${findingLine(f)}` : ""} (${e.source})`;
+  }
+
+  private flaggedAt(path: string): CapabilityEntry | undefined {
+    const want = resolve(path).toLowerCase();
+
+    return this.current.find(
+      (e) => e.status === "flagged" && e.owner === "multifox" && resolve(e.source).toLowerCase() === want,
+    );
+  }
+
+  /** Why a MultiFox tool, script, skill or agent file must not load (undefined when it may). */
+  blockedFile(path: string): string | undefined {
+    const e = this.flaggedAt(path);
+
+    return e ? CapabilityRegistry.blockReason(e) : undefined;
+  }
+
+  /** Why one of MultiFox's MCP servers must not start: its launch line or one of its tools is flagged. */
+  blockedServer(name: string, scope: "global" | "project"): string | undefined {
+    const e = this.current.find(
+      (x) =>
+        x.status === "flagged" &&
+        x.owner === "multifox" &&
+        x.scope === scope &&
+        ((x.kind === "mcp" && x.name === name) || (x.kind === "mcp-tool" && x.name.startsWith(`${name}/`))),
+    );
+
+    return e ? CapabilityRegistry.blockReason(e) : undefined;
+  }
+
+  /**
+   * Why a Claude Code or Copilot agent must not start: one of the items that provider loads by
+   * itself is flagged. A project's items count only once it is trusted (Claude loads them then).
+   */
+  providerBlock(owner: "claude" | "copilot", projectTrusted: boolean): string | undefined {
+    const bad = this.current.filter(
+      (e) => e.status === "flagged" && e.owner === owner && (e.scope !== "project" || projectTrusted),
+    );
+
+    if (!bad.length) {
+      return undefined;
+    }
+
+    const who = owner === "claude" ? "Claude Code" : "Copilot";
+
+    return `${who} would load ${bad.length === 1 ? "an item" : `${bad.length} items`} the security scan blocked, so the agent was not started. ${CapabilityRegistry.blockReason(bad[0]!)}${bad.length > 1 ? ` (+${bad.length - 1} more)` : ""}. Review it in /capabilities.`;
+  }
+
+  /**
+   * Whether tools a server just listed may be used (the McpPool asks before an agent sees them):
+   * the reason when a description is flagged and that version was not allowed.
+   */
+  mcpToolsBlock(server: string, tools: McpToolInfo[], scope: "global" | "project" = "global"): string | undefined {
+    const allowed = loadAllowed(this.allowedFile()).items;
+
+    for (const t of tools) {
+      const stored   = { name: t.name, description: t.description?.slice(0, 2000), annotations: t.annotations };
+      const findings = scanToolDescription(server, stored);
+      const id       = `multifox:mcp-tool:${scope}:${server}/${t.name}`;
+
+      if (isFlagged(findings) && allowed[id]?.hash !== sha(JSON.stringify(stored))) {
+        const f = findings.find((x) => x.severity === "high")!;
+
+        return `MCP server ${server} was not connected: its tool ${t.name} is blocked by the security scan: ${findingLine(f)}`;
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Allow this exact version of a flagged item (after the user reviewed it). Kept by hash in the
+   * user's own folder: any change to the item means a new scan, and it is blocked again if flagged.
+   */
+  allow(id: string): CapabilityEntry | undefined {
+    const e = this.current.find((x) => x.id === id);
+
+    if (!e || !isFlagged(e.findings)) {
+      return undefined;
+    }
+
+    const file = this.allowedFile();
+    const a    = loadAllowed(file);
+
+    a.items[id] = { hash: e.hash, at: Date.now() };
+    this.saveAllowed(file, a);
+    e.status = "allowed";
+    this.record(e, "allowed");
+
+    return e;
+  }
+
+  /** Take back an allow: the item is blocked again. */
+  revoke(id: string): CapabilityEntry | undefined {
+    const file = this.allowedFile();
+    const a    = loadAllowed(file);
+    const e    = this.current.find((x) => x.id === id);
+
+    if (!a.items[id]) {
+      return undefined;
+    }
+
+    delete a.items[id];
+    this.saveAllowed(file, a);
+
+    if (e && isFlagged(e.findings)) {
+      e.status = "flagged";
+      this.record(e, "blocked");
+    }
+
+    return e;
+  }
+
+  /** Keep a model's explanation of a flagged item. It is shown, never used to clear the flag. */
+  setReview(id: string, text: string): void {
+    const e = this.current.find((x) => x.id === id);
+
+    if (!e) {
+      return;
+    }
+
+    e.review = { text, hash: e.hash, at: Date.now() };
+
+    if (e.scope === "builtin") {
+      return;
+    }
+
+    const file = this.fileFor(e.scope);
+    const s    = loadStore(file);
+
+    if (s.items[id]) {
+      s.items[id] = { ...s.items[id]!, review: e.review };
+      this.write(file, s, [], true);
+    }
+  }
+
+  private saveAllowed(file: string, a: AllowedFile): void {
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(a, null, 2));
+    } catch {
+      // a read-only home: the allow holds for this session only
+    }
+  }
+
+  /** Write an allow or block to the store and the log next to it. */
+  private record(e: CapabilityEntry, kind: "allowed" | "blocked"): void {
+    if (e.scope === "builtin") {
+      return;
+    }
+
+    const file = this.fileFor(e.scope);
+    const s    = loadStore(file);
+
+    s.items[e.id] = { ...e };
+    this.write(file, s, [{ kind, entry: e }], true);
   }
 
   /**
    * Save a store and append its changes to the log next to it. Nothing is written when nothing
    * changed, nor in a folder that is not a MultiFox project yet (no `.multifox/`).
    */
-  private write(file: string, s: StoreFile, changes: CapabilityChange[]): void {
+  private write(file: string, s: StoreFile, changes: CapabilityChange[], force = false): void {
     if (file === this.projectFile() && !existsSync(this.paths.project.root)) {
       return;
     }
 
-    if (!changes.length && existsSync(file)) {
+    if (!changes.length && existsSync(file) && !force) {
       return;
     }
 
@@ -865,8 +1256,92 @@ export class CapabilityRegistry {
   }
 
   /**
+   * Check the npm packages of the MCP servers started with npx, before they first start and after
+   * a version change (a server without a version is looked up again after a day). Downloads with
+   * `npm pack`, runs nothing. Only trusted servers (an untrusted project's are never started).
+   * `only` limits it to these server names.
+   */
+  async scanPackages(only?: string[]): Promise<void> {
+    await this.running?.catch(() => undefined);
+
+    const { servers } = inventory(this.paths, this.opts);
+    const file        = this.globalFile();
+    const now         = Date.now();
+    const todo        = new Map<string, { name: string; version?: string }>();
+
+    for (const [id, src] of servers) {
+      const name = id.split(":").slice(3).join(":");
+      const spec = npxPackage(src.def);
+
+      if (!spec || !src.trusted || (src.def as { disabled?: boolean }).disabled || (only && !only.includes(name))) {
+        continue;
+      }
+
+      const s    = loadStore(file);
+      const ver  = spec.version ?? s.latest?.[spec.name]?.version;
+      const scan = ver ? s.packages?.[`${spec.name}@${ver}`] : undefined;
+
+      const stale =
+        !scan ||
+        (scan.error && now - scan.scannedAt > RETRY_TTL) ||
+        (!exactVersion(spec.version) && now - (s.latest?.[spec.name]?.checkedAt ?? 0) > LATEST_TTL);
+
+      if (stale) {
+        todo.set(`${spec.name}@${spec.version ?? ""}`, spec);
+      }
+    }
+
+    if (!todo.size) {
+      return;
+    }
+
+    const results = await Promise.all(
+      [...todo.values()].map(async (spec) => ({ spec, scan: await scanPackage(spec, this.opts.packages) })),
+    );
+
+    const s = loadStore(file);
+
+    s.packages ??= {};
+    s.latest ??= {};
+
+    for (const { spec, scan } of results) {
+      if (scan.error) {
+        // Keep an older good result; remember the failure only when there is none.
+        const key = `${spec.name}@${spec.version ?? s.latest[spec.name]?.version ?? "latest"}`;
+
+        if (!s.packages[key] || s.packages[key]!.error) {
+          s.packages[key] = scan;
+        }
+
+        if (!spec.version && !s.latest[spec.name]) {
+          s.latest[spec.name] = { version: "latest", checkedAt: now };
+        }
+
+        continue;
+      }
+
+      s.packages[`${scan.name}@${scan.version}`] = scan;
+
+      if (spec.version) {
+        s.packages[`${spec.name}@${spec.version}`] = scan;
+      } else {
+        s.latest[spec.name] = { version: scan.version, checkedAt: now };
+      }
+    }
+
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(s, null, 2));
+    } catch {
+      // read-only home: checked again next time
+    }
+
+    await this.refresh();
+  }
+
+  /**
    * The MCP servers whose tools are not known for their current definition: trusted ones only
-   * (an untrusted project's servers are never started).
+   * (an untrusted project's servers are never started), and none the security scan flagged.
    */
   unlistedServers(): Array<{ name: string; def: McpServerDef; owner: ItemOwner; scope: "global" | "project" }> {
     const { servers } = inventory(this.paths, this.opts);
@@ -878,6 +1353,7 @@ export class CapabilityRegistry {
       if (
         src.trusted &&
         !(src.def as { disabled?: boolean }).disabled &&
+        this.current.find((e) => e.id === id)?.status !== "flagged" &&
         (!cache || cache.defHash !== mcpDefHash(src.def))
       ) {
         out.push({ name: id.split(":").slice(3).join(":"), def: src.def, owner: src.owner, scope: src.scope });

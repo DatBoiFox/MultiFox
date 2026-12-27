@@ -336,6 +336,7 @@ describe("The capability registry", () => {
           name:      "files/tidy",
           source:    "files",
           caps:      ["delete"],
+          findings:  [],
           reasons:   [{ cap: "delete", why: "the server marks it destructive" }],
           hash:      "h",
           scannedAt: 0,
@@ -362,7 +363,9 @@ describe("Capability scans in the manager", () => {
       project,
       undefined,
       undefined,
-      (server, _def, tools) => heard.push(...tools.map((t) => `${server}/${t.name}`)),
+      (server, _def, tools) => {
+        heard.push(...tools.map((t) => `${server}/${t.name}`));
+      },
     );
 
     await pool.close();

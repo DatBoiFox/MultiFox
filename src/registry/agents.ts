@@ -11,6 +11,9 @@ export type Scope = "global" | "project";
 
 export interface ScopedAgentDef extends AgentDef {
   scope: Scope | "builtin";
+
+  /** The file it was read from (none for built-in agents). */
+  file?: string;
 }
 
 export const BUILTIN_AGENTS: AgentDef[] = [
@@ -104,7 +107,7 @@ function loadDir(dir: string, scope: Scope): Loaded {
     const { def, error } = parseAgentFile(file, text);
 
     if (def) {
-      out.defs.push({ ...def, scope });
+      out.defs.push({ ...def, scope, file: join(dir, file) });
     } else {
       out.problems.push(`${scope} agent ${file}: ${error}`);
     }

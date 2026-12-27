@@ -41,6 +41,7 @@ import { theme, contextChip } from "./theme";
 import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 import { topicOffer } from "../commands/handoff";
 import type { AgentRuntime } from "../core/agent-runtime";
+import { flaggedReport, type CapabilityEntry } from "../registry/capabilities";
 import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
 import { resolveProviderRef, signsIn } from "../registry/providers";
@@ -122,6 +123,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
   const [view, setViewState]      = useState<View>({ kind: welcome ? "welcome" : "home" });
   const [line, setLine]           = useState<LineState>(emptyLine);
   const [notice, setNotice]       = useState<Notice>();
+  const activeRef                 = useRef<AgentRuntime | undefined>(undefined);
   const [authAlert, setAuthAlert] = useState<{ provider: string; text: string }>();
   const [scroll, setScroll]       = useState(0);
   const [selected, setSelected]   = useState(0);
@@ -190,8 +192,15 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     const onChange = () => setTick((t) => t + 1);
     const onNotify = (m: string) => setNotice({ text: m, level: "info" });
 
+    // Flagged items: the full findings go into the open transcript at once.
+    const onFlagged = (entries: CapabilityEntry[]) => {
+      activeRef.current?.system(flaggedReport(entries));
+      setTick((t) => t + 1);
+    };
+
     manager.on("change", onChange);
     manager.on("notify", onNotify);
+    manager.on("flagged", onFlagged);
 
     const timer = setInterval(() => {
       if (manager.list().some((a) => BUSY_STATES.has(a.state))) {
@@ -202,6 +211,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     return () => {
       manager.off("change", onChange);
       manager.off("notify", onNotify);
+      manager.off("flagged", onFlagged);
       clearInterval(timer);
     };
   }, [manager]);
@@ -485,6 +495,21 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
   };
 
   const activeAgent = view.kind === "session" || view.kind === "context" ? manager.get(view.agentId) : undefined;
+
+  activeRef.current = activeAgent;
+
+  // Items the security scan blocked stay in a banner until they are reviewed.
+  const flagged = manager.capabilities.flagged();
+
+  const showFlagged = () => {
+    const report = flaggedReport(manager.capabilities.flagged());
+
+    if (activeAgent) {
+      activeAgent.system(report);
+    } else {
+      notify(report.split("\n")[0]!, "warn");
+    }
+  };
 
   // ── Wizard helpers ──────────────────────────────────────────────────
   const wizardStep = (w: WizardState) => {
@@ -1756,7 +1781,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
   // Block characters draw on far more terminals than emoji, so only an explicit ascii choice (--ascii / icons: ascii) gets the plain fox.
   const asciiBanner  = manager.config.icons === "ascii";
   const headerHeight = bannerHeight(compact);
-  const footerHeight = 3 + (notice ? 1 : 0) + (authAlert ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 2;
+
+  const footerHeight =
+    3 + (notice ? 1 : 0) + (authAlert ? 1 : 0) + (flagged.length ? 1 : 0) + suggestions.length + (wizard ? 3 : 0) + 2;
+
   const bodyHeight   = Math.max(5, rows - headerHeight - 1 - footerHeight - 1);
   const width        = Math.max(40, columns - 1);
   const contentWidth = width - (railShown ? RAIL_WIDTH : 0);
@@ -2107,6 +2135,15 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
           {body}
         </Box>
       </Box>
+      {flagged.length ? (
+        <Clickable onClick={showFlagged}>
+          <Text color={theme.err} wrap="truncate">
+            ✖ Security scan blocked {flagged.length === 1 ? "1 item" : `${flagged.length} items`} · [Details] ·{" "}
+            {cleanLabel(`${flagged[0]!.owner} ${flagged[0]!.kind} ${flagged[0]!.name}`)}
+            {flagged[0]!.findings[0] ? ` (${flagged[0]!.findings[0].why})` : ""}
+          </Text>
+        </Clickable>
+      ) : null}
       {authAlert ? (
         <Clickable onClick={() => runCmd(`/login ${authAlert.provider}`)}>
           <Text color={theme.warn} wrap="truncate">

@@ -274,6 +274,9 @@ export interface CustomToolContext {
 
   /** Where the tools run: on this machine (default) or inside the sandbox. */
   host?: ToolHost;
+
+  /** Why a tool file must not load (the security scan flagged it), or undefined. */
+  blocked?: (file: string) => string | undefined;
 }
 
 function shellTool(def: ToolDef, ctx: CustomToolContext): PortableTool {
@@ -444,6 +447,15 @@ export async function buildCustomTools(
   // Fresh hash: a tool file changed after /trust (by an agent's shell, say) doesn't load.
   for (const def of listTools(paths, projectTrustedNow(paths))) {
     if (only && !only.includes(def.name)) {
+      continue;
+    }
+
+    // A flagged script is never imported, a flagged shell tool never offered.
+    const block = host.blocked?.(def.file);
+
+    if (block) {
+      problems.push(`${block}; it was not loaded`);
+
       continue;
     }
 
