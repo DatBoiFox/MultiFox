@@ -14,8 +14,8 @@ import { readClaudeCredentials } from "../usage/probes/claude";
  * `canUseTool`, hooks and the in-process `multifox` MCP server keep running on the host: they are
  * carried over the same stdio.
  *
- * - The guest runs the kit's own `claude`, with the provisioned Node first on PATH (for MCP servers
- *   started with `node`/`npx`).
+ * - The guest runs the provisioned `claude` (the version the Agent SDK is built for), with the
+ *   provisioned Node first on PATH (for MCP servers started with `node`/`npx`).
  * - Host paths in the CLI arguments (cwd, `--add-dir`, `--project-config-root`, stdio MCP servers)
  *   become guest paths.
  * - Only an allowlist of the SDK's environment crosses into the guest; the login is passed by name.

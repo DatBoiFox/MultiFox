@@ -29,6 +29,10 @@ export class ConfiguredBackend implements SandboxBackend {
     return this.current().kind;
   }
 
+  get kit(): string | undefined {
+    return this.current().kit;
+  }
+
   support(): Promise<SupportResult> {
     return this.current().support();
   }

@@ -17,7 +17,8 @@ import { pathKey } from "../config/paths";
 /**
  * One sandbox per project (an sbx microVM, or a Docker container with the `docker` backend),
  * shared by all agents of that project (and by several MultiFox windows on it). It is created from the workspaces list on first use and rebuilt when the folders change,
- * provisioned with Node and the Copilot runtime, and stopped when the last MultiFox window closes.
+ * provisioned with Node, the Copilot runtime and Claude Code, and stopped when the last MultiFox window closes.
+ * It has no provider built in: one sandbox serves the agents of every provider.
  *
  * MultiFox's own tools (BYOM file and shell tools, custom tools, workflow `run:` steps, stdio MCP
  * servers of BYOM agents) run inside it through `toolHost()`. Claude Code
@@ -54,11 +55,7 @@ export interface ProvisionSpec {
   /** Version of `@github/copilot-sdk` on the host; the guest gets the runtime of that version. Empty = skip. */
   copilot: string;
 
-  /**
-   * Version of Claude Code to install (`@anthropic-ai/claude-code`), the one the host's Agent SDK
-   * is built for. Empty = skip: the sbx kit ships `claude` itself, so only the docker backend
-   * installs it.
-   */
+  /** Version of Claude Code to install (`@anthropic-ai/claude-code`), the one the host's Agent SDK is built for. Empty = skip. */
   claude?: string;
 }
 
@@ -98,7 +95,7 @@ export function defaultProvision(): ProvisionSpec {
   };
 }
 
-/** The guest script that installs Node and the Copilot runtime (exported for tests). */
+/** The guest script that installs Node, the Copilot runtime and Claude Code. */
 const PROVISION_SCRIPT = `set -e
 case "$(uname -m)" in x86_64) a=x64;; aarch64|arm64) a=arm64;; *) echo "unsupported CPU $(uname -m)" >&2; exit 3;; esac
 base="$HOME/.local/mfox"
@@ -490,6 +487,9 @@ export class SandboxManager extends EventEmitter {
           allow:    [...c.network.allow].sort(),
           deny:     [...c.network.deny].sort(),
           ...(this.opts.backend.kind === "docker" ? { network: c.docker.network } : {}),
+
+          // Sandboxes made from an older kit (sbx's `claude` kit, before the plain `shell` one) are rebuilt.
+          ...(this.opts.backend.kit ? { kit: this.opts.backend.kit } : {}),
         }),
       )
       .digest("hex")
@@ -655,11 +655,11 @@ export class SandboxManager extends EventEmitter {
           this.stale = true;
 
           this.opts.notify(
-            "The workspaces or sandbox settings changed, but another MultiFox window uses the sandbox: it keeps its old folders until all windows close.",
+            "The workspaces or the sandbox setup changed, but another MultiFox window uses the sandbox: it keeps its old setup until all windows close.",
           );
         } else {
           this.opts.notify(
-            "The workspaces or sandbox settings changed: rebuilding the sandbox (your files stay; packages installed inside it are lost).",
+            "The workspaces or the sandbox setup changed: rebuilding the sandbox (your files stay; packages installed inside it are lost).",
           );
 
           await backend.rm(this.name);
@@ -708,7 +708,7 @@ export class SandboxManager extends EventEmitter {
     }
   }
 
-  /** Install Node and the Copilot runtime into the guest once (a stamp file records the versions). */
+  /** Install Node, the Copilot runtime and Claude Code into the guest once (a stamp file records the versions). */
   private async provision(): Promise<void> {
     const backend = this.opts.backend;
 
@@ -725,9 +725,7 @@ export class SandboxManager extends EventEmitter {
     const [home = "/home/agent", machine = "", stampText = ""] = look.stdout.split(/\r?\n/);
     const arch = /^(aarch64|arm64)$/.test(machine.trim()) ? "arm64" : "x64";
     const base = this.opts.provision === undefined ? defaultProvision() : this.opts.provision;
-
-    // The sbx kit ships Claude Code; a plain container gets it installed.
-    const spec = base && { ...base, claude: backend.kind === "docker" ? (base.claude ?? "") : "" };
+    const spec = base && { ...base, claude: base.claude ?? "" };
 
     if (spec) {
       let stamp: Partial<ProvisionSpec> = {};

@@ -14,8 +14,13 @@ import { hostInfo, interpretDiagnose, type DiagnoseCheck, type HostInfo } from "
  *   through `sh -c` that first prints its pid, and `kill()` ends that pid inside the guest.
  */
 
-/** The kit sandboxes are created from: it ships the `claude` CLI (Node and Copilot are added by provisioning). */
-const SBX_KIT = "claude";
+/**
+ * The kit sandboxes are created from: sbx's plain `shell` kit, with no agent preinstalled, because
+ * one sandbox serves the agents of every provider. Provisioning installs Node, the Copilot runtime
+ * and the Claude Code version the host's Agent SDK is built for. The `claude` kit would bring its
+ * own Claude Code version and sbx's user-level Claude settings, hooks and instructions.
+ */
+const SBX_KIT = "shell";
 
 /** Where sbx is installed when it is not on PATH. */
 function knownLocations(): string[] {
@@ -78,6 +83,7 @@ interface InspectJson {
 
 export class SbxBackend extends CliBackend implements SandboxBackend {
   readonly kind = "sbx" as const;
+  readonly kit = SBX_KIT;
   protected readonly cli = "sbx";
   protected readonly shellFlags = ["--no-progress"];
 
@@ -170,7 +176,7 @@ export class SbxBackend extends CliBackend implements SandboxBackend {
 
   async create(spec: CreateSpec): Promise<void> {
     // The first create pulls the kit image (17-27 s in testing).
-    await this.must(createArgs(spec), { timeoutMs: 10 * 60_000 });
+    await this.must(createArgs(spec, this.kit), { timeoutMs: 10 * 60_000 });
   }
 
   async start(name: string): Promise<void> {

@@ -371,7 +371,7 @@ describe("SandboxManager with the docker backend", () => {
     dir = undefined;
   });
 
-  it("installs Claude Code in a container (the sbx kit has its own) and puts it on PATH", async () => {
+  it("installs Claude Code with both backends and puts it on PATH", async () => {
     dir = mkdtempSync(join(tmpdir(), "mfox-docker-"));
 
     for (const kind of ["docker", "sbx"] as const) {
@@ -382,14 +382,41 @@ describe("SandboxManager with the docker backend", () => {
 
       const provision = execs.find((e) => e.opts?.env?.some((v) => v.startsWith("MFOX_NODE=")))!;
 
-      expect(provision.opts!.env).toContain(kind === "docker" ? "MFOX_CLAUDE=2.1.316" : "MFOX_CLAUDE=");
-
-      expect(m.guest!.path).toBe(
-        kind === "docker"
-          ? "/home/mfox/.local/mfox/node/bin:/home/mfox/.local/mfox/claude/node_modules/.bin"
-          : "/home/mfox/.local/mfox/node/bin",
-      );
+      expect(provision.opts!.env).toContain("MFOX_CLAUDE=2.1.316");
+      expect(m.guest!.path).toBe("/home/mfox/.local/mfox/node/bin:/home/mfox/.local/mfox/claude/node_modules/.bin");
     }
+  });
+
+  it("rebuilds a sandbox made from another kit", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mfox-docker-"));
+
+    const specs: CreateSpec[] = [];
+    const removed: string[]   = [];
+    const vms                 = new Map<string, VmInfo>();
+
+    const make = (kit: string) => ({
+      ...guestBackend("sbx", [], specs),
+      kit,
+      status: async (name: string) => vms.get(name),
+      create: async (spec: CreateSpec) => {
+        specs.push(spec);
+        vms.set(spec.name, { name: spec.name, state: "running", rawState: "running", mounts: spec.mounts });
+      },
+      rm: async (name: string) => {
+        removed.push(name);
+        vms.delete(name);
+      },
+    });
+
+    await manager(make("claude"), dir).start();
+    expect(specs).toHaveLength(1);
+
+    await manager(make("claude"), dir).start();
+    expect(removed).toEqual([]);
+
+    await manager(make("shell"), dir).start();
+    expect(removed).toHaveLength(1);
+    expect(specs).toHaveLength(2);
   });
 
   it("hands network.allow to create, so the proxy gets it", async () => {

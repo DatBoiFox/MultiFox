@@ -66,6 +66,8 @@ The VM's folders are fixed when it is created. When you add or change a workspac
 
 The sandbox starts on first use and stops when MultiFox closes (`onExit: stop`), even when the terminal window is closed. Its disk is kept, so the next start is quick. Several MultiFox windows on one project share the sandbox; the last one to close stops it.
 
+The VM is created from sbx's plain `shell` kit, with no agent preinstalled, because agents of every provider share it. On the first start MultiFox installs Node (the version on your machine), Claude Code (the version the Agent SDK was built for) and the Copilot runtime into the VM's home folder. That takes a minute or two once. Sandboxes an older MultiFox created from sbx's `claude` kit are rebuilt once.
+
 From the shell: `multifox sandbox status | doctor | ls | start | stop [--all] | rebuild | rm [--all] | shell`. `rm --all` lists the sandboxes it would delete and asks first; add `--yes` in scripts.
 
 ## Docker container backend

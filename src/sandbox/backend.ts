@@ -124,6 +124,9 @@ export interface SupportResult {
 export interface SandboxBackend {
   readonly kind: BackendKind;
 
+  /** The kit sandboxes are created from (sbx only). A change rebuilds existing sandboxes. */
+  readonly kit?: string;
+
   /** Whether the sandbox can run here, and what is missing if not. */
   support(): Promise<SupportResult>;
 

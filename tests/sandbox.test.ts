@@ -358,7 +358,7 @@ describe("sbx command lines", () => {
       "img:1",
       "--deny-network",
       "evil.test",
-      "claude",
+      "shell",
       "D:\\p",
       "D:\\libs:ro",
     ]);
