@@ -108,6 +108,26 @@ describe("git guard for sandboxed workspaces", () => {
     expect(guard.check()).toEqual([]);
   });
 
+  it("leaves a commondir that names the git folder itself (Claude's Bash sandbox writes one)", async () => {
+    env = tempEnv();
+    await repo(env.project);
+
+    const notes: string[] = [];
+    const guard           = new GitGuard([env.project], (m) => notes.push(m));
+    const file            = join(env.project, ".git", "commondir");
+
+    for (const value of [".", "", "./\n", join(env.project, ".git")]) {
+      writeFileSync(file, value);
+      expect(guard.check()).toEqual([]);
+      expect(readFileSync(file, "utf8")).toBe(value);
+    }
+
+    writeFileSync(file, "..\n");
+    expect(guard.check()).toHaveLength(1);
+    expect(existsSync(file)).toBe(false);
+    expect(notes).toHaveLength(1);
+  });
+
   it("warns once about a repository created inside the sandbox", async () => {
     env = tempEnv();
     mkdirSync(env.project, { recursive: true });

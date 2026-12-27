@@ -442,6 +442,66 @@ describe("Claude's sandbox placeholders", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("removes the ones in the git folder too, and leaves real git data", async () => {
+    const { mkdtempSync, existsSync, readFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { placeholderSnapshot, removePlaceholders } = await import("../src/sandbox/claude");
+    const dir = mkdtempSync(join(tmpdir(), "mfox-ph-"));
+    const git = join(dir, ".git");
+
+    try {
+      mkdirSync(join(git, "remotes"), { recursive: true });
+
+      const before = placeholderSnapshot([dir]);
+
+      // what Claude Code 2.1.354 leaves in a repository's git folder
+      writeFileSync(join(git, "commondir"), ".");
+      writeFileSync(join(git, "config.worktree"), "");
+
+      for (const d of ["branches", "glab-cli", "lfs", "NOTES_MERGE_WORKTREE", "worktrees"]) {
+        mkdirSync(join(git, d));
+      }
+
+      mkdirSync(join(git, "modules", "sub"), { recursive: true });
+      writeFileSync(join(git, "modules", "sub", "HEAD"), "ref: refs/heads/main\n");
+
+      const removed = removePlaceholders([dir], before).map((p) => p.slice(dir.length + 1).replace(/\\/g, "/"));
+
+      expect(removed.sort()).toEqual(
+        [
+          ".git/NOTES_MERGE_WORKTREE",
+          ".git/branches",
+          ".git/commondir",
+          ".git/config.worktree",
+          ".git/glab-cli",
+          ".git/lfs",
+          ".git/worktrees",
+        ].sort(),
+      );
+
+      expect(existsSync(join(git, "remotes"))).toBe(true); // empty, but it was there before
+      expect(readFileSync(join(git, "modules", "sub", "HEAD"), "utf8")).toMatch(/main/); // a submodule
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves a commondir that points somewhere else (the git guard deals with that)", async () => {
+    const { mkdtempSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { removePlaceholders } = await import("../src/sandbox/claude");
+    const dir = mkdtempSync(join(tmpdir(), "mfox-ph-"));
+
+    try {
+      mkdirSync(join(dir, ".git"));
+      writeFileSync(join(dir, ".git", "commondir"), "..");
+      expect(removePlaceholders([dir], new Set())).toEqual([]);
+      expect(existsSync(join(dir, ".git", "commondir"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Claude model list", () => {

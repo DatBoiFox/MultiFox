@@ -20,7 +20,9 @@ import { samePath } from "../config/paths";
  * program the guest chose, the next time the user (or an editor) runs git there:
  *
  * - `.git/commondir`: git then reads config and hooks from the folder it names. git never writes
- *   one in a repository's own git folder, and a worktree's must point back at that folder.
+ *   one in a repository's own git folder, and a worktree's must point back at that folder. One
+ *   that names the git folder itself (`.`) changes nothing: Claude Code's Bash sandbox writes it
+ *   as a mount point while a Claude agent runs, so it stays.
  * - a new repository: in a folder that had no `.git`, the guest can `git init` with any config.
  *
  * The guard watches every read-write workspace while the sandbox runs: it removes a planted
@@ -127,23 +129,24 @@ export class GitGuard {
       return out;
     }
 
+    const home      = realpathSync.native(git);
     const commondir = join(git, "commondir");
 
     if (existsSync(commondir)) {
       const target = readSmall(commondir);
 
-      rmSync(commondir, { force: true });
+      if (!pointsAt(target, git, home)) {
+        rmSync(commondir, { force: true });
 
-      out.push(
-        `Removed ${commondir}: git would have read its config and hooks from ${target || "another folder"}. Something in the sandbox wrote it.`,
-      );
+        out.push(
+          `Removed ${commondir}: git would have read its config and hooks from ${target || "another folder"}. Something in the sandbox wrote it.`,
+        );
+      }
     }
 
     const worktrees = join(git, "worktrees");
 
     if (existsSync(worktrees)) {
-      const home = realpathSync.native(git);
-
       for (const name of readdirSync(worktrees)) {
         const file = join(worktrees, name, "commondir");
 
@@ -151,17 +154,9 @@ export class GitGuard {
           continue;
         }
 
-        const value  = readSmall(file);
-        const points = value && (isAbsolute(value) ? value : resolve(join(worktrees, name), value));
-        let real: string | undefined;
+        const value = readSmall(file);
 
-        try {
-          real = points ? realpathSync.native(points) : undefined;
-        } catch {
-          real = undefined;
-        }
-
-        if (!real || !same(real, home)) {
+        if (!value || !pointsAt(value, join(worktrees, name), home)) {
           writeFileSync(file, "../..\n");
           out.push(`Put back ${file}: it pointed git at ${value || "nothing"}. Something in the sandbox changed it.`);
         }
@@ -182,6 +177,15 @@ function readSmall(file: string): string {
 
 /** Paths compare without case on Windows and macOS here. */
 const same = (a: string, b: string) => samePath(a, b, { mac: true });
+
+/** Whether a `commondir` value, read as git reads it (relative to `from`), names the folder `real`. */
+function pointsAt(value: string, from: string, real: string): boolean {
+  try {
+    return same(realpathSync.native(isAbsolute(value) ? value : resolve(from, value)), real);
+  } catch {
+    return false;
+  }
+}
 
 /** Hooks git would run: files in the hooks folder without the `.sample` suffix. */
 function activeHooks(dir: string): string[] {

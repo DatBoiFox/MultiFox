@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import { existsSync, lstatSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { namesOnly, type ExecOptions, type ExecResult, type SandboxProcess } from "./backend";
 import type { GuestLayout } from "./manager";
 import { guestIfHostPath } from "./paths";
@@ -356,6 +356,18 @@ const CLAUDE_PLACEHOLDERS = [
   "pnpm-lock.yaml",
   "yarn.lock",
   "node_modules",
+
+  // In a repository's git folder (seen with Claude Code 2.1.354): `commondir` holds `.`, which
+  // names the git folder itself, so git reads it as if it were not there.
+  ".git/commondir",
+  ".git/config.worktree",
+  ".git/branches",
+  ".git/glab-cli",
+  ".git/lfs",
+  ".git/modules",
+  ".git/NOTES_MERGE_WORKTREE",
+  ".git/remotes",
+  ".git/worktrees",
 ];
 
 /** A folder that holds nothing but empty folders (Claude makes `node_modules/.bin`). */
@@ -363,9 +375,18 @@ function emptyTree(dir: string): boolean {
   return readdirSync(dir, { withFileTypes: true }).every((e) => e.isDirectory() && emptyTree(join(dir, e.name)));
 }
 
+/** A file as Claude leaves it: empty, or a `commondir` that names its own folder. */
+function emptyFile(path: string, size: number): boolean {
+  return size === 0 || (basename(path) === "commondir" && size <= 2 && readFileSync(path, "utf8").trim() === ".");
+}
+
+function placeholderPaths(dirs: string[]): string[] {
+  return dirs.flatMap((d) => CLAUDE_PLACEHOLDERS.map((n) => join(d, n)));
+}
+
 /** Which of the placeholder names exist in these host folders now. */
 export function placeholderSnapshot(dirs: string[]): Set<string> {
-  return new Set(dirs.flatMap((d) => CLAUDE_PLACEHOLDERS.map((n) => join(d, n)).filter((p) => existsSync(p))));
+  return new Set(placeholderPaths(dirs).filter((p) => existsSync(p)));
 }
 
 /**
@@ -376,7 +397,7 @@ export function placeholderSnapshot(dirs: string[]): Set<string> {
 export function removePlaceholders(dirs: string[], before: Set<string>): string[] {
   const removed: string[] = [];
 
-  for (const p of dirs.flatMap((d) => CLAUDE_PLACEHOLDERS.map((n) => join(d, n)))) {
+  for (const p of placeholderPaths(dirs)) {
     if (before.has(p)) {
       continue;
     }
@@ -384,7 +405,7 @@ export function removePlaceholders(dirs: string[], before: Set<string>): string[
     try {
       const st = lstatSync(p);
 
-      if (st.isFile() && st.size === 0) {
+      if (st.isFile() && emptyFile(p, st.size)) {
         unlinkSync(p);
         removed.push(p);
       } else if (st.isDirectory() && emptyTree(p)) {

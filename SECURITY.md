@@ -50,10 +50,10 @@ The rest of the host (home folder, SSH keys, other projects, keychains) is not m
 - **The rest of `.git` is writable**, or git would not work inside the VM. Git on the host could then be
   made to run a program: through `.git/commondir` (git reads config and hooks from where it points), a
   worktree's git folder, or a repository the guest creates in a folder that had none. While the sandbox
-  runs, MultiFox removes a planted `commondir`, puts a worktree's back, and warns about a new repository
-  and the programs its config names; MultiFox's own git turns off every program the repository's config
-  names. Your own git, editor or IDE on the host are not covered by that: after an untrusted agent ran,
-  check `.git/config` before you use git there.
+  runs, MultiFox removes a `commondir` that points to another folder, puts a worktree's back, and warns
+  about a new repository and the programs its config names; MultiFox's own git turns off every program
+  the repository's config names. Your own git, editor or IDE on the host are not covered by that: after
+  an untrusted agent ran, check `.git/config` before you use git there.
 - **Credentials inside the VM.** Claude and Copilot logins are passed into the VM by name (`-e`), so they
   sit in the environment of the runtime there. Claude Code scrubs them from its subprocesses, but a
   process in the VM running as the same user could read them from `/proc`. Copilot's shell tool may see
