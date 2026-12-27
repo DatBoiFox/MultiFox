@@ -10,7 +10,7 @@ import {
   patternReachesOutside,
   type WorkRoots,
 } from "../core/workspace";
-import { deleteReachesOutside } from "../core/delete-check";
+import { deleteReachesOutside, findDeletes, type DeleteCall } from "../core/delete-check";
 import { categoryFor, decide, denyReason, pathFromInput, type ToolCategory } from "./policy";
 import type { ProviderContext } from "./provider";
 
@@ -158,6 +158,27 @@ export function outsideReach(
   }
 
   return argsReachOutside(input, w);
+}
+
+/**
+ * The deletes a tool call makes: those in a shell command line, and Copilot write requests whose
+ * file edits have no new content (Copilot's way of deleting a file).
+ */
+export function deletesIn(toolName: string, input: unknown, ctx: Pick<AccessContext, "customTools">): DeleteCall[] {
+  const cat   = accessCategory(toolName, ctx);
+  const cmd   = commandOf(input);
+  const out   = cat === "bash" || (cat === "other" && cmd !== undefined) ? findDeletes(cmd ?? "") : [];
+  const edits = (input as { fileEdits?: unknown } | undefined)?.fileEdits;
+
+  if (Array.isArray(edits)) {
+    for (const e of edits as Array<{ after?: unknown; before?: { path?: unknown } } | undefined>) {
+      if (e && e.after === undefined && typeof e.before?.path === "string") {
+        out.push({ verb: "delete", targets: [e.before.path], recursive: false });
+      }
+    }
+  }
+
+  return out;
 }
 
 /**

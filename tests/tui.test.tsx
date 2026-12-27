@@ -1678,6 +1678,62 @@ describe("Mouse", () => {
     expect(existsSync(file)).toBe(true);
   });
 
+  it("lists the files of a delete outside the project, and answers it by click", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/new mock hi");
+    await wait(30);
+    stdin.write("\r");
+
+    const agent = await vi.waitFor(
+      () => {
+        const a = manager!.find("mock");
+
+        expect(a).toBeDefined();
+
+        return a!;
+      },
+      { timeout: 5000 },
+    );
+
+    await agent.waitForIdle();
+
+    const files   = Array.from({ length: 12 }, (_, i) => `/elsewhere/dist/f${i}.js`);
+    const deletes = { files, total: 12, atLeast: false, bytes: 2048, missing: [], unknown: [], notes: [] };
+
+    const ask = () =>
+      (
+        manager as unknown as {
+          requestPermission(r: unknown, t: string, i: unknown, s: unknown, o: string, d: unknown): Promise<boolean>;
+        }
+      ).requestPermission(agent, "bash", { command: "rm -rf /elsewhere/dist" }, undefined, "/elsewhere/dist", deletes);
+
+    const first = ask();
+
+    await see(() => {
+      const screen = strip(lastFrame()!);
+
+      expect(screen).toContain("Would delete 12 files and folders (2.0 KB)");
+      expect(screen).toContain("f0.js");
+      expect(screen).toMatch(/… and \d+ more/);
+      expect(screen).toContain("[n] no");
+      expect(screen).not.toContain("[a] always");
+    });
+
+    await wait(450); // a request can be answered once it has been on screen for a moment
+    await click("[n]", "[y] yes");
+    await see(() => expect(agent.pendingPermission).toBeUndefined());
+    expect(await first).toBe(false);
+
+    const second = ask();
+
+    await see(() => expect(strip(lastFrame()!)).toContain("Would delete"));
+    await wait(450);
+    await click("[y]", "[n] no");
+    await see(() => expect(agent.pendingPermission).toBeUndefined());
+    expect(await second).toBe(true);
+  });
+
   it("opens agents by clicking them in the rail", async () => {
     const { lastFrame, click } = await setup();
 

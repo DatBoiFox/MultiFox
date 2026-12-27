@@ -52,7 +52,9 @@ import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
 import { pickTurn, preview } from "./rewind";
 import { MemoryStore, withNotes } from "./memory";
 import { approvalScope, scopeCovers, type ApprovalScope } from "./approval-scope";
-import { outsideReach, readOnlyReach } from "../providers/access";
+import { deletesIn, outsideReach, readOnlyReach } from "../providers/access";
+import { deleteReport, listAffected, type DeleteList } from "./delete-list";
+import { cleanLabel } from "./sanitize";
 import { resolveWorkDir } from "./workspace";
 import { WorkflowEngine } from "./workflow-engine";
 import { listWorkflows } from "../registry/workflows";
@@ -108,6 +110,9 @@ export interface PendingPermission {
 
   /** Set when the call reaches outside the working folders (the path or command part that does). */
   outside?: string;
+
+  /** For a delete that reaches outside: what it would remove. */
+  deletes?: DeleteList;
   resolve: (allow: boolean) => void;
 }
 
@@ -1408,13 +1413,21 @@ ${note}`
         toolHost.kind === "sandbox" && (ref.def.type === "claude" || ref.def.type === "copilot")
           ? this.sandbox.agentHost()
           : undefined,
-      requestPermission: (toolName, input) => {
+      requestPermission: async (toolName, input) => {
         // A call that reaches outside the working folders is asked every time: never an "always".
         const roots   = this.protectedRootsFor(runtime);
         const outside = outsideReach(toolName, input, { cwd, protectedRoots: roots, customTools: customNames });
 
         // Nor one that names a read-only workspace: each such shell command is looked at.
         const readOnly = readOnlyReach(toolName, input, { cwd, protectedRoots: roots, customTools: customNames });
+
+        // A delete outside shows the files it would remove; the whole list also goes in the transcript.
+        const calls   = outside === undefined ? [] : deletesIn(toolName, input, { customTools: customNames });
+        const deletes = calls.length ? await listAffected(calls, cwd, toolHost) : undefined;
+
+        if (deletes) {
+          runtime.system(deleteReport(cleanLabel(toolName), deletes, cwd));
+        }
 
         return this.requestPermission(
           runtime,
@@ -1424,6 +1437,7 @@ ${note}`
             ? approvalScope(toolName, input, cwd, { customTools: customNames }, roots.extra)
             : undefined,
           outside,
+          deletes,
         );
       },
       checkWrite: (path) => {
@@ -1981,6 +1995,7 @@ ${agent.mode.prompt}`
     input: unknown,
     scope?: ApprovalScope,
     outside?: string,
+    deletes?: DeleteList,
   ): Promise<boolean> {
     if (outside === undefined && scope && this.sessionAllowed.get(agent.id)?.some((g) => scopeCovers(g, scope))) {
       return Promise.resolve(true);
@@ -1996,6 +2011,7 @@ ${agent.mode.prompt}`
         input,
         scope,
         outside,
+        deletes,
         resolve: (allow) => {
           this.permissions = this.permissions.filter((p) => p !== entry);
 
@@ -2008,6 +2024,7 @@ ${agent.mode.prompt}`
                 input:    next.input,
                 always:   next.scope?.label,
                 outside:  next.outside,
+                deletes:  next.deletes,
                 since:    Date.now(),
               }
             : undefined;
@@ -2024,7 +2041,15 @@ ${agent.mode.prompt}`
       this.permissions.push(entry);
 
       if (!agent.pendingPermission) {
-        agent.pendingPermission = { id: entry.id, toolName, input, always: scope?.label, outside, since: Date.now() };
+        agent.pendingPermission = {
+          id: entry.id,
+          toolName,
+          input,
+          always: scope?.label,
+          outside,
+          deletes,
+          since: Date.now(),
+        };
       }
 
       agent.setState("waiting", `approve ${toolName}?`);

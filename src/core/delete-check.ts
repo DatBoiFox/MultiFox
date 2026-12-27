@@ -359,9 +359,10 @@ const PIPE_ITEM = /^\$(_|psitem)(\.\w+)*$/i;
 
 /** The targets of a plain delete command (`rm -rf a b`, `Remove-Item -Path a -Recurse`, `del /s /q a`). */
 function plainDelete(verb: string, args: Word[]): DeleteCall & { fromPipe?: boolean } {
-  const key     = verbKey(verb);
   const targets = [] as string[];
-  let recursive = key === "rmdir" || key === "rd";
+
+  // `rmdir` and `rd` remove only empty folders, unless `/s`.
+  let recursive = false;
   let opaque: string | undefined;
   let endOfOpts = false;
   let fromPipe  = false;

@@ -1790,7 +1790,8 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     if (view.kind === "session" && sessionLines && activeAgent) {
       return Math.max(
         0,
-        sessionLines.length - transcriptRows(bodyHeight, activeAgent.snapshot().pendingPermission, contentWidth),
+        sessionLines.length -
+          transcriptRows(bodyHeight, activeAgent.snapshot().pendingPermission, contentWidth, activeAgent.cwd),
       );
     }
 
@@ -1828,7 +1829,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
             0,
             sessionLines.length -
               scroll -
-              transcriptRows(bodyHeight, activeAgent.snapshot().pendingPermission, contentWidth),
+              transcriptRows(bodyHeight, activeAgent.snapshot().pendingPermission, contentWidth, activeAgent.cwd),
           ),
         )
       : 0;

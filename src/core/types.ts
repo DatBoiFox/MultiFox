@@ -1,4 +1,5 @@
 import type { ZodRawShape } from "zod";
+import type { DeleteList } from "./delete-list";
 
 /** Lifecycle state of a running agent. */
 export type AgentState =
@@ -168,7 +169,16 @@ export interface AgentSnapshot {
   /** Share of input tokens served from the prompt cache, 0..100; undefined when the provider reports none. */
   cacheHitPct?: number;
   parentId?: string;
-  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string; outside?: string };
+  pendingPermission?: {
+    id: string;
+    toolName: string;
+    input: unknown;
+    always?: string;
+    outside?: string;
+
+    /** For a delete that reaches outside: what it would remove. */
+    deletes?: DeleteList;
+  };
   unread: number;
 
   /** Git worktree branch, when the agent works in its own worktree. */

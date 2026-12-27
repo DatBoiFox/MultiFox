@@ -6,6 +6,7 @@ import { agentIcon, stateBadge, type IconMode } from "./icons";
 import { Clickable } from "./Clickable";
 import { BUSY_STATES, cellWidth } from "./shared";
 import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
+import { deleteSummary, displayPath } from "../core/delete-list";
 
 export interface Line {
   text: string;
@@ -194,14 +195,85 @@ export function approvalDetail(input: unknown, width: number): string[] {
   return lines;
 }
 
-/** Rows of the approval box: border, title, the input, the outside warning, the buttons. */
-function approvalRows(pending: Pending | undefined, width: number): number {
-  return pending ? 4 + approvalDetail(pending.input, width).length + (pending.outside !== undefined ? 1 : 0) : 0;
+/** At most this many paths of a delete in the approval box; the transcript has the whole list. */
+const DELETE_LINES = 8;
+
+/** Rows the transcript keeps above the approval box, however tall the box would be. */
+const MIN_TRANSCRIPT = 3;
+
+/**
+ * What a delete outside the working folders would remove, as the approval box shows it: a summary,
+ * the first `room` paths, how many more there are, and what could not be listed.
+ */
+export function deleteLines(pending: Pending, cwd: string, room = DELETE_LINES): Line[] {
+  const list = pending.deletes;
+
+  if (!list) {
+    return [];
+  }
+
+  const lines: Line[] = [];
+
+  if (list.total) {
+    lines.push({ text: `Would delete ${deleteSummary(list)}:`, color: theme.err });
+  }
+
+  for (const f of list.files.slice(0, room)) {
+    lines.push({ text: `  ${cleanLabel(displayPath(f, cwd))}`, color: theme.muted });
+  }
+
+  const more = list.total - Math.min(list.files.length, room);
+
+  if (more > 0) {
+    lines.push({
+      text:  `  … and ${list.atLeast ? "at least " : ""}${more} more (full list in the transcript above)`,
+      color: theme.muted,
+    });
+  }
+
+  if (!list.total && list.missing.length && !list.unknown.length) {
+    lines.push({
+      text:  `Nothing to delete: ${cleanLabel(list.missing.join(", "))} does not exist`,
+      color: theme.muted,
+    });
+  }
+
+  for (const u of list.unknown.slice(0, 2)) {
+    lines.push({ text: `⚠ could not list the files: ${cleanLabel(u)}`, color: theme.warn });
+  }
+
+  for (const n of list.notes) {
+    lines.push({ text: `  note: ${n}`, color: theme.muted });
+  }
+
+  return lines;
+}
+
+/** Rows of the approval box around a delete's list of paths: border, title, input, warning, buttons. */
+function frameRows(pending: Pending, width: number): number {
+  return 4 + approvalDetail(pending.input, width).length + (pending.outside !== undefined ? 1 : 0);
+}
+
+/**
+ * Paths of a delete the approval box has room for in a view this tall: the buttons and a few
+ * transcript rows always stay on screen, so the box can be answered on a short terminal too.
+ */
+export function deleteRoom(pending: Pending, width: number, height: number, cwd: string): number {
+  const around = frameRows(pending, width) + deleteLines(pending, cwd, 0).length;
+
+  return Math.max(1, Math.min(DELETE_LINES, height - 2 - MIN_TRANSCRIPT - around));
+}
+
+/** Rows of the approval box: border, title, the input, the outside warning, the delete list, the buttons. */
+function approvalRows(pending: Pending | undefined, width: number, height: number, cwd: string): number {
+  return pending
+    ? frameRows(pending, width) + deleteLines(pending, cwd, deleteRoom(pending, width, height, cwd)).length
+    : 0;
 }
 
 /** Transcript rows a session view of this height has, below its two header lines. */
-export function transcriptRows(height: number, pending: Pending | undefined, width: number): number {
-  return Math.max(3, height - 2 - approvalRows(pending, width));
+export function transcriptRows(height: number, pending: Pending | undefined, width: number, cwd = ""): number {
+  return Math.max(MIN_TRANSCRIPT, height - 2 - approvalRows(pending, width, height, cwd));
 }
 
 export interface SessionViewProps {
@@ -219,7 +291,7 @@ export interface SessionViewProps {
 
 export function SessionView({ agent, width, height, scroll, iconMode, frame, lines, onApprove }: SessionViewProps) {
   const s          = agent.snapshot();
-  const bodyHeight = transcriptRows(height, s.pendingPermission, width);
+  const bodyHeight = transcriptRows(height, s.pendingPermission, width, s.cwd);
   const maxScroll  = Math.max(0, lines.length - bodyHeight);
   const offset     = Math.min(scroll, maxScroll);
   const visible    = lines.slice(Math.max(0, lines.length - bodyHeight - offset), lines.length - offset);
@@ -277,6 +349,13 @@ export function SessionView({ agent, width, height, scroll, iconMode, frame, lin
               ⚠ outside the working folders ({cleanLabel(s.pendingPermission.outside)}): asked every time
             </Text>
           ) : null}
+          {deleteLines(s.pendingPermission, s.cwd, deleteRoom(s.pendingPermission, width, height, s.cwd)).map(
+            (l, i) => (
+              <Text key={`d${i}`} color={l.color} wrap="truncate">
+                {l.text}
+              </Text>
+            ),
+          )}
           <Box>
             <Clickable marginRight={1} onClick={() => onApprove?.("yes")}>
               <Text>

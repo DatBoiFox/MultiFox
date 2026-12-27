@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentEvent, AgentSnapshot, AgentSpec, AgentState, PermissionMode, TranscriptEntry } from "./types";
+import type { DeleteList } from "./delete-list";
 import type { ModeDef } from "../config/schema";
 import { minPermission, type ToolLayer, type ToolPolicy } from "../providers/policy";
 import type { ProviderSession } from "../providers/provider";
@@ -98,6 +99,9 @@ export class AgentRuntime extends EventEmitter {
     input: unknown;
     always?: string;
     outside?: string;
+
+    /** For a delete that reaches outside: what it would remove. */
+    deletes?: DeleteList;
     since?: number;
   };
 

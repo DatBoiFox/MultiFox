@@ -26,6 +26,7 @@ import { defaultSecretStore } from "./auth";
 import { cleanupSaved } from "./core/cleanup";
 import { welcomeSeen } from "./tui/welcome-state";
 import { cleanLabel, sanitizeTerminal } from "./core/sanitize";
+import { headlessDenial, type HeadlessRequest } from "./core/headless";
 import { tokenize } from "./commands/parse";
 import type { AgentSnapshot, PermissionMode, TranscriptEntry } from "./core/types";
 import type { AgentRuntime } from "./core/agent-runtime";
@@ -380,19 +381,10 @@ program
       };
 
       // Headless: anything that still needs approval is denied (there is nobody to ask).
-      manager.on("permission", (req: { agentId: string; toolName: string; outside?: string }) => {
-        log(
-          {
-            type:  "permission_denied",
-            agent: manager.get(req.agentId)?.name,
-            tool:  req.toolName,
-            ...(req.outside === undefined ? {} : { outside: req.outside }),
-          },
-          req.outside === undefined
-            ? `✋ denied ${cleanLabel(req.toolName)} (use --yolo or --auto-edits)`
-            : `✋ denied ${cleanLabel(req.toolName)}: ${cleanLabel(req.outside)} is outside the working folders (add it with --add-dir or multifox workspace add)`,
-        );
+      manager.on("permission", (req: HeadlessRequest & { agentId: string }) => {
+        const { event, text } = headlessDenial(req, manager.get(req.agentId)?.name);
 
+        log(event, text);
         manager.resolvePermission(req.agentId, "no");
       });
 
