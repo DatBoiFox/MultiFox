@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { McpServerDef } from "../config/schema";
-import { isScannable, type FolderFile } from "./capability-scan";
+import { isScannable, readFolder, type FolderFile } from "./capability-scan";
 import { scanItem, scanText, type Finding } from "./security-scan";
 
 /**
@@ -438,4 +438,91 @@ export async function scanPackage(
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The packages in a project's node_modules: `name` and `@scope/name`. Empty when there is none. */
+export function nodePackages(cwd: string): Set<string> {
+  const out  = new Set<string>();
+  const root = join(cwd, "node_modules");
+
+  const list = (dir: string): string[] => {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+
+  for (const e of list(root)) {
+    if (e.startsWith(".")) {
+      continue;
+    }
+
+    if (e.startsWith("@")) {
+      for (const s of list(join(root, e))) {
+        out.add(`${e}/${s}`);
+      }
+    } else {
+      out.add(e);
+    }
+  }
+
+  return out;
+}
+
+/** A package that appeared in node_modules and runs a script when installed. */
+export interface InstalledScan {
+  name: string;
+  version: string;
+
+  /** The scripts it runs when installed: `postinstall`, … */
+  hooks: string[];
+  findings: Finding[];
+}
+
+/**
+ * The packages that appeared in `cwd`'s node_modules since `before` and run a script when
+ * installed, with what the scan finds in them. Packages without install scripts are left out:
+ * nothing in them ran yet.
+ */
+export function scanNewPackages(cwd: string, before: Set<string>): InstalledScan[] {
+  const out: InstalledScan[] = [];
+
+  for (const name of nodePackages(cwd)) {
+    if (before.has(name)) {
+      continue;
+    }
+
+    const dir = join(cwd, "node_modules", ...name.split("/"));
+    let manifest: Record<string, unknown>;
+
+    try {
+      manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const scripts = (manifest.scripts ?? {}) as Record<string, unknown>;
+    const hooks   = ["preinstall", "install", "postinstall"].filter((h) => typeof scripts[h] === "string");
+
+    if (!hooks.length) {
+      continue;
+    }
+
+    const version = typeof manifest.version === "string" ? manifest.version : "?";
+    const at      = `${name}@${version}`;
+    const files   = readFolder(dir).files;
+
+    out.push({
+      name,
+      version,
+      hooks,
+      findings: [
+        ...packageFindings(name, version, manifest),
+        ...scanItem(files).map((f) => ({ ...f, file: `${at}/${f.file}` })),
+      ],
+    });
+  }
+
+  return out;
 }

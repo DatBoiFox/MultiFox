@@ -249,9 +249,37 @@ export function deleteLines(pending: Pending, cwd: string, room = DELETE_LINES):
   return lines;
 }
 
-/** Rows of the approval box around a delete's list of paths: border, title, input, warning, buttons. */
+/**
+ * Why the call is asked every time, above the buttons: it reaches outside the working folders, it
+ * installs or downloads something, and what the security scan found in the command.
+ */
+export function warningLines(pending: Pending): Line[] {
+  const lines: Line[] = [];
+
+  if (pending.outside !== undefined) {
+    lines.push({
+      text:  `⚠ outside the working folders (${cleanLabel(pending.outside)}): asked every time`,
+      color: theme.warn,
+    });
+  }
+
+  if (pending.install !== undefined) {
+    lines.push({
+      text:  `⚠ installs or downloads: ${cleanLabel(pending.install)}: asked every time`,
+      color: theme.warn,
+    });
+  }
+
+  for (const w of pending.warnings ?? []) {
+    lines.push({ text: `✖ security scan: this command ${cleanLabel(w)}`, color: theme.err });
+  }
+
+  return lines;
+}
+
+/** Rows of the approval box around a delete's list of paths: border, title, input, warnings, buttons. */
 function frameRows(pending: Pending, width: number): number {
-  return 4 + approvalDetail(pending.input, width).length + (pending.outside !== undefined ? 1 : 0);
+  return 4 + approvalDetail(pending.input, width).length + warningLines(pending).length;
 }
 
 /**
@@ -264,7 +292,7 @@ export function deleteRoom(pending: Pending, width: number, height: number, cwd:
   return Math.max(1, Math.min(DELETE_LINES, height - 2 - MIN_TRANSCRIPT - around));
 }
 
-/** Rows of the approval box: border, title, the input, the outside warning, the delete list, the buttons. */
+/** Rows of the approval box: border, title, the input, the warnings, the delete list, the buttons. */
 function approvalRows(pending: Pending | undefined, width: number, height: number, cwd: string): number {
   return pending
     ? frameRows(pending, width) + deleteLines(pending, cwd, deleteRoom(pending, width, height, cwd)).length
@@ -344,11 +372,11 @@ export function SessionView({ agent, width, height, scroll, iconMode, frame, lin
               {l || " "}
             </Text>
           ))}
-          {s.pendingPermission.outside !== undefined ? (
-            <Text color={theme.warn} wrap="truncate">
-              ⚠ outside the working folders ({cleanLabel(s.pendingPermission.outside)}): asked every time
+          {warningLines(s.pendingPermission).map((l, i) => (
+            <Text key={`w${i}`} color={l.color} wrap="truncate">
+              {l.text}
             </Text>
-          ) : null}
+          ))}
           {deleteLines(s.pendingPermission, s.cwd, deleteRoom(s.pendingPermission, width, height, s.cwd)).map(
             (l, i) => (
               <Text key={`d${i}`} color={l.color} wrap="truncate">

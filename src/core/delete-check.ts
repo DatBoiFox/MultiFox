@@ -81,7 +81,7 @@ const CODE_DELETES =
   /\b(rmtree|os\.remove|os\.unlink|os\.rmdir|removedirs|\.unlink\s*\(|\.rmdir\s*\(|send2trash|rmSync|rmdirSync|unlinkSync|fs\.rm\b|fs\.rmdir\b|fs\.unlink\b|promises\.rm|\.rm\s*\(|rimraf|FileUtils\.rm|File\.delete|unlink\s*\(|rmdir\s*\()/;
 
 /** Shells whose `-c` / `-Command` argument is itself a command line. */
-const SHELLS: Record<string, RegExp> = {
+export const SHELLS: Record<string, RegExp> = {
   sh:         /^-c$/,
   bash:       /^-c$/,
   zsh:        /^-c$/,
@@ -99,7 +99,7 @@ const DOTNET_DELETE = /\[(?:system\.)?io\.(file|directory|fileinfo|directoryinfo
 /** A word that is only known when the command runs. */
 const DYNAMIC = /[$`%]|^@\(|^\(/;
 
-interface Word {
+export interface Word {
   text: string;
 
   /** Whether any part of it was quoted (a quoted `*` is not a glob, a quoted `$x` may still expand). */
@@ -114,6 +114,9 @@ export interface Segment {
 
   /** Whether it reads the previous command's output: after `|`, or inside `{ … }` of a pipeline. */
   piped: boolean;
+
+  /** Whether its output goes to a file (`> file`, `>> file`), not to the screen or the next command. */
+  toFile?: boolean;
 }
 
 /**
@@ -129,6 +132,7 @@ export function shellSegments(command: string): Segment[] {
   let dynamic               = false;
   let inWord                = false;
   let skipNext              = false;
+  let toFile                = false;
   let sepBefore             = "seq" as "seq" | "pipe";
 
   const endWord = (): void => {
@@ -150,13 +154,14 @@ export function shellSegments(command: string): Segment[] {
     endWord();
 
     if (words.length) {
-      segments.push({ words, piped: sepBefore === "pipe" });
+      segments.push({ words, piped: sepBefore === "pipe", ...(toFile ? { toFile } : {}) });
       sepBefore = sep;
     } else if (sep === "seq") {
       sepBefore = "seq";
     }
 
-    words = [];
+    words  = [];
+    toFile = false;
   };
 
   for (let i = 0; i < command.length; i++) {
@@ -235,6 +240,14 @@ export function shellSegments(command: string): Segment[] {
 
     if (c === "<" || c === ">") {
       // A redirection: `2>`, `>>`, `>&2`, `2>&1`, `> file`. Its file is not a delete target.
+      const fd = /^\d*$/.test(cur) && inWord ? cur : "";
+
+      if (c === ">" && (fd === "" || fd === "1") && command[i + 1] !== "&" && command[i + 2] !== "&") {
+        const target = /^[>\s]*([^\s;|&)]*)/.exec(command.slice(i + 1))?.[1] ?? "";
+
+        toFile ||= !/^(\/dev\/null|nul|\$null)$/i.test(target);
+      }
+
       if (/^\d*$/.test(cur)) {
         cur    = "";
         inWord = false;
@@ -286,14 +299,14 @@ export function shellSegments(command: string): Segment[] {
 }
 
 /** A command's name as a key: `/bin/rm`, `\rm`, `rm.exe` and `RM` are all `rm`. */
-function verbKey(word: string): string {
+export function verbKey(word: string): string {
   const base = word.replace(/^\\/, "").split(/[\\/]/).pop() ?? word;
 
   return base.toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
 }
 
 /** Skip `sudo -u x`, `env A=1`, `timeout 10`, `VAR=value` and similar in front of a command. */
-function commandStart(words: Word[]): number {
+export function commandStart(words: Word[]): number {
   let i = 0;
 
   while (i < words.length) {

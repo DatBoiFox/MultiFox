@@ -1,8 +1,15 @@
 import { EventEmitter } from "node:events";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentEvent, AgentSnapshot, AgentSpec, AgentState, PermissionMode, TranscriptEntry } from "./types";
-import type { DeleteList } from "./delete-list";
+import type {
+  AgentEvent,
+  AgentSnapshot,
+  AgentSpec,
+  AgentState,
+  ApprovalInfo,
+  PermissionMode,
+  TranscriptEntry,
+} from "./types";
 import type { ModeDef } from "../config/schema";
 import { minPermission, type ToolLayer, type ToolPolicy } from "../providers/policy";
 import type { ProviderSession } from "../providers/provider";
@@ -93,17 +100,7 @@ export class AgentRuntime extends EventEmitter {
   autoWakes = 0;
 
   /** The request on screen; `since` is when it appeared there (keys typed before then do not answer it). */
-  pendingPermission?: {
-    id: string;
-    toolName: string;
-    input: unknown;
-    always?: string;
-    outside?: string;
-
-    /** For a delete that reaches outside: what it would remove. */
-    deletes?: DeleteList;
-    since?: number;
-  };
+  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string; since?: number } & ApprovalInfo;
 
   /** Active mode (see registry/modes.ts); its policy is applied at every tool call. */
   mode?: ModeDef;

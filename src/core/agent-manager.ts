@@ -12,7 +12,7 @@ import {
   type ProviderDef,
 } from "../config/schema";
 import { pathKey, type MultiFoxPaths } from "../config/paths";
-import type { AgentRole, AgentSnapshot, AgentSpec, BusMessage, PermissionMode } from "./types";
+import type { AgentRole, AgentSnapshot, AgentSpec, ApprovalInfo, BusMessage, PermissionMode } from "./types";
 import { minPermission, PERMISSION_RANK, type ToolLayer } from "../providers/policy";
 import { AgentRuntime } from "./agent-runtime";
 import { MessageBus } from "./event-bus";
@@ -25,6 +25,7 @@ import { getAgent, listAgents, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
 import { listMcp, mcpProblems } from "../registry/mcp";
 import { CapabilityRegistry, type CapabilityEntry } from "../registry/capabilities";
+import { nodePackages, scanNewPackages } from "../registry/package-scan";
 import { cleanReview, reviewFiles, reviewPrompt } from "../registry/model-review";
 import { listMcpTools } from "../mcp/client";
 import { getMode, listModes, type ScopedModeDef } from "../registry/modes";
@@ -55,8 +56,9 @@ import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
 import { pickTurn, preview } from "./rewind";
 import { MemoryStore, withNotes } from "./memory";
 import { approvalScope, scopeCovers, type ApprovalScope } from "./approval-scope";
-import { deletesIn, outsideReach, readOnlyReach } from "../providers/access";
-import { deleteReport, listAffected, type DeleteList } from "./delete-list";
+import { commandOf, deletesIn, installsIn, outsideReach, readOnlyReach } from "../providers/access";
+import { deleteReport, listAffected } from "./delete-list";
+import { downloadRunFindings, installSummary } from "./install-check";
 import { cleanLabel } from "./sanitize";
 import { resolveWorkDir } from "./workspace";
 import { WorkflowEngine } from "./workflow-engine";
@@ -102,7 +104,7 @@ export interface SpawnOptions {
   inheritedTools?: ToolLayer[];
 }
 
-export interface PendingPermission {
+export interface PendingPermission extends ApprovalInfo {
   id: string;
   agentId: string;
   toolName: string;
@@ -110,12 +112,6 @@ export interface PendingPermission {
 
   /** What "always" would cover (see core/approval-scope.ts); none when it cannot be narrowed. */
   scope?: ApprovalScope;
-
-  /** Set when the call reaches outside the working folders (the path or command part that does). */
-  outside?: string;
-
-  /** For a delete that reaches outside: what it would remove. */
-  deletes?: DeleteList;
   resolve: (allow: boolean) => void;
 }
 
@@ -181,6 +177,9 @@ export class AgentManager extends EventEmitter {
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
   private sessionAllowed = new Map<string, ApprovalScope[]>();
+
+  /** Agents that ran an approved install this turn: the packages their node_modules held before. */
+  private installWatch = new Map<string, { cwd: string; before: Set<string> }>();
   private changeTimer?: NodeJS.Timeout;
   private snapshotTimer?: NodeJS.Timeout;
   private stateDir?: string;
@@ -1488,23 +1487,46 @@ ${note}`
           runtime.system(deleteReport(cleanLabel(toolName), deletes, cwd));
         }
 
-        return this.requestPermission(
+        // Nor an install, download or clone: each one is looked at, and scanned once it ran.
+        const installs = installsIn(toolName, input, { cwd, customTools: customNames });
+        const install  = installs.length ? installSummary(installs) : undefined;
+        const command  = install === undefined ? undefined : commandOf(input);
+        const warnings = command === undefined ? [] : downloadRunFindings(command).map((w) => w.why);
+
+        const allowed = await this.requestPermission(
           runtime,
           toolName,
           input,
-          outside === undefined && !readOnly
+          outside === undefined && !readOnly && install === undefined
             ? approvalScope(toolName, input, cwd, { customTools: customNames }, roots.extra)
             : undefined,
-          outside,
-          deletes,
+          {
+            outside,
+            deletes,
+            install,
+            ...(warnings.length ? { warnings } : {}),
+          },
         );
+
+        if (allowed && install !== undefined) {
+          this.watchInstall(runtime, cwd);
+        }
+
+        return allowed;
       },
       checkWrite: (path) => {
         const res = this.locks.canWrite(path, id, cwd);
 
         return res.ok ? res : { ok: false, holder: this.agents.get(res.holder!)?.name ?? res.holder };
       },
-      emit:          (ev) => runtime.handleEvent(ev),
+      emit: (ev) => {
+        runtime.handleEvent(ev);
+
+        // After an approved install: what it added is scanned once its command finished.
+        if ((ev.type === "tool_result" || ev.type === "turn_done") && this.installWatch.has(id)) {
+          void this.afterInstall(runtime, ev.type === "turn_done").catch(() => undefined);
+        }
+      },
       recordHeaders: (headers) => this.usage.recordHeaders(ref.name, headers),
       onMcpTools: (server, def, tools) => {
         if (!this.capabilityScans) {
@@ -2012,6 +2034,54 @@ ${summary}`,
     return this.capabilityScans ? this.capabilities.blockedFile(file) : undefined;
   }
 
+  /** Remember what node_modules held before an approved install, to scan what it adds. */
+  private watchInstall(agent: AgentRuntime, cwd: string): void {
+    if (this.capabilityScans && !this.installWatch.has(agent.id)) {
+      this.installWatch.set(agent.id, { cwd, before: nodePackages(cwd) });
+    }
+  }
+
+  /**
+   * After an approved install: skills, plugins and MCP servers are read again (what changed is
+   * scanned and logged; flagged items are blocked and reported), and the packages that appeared in
+   * node_modules with install scripts are scanned. Their scripts already ran, so they are reported,
+   * not blocked. Runs after each tool result of the turn and once more when it ends.
+   */
+  private async afterInstall(agent: AgentRuntime, last: boolean): Promise<void> {
+    const watch = this.installWatch.get(agent.id);
+
+    if (!watch) {
+      return;
+    }
+
+    if (last) {
+      this.installWatch.delete(agent.id);
+    }
+
+    await this.capabilities.refresh().catch(() => undefined);
+    await this.capabilities.scanPackages().catch(() => undefined);
+
+    for (const p of scanNewPackages(watch.cwd, watch.before)) {
+      const at   = `${cleanLabel(p.name)}@${cleanLabel(p.version)}`;
+      const high = p.findings.filter((x) => x.severity === "high");
+
+      watch.before.add(p.name);
+      agent.system(`⚠ ${at} ran a ${p.hooks.join(" and ")} script when it was installed`);
+
+      for (const x of high.slice(0, 5)) {
+        agent.system(
+          `✖ ${at}: ${x.why} (${cleanLabel(x.file)}${x.line ? `:${x.line}` : ""}) · ${cleanLabel(x.excerpt)}`,
+        );
+      }
+
+      if (high.length) {
+        this.notify(
+          `✖ ${agent.name} installed ${at}, which ${high[0]!.why}. Check it and remove it if you don't trust it.`,
+        );
+      }
+    }
+  }
+
   /**
    * Items the security scan just found flagged: warn at once (the TUI shows a banner and a notice
    * in the open transcript; headless runs print an error line). They are already blocked.
@@ -2162,10 +2232,9 @@ ${agent.mode.prompt}`
     toolName: string,
     input: unknown,
     scope?: ApprovalScope,
-    outside?: string,
-    deletes?: DeleteList,
+    info: ApprovalInfo = {},
   ): Promise<boolean> {
-    if (outside === undefined && scope && this.sessionAllowed.get(agent.id)?.some((g) => scopeCovers(g, scope))) {
+    if (info.outside === undefined && scope && this.sessionAllowed.get(agent.id)?.some((g) => scopeCovers(g, scope))) {
       return Promise.resolve(true);
     }
 
@@ -2178,8 +2247,7 @@ ${agent.mode.prompt}`
         toolName,
         input,
         scope,
-        outside,
-        deletes,
+        ...info,
         resolve: (allow) => {
           this.permissions = this.permissions.filter((p) => p !== entry);
 
@@ -2193,6 +2261,8 @@ ${agent.mode.prompt}`
                 always:   next.scope?.label,
                 outside:  next.outside,
                 deletes:  next.deletes,
+                install:  next.install,
+                warnings: next.warnings,
                 since:    Date.now(),
               }
             : undefined;
@@ -2214,8 +2284,7 @@ ${agent.mode.prompt}`
           toolName,
           input,
           always: scope?.label,
-          outside,
-          deletes,
+          ...info,
           since: Date.now(),
         };
       }

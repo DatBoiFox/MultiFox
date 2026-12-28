@@ -1,6 +1,21 @@
 import type { ZodRawShape } from "zod";
 import type { DeleteList } from "./delete-list";
 
+/** Why a tool call is asked every time, as the approval box shows it. */
+export interface ApprovalInfo {
+  /** The call reaches outside the working folders: the path or command part that does. */
+  outside?: string;
+
+  /** For a delete that reaches outside: what it would remove. */
+  deletes?: DeleteList;
+
+  /** The call installs, downloads or clones: what, in one line. */
+  install?: string;
+
+  /** What the security scan found in the command (`curl … | sh`), one line each. */
+  warnings?: string[];
+}
+
 /** Lifecycle state of a running agent. */
 export type AgentState =
   | "starting"
@@ -169,16 +184,7 @@ export interface AgentSnapshot {
   /** Share of input tokens served from the prompt cache, 0..100; undefined when the provider reports none. */
   cacheHitPct?: number;
   parentId?: string;
-  pendingPermission?: {
-    id: string;
-    toolName: string;
-    input: unknown;
-    always?: string;
-    outside?: string;
-
-    /** For a delete that reaches outside: what it would remove. */
-    deletes?: DeleteList;
-  };
+  pendingPermission?: { id: string; toolName: string; input: unknown; always?: string } & ApprovalInfo;
   unread: number;
 
   /** Git worktree branch, when the agent works in its own worktree. */

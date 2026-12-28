@@ -11,6 +11,7 @@ import {
   type WorkRoots,
 } from "../core/workspace";
 import { deleteReachesOutside, findDeletes, type DeleteCall } from "../core/delete-check";
+import { findInstalls, installSummary, nodeBinIn, type InstallCall } from "../core/install-check";
 import { categoryFor, decide, denyReason, pathFromInput, type ToolCategory } from "./policy";
 import type { ProviderContext } from "./provider";
 
@@ -182,20 +183,35 @@ export function deletesIn(toolName: string, input: unknown, ctx: Pick<AccessCont
 }
 
 /**
+ * The installs, downloads and clones a tool call makes: those in a shell command line (also of a
+ * tool of no known kind that takes one). `npx x` counts only when x is not installed in the project.
+ */
+export function installsIn(
+  toolName: string,
+  input: unknown,
+  ctx: Pick<AccessContext, "cwd" | "customTools">,
+  cat: ToolCategory = accessCategory(toolName, ctx),
+): InstallCall[] {
+  const cmd = commandOf(input);
+
+  if (cmd === undefined || (cat !== "bash" && cat !== "other")) {
+    return [];
+  }
+
+  return findInstalls(cmd, { localBin: nodeBinIn(ctx.cwd) });
+}
+
+/**
  * Tighten a policy verdict by where the call reaches, the same way for every provider:
  * - writes to protected paths are refused, whatever the permission level;
  * - anything that reaches outside the working folders (read, write, delete, list, search, a shell
  *   command naming such a path) needs approval every time, even in yolo;
  * - writes into a read-only workspace are refused;
- * - shell commands that mention a protected folder or a read-only workspace need approval, even in yolo.
- * The verdict is never loosened. `outside` tells the caller not to offer "always".
+ * - shell commands that mention a protected folder or a read-only workspace need approval, even in yolo;
+ * - installs, downloads and clones need approval every time, even in yolo.
+ * The verdict is never loosened. `outside` and `install` tell the caller not to offer "always".
  */
-export function guardAccess(
-  toolName: string,
-  input: unknown,
-  verdict: Verdict,
-  ctx: AccessContext,
-): { verdict: Verdict; message?: string; outside?: string } {
+export function guardAccess(toolName: string, input: unknown, verdict: Verdict, ctx: AccessContext): Guarded {
   if (verdict === "deny") {
     return { verdict };
   }
@@ -224,8 +240,15 @@ export function guardAccess(
     outsideReach(toolName, input, ctx, cat) ??
     (cat === "other" && shellLike ? outsideReach(toolName, input, ctx, "bash") : undefined);
 
-  if (outside !== undefined) {
-    return { verdict: "ask", outside };
+  const installs = shellLike ? installsIn(toolName, input, ctx, cat) : [];
+  const install  = installs.length ? installSummary(installs) : undefined;
+
+  if (outside !== undefined || install !== undefined) {
+    return {
+      verdict: "ask",
+      ...(outside === undefined ? {} : { outside }),
+      ...(install === undefined ? {} : { install }),
+    };
   }
 
   if (shellLike) {
@@ -244,6 +267,18 @@ export function guardAccess(
   return { verdict };
 }
 
+/** A verdict of `guardAccess`: why it asks, or the message a model gets when it is denied. */
+export interface Guarded {
+  verdict: Verdict;
+  message?: string;
+
+  /** The call reaches outside the working folders: the path or command part that does. */
+  outside?: string;
+
+  /** The call installs, downloads or clones: what, in one line. */
+  install?: string;
+}
+
 /**
  * The verdict for an agent's tool call: its permission policy, tightened by `guardAccess`. A deny
  * always carries the message to give the model.
@@ -252,7 +287,7 @@ export function gate(
   ctx: Pick<ProviderContext, "cwd" | "permissions" | "protectedRoots" | "toolPolicy" | "modeName">,
   name: string,
   input: unknown,
-): { verdict: Verdict; message?: string; outside?: string } {
+): Guarded {
   const guarded = guardAccess(name, input, decide(name, ctx.permissions, ctx.toolPolicy, input), {
     cwd:            ctx.cwd,
     permissions:    ctx.permissions,

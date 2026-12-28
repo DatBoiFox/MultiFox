@@ -6,11 +6,13 @@ export interface HeadlessRequest {
   toolName: string;
   outside?: string;
   deletes?: DeleteList;
+  install?: string;
 }
 
 /**
  * How a headless run reports a tool call it denied: the JSON event (`--json`) and the line for
- * stderr. A delete outside the working folders says how much it would have removed.
+ * stderr. A delete outside the working folders says how much it would have removed; an install
+ * says what it would have installed.
  */
 export function headlessDenial(
   req: HeadlessRequest,
@@ -26,12 +28,16 @@ export function headlessDenial(
       ...(req.outside === undefined ? {} : { outside: req.outside }),
       ...(req.deletes
         ? { reason: "delete outside the working folders", deletes: req.deletes.total, atLeast: req.deletes.atLeast }
-        : {}),
+        : req.install !== undefined
+          ? { reason: "install or download", install: req.install }
+          : {}),
     },
     text: req.deletes
       ? `✋ denied ${tool}: a delete outside the working folders (${deleteSummary(req.deletes)}) needs approval in the TUI`
-      : req.outside === undefined
-        ? `✋ denied ${tool} (use --yolo or --auto-edits)`
-        : `✋ denied ${tool}: ${cleanLabel(req.outside)} is outside the working folders (add it with --add-dir or multifox workspace add)`,
+      : req.install !== undefined
+        ? `✋ denied ${tool}: installs and downloads (${cleanLabel(req.install)}) need approval in the TUI`
+        : req.outside === undefined
+          ? `✋ denied ${tool} (use --yolo or --auto-edits)`
+          : `✋ denied ${tool}: ${cleanLabel(req.outside)} is outside the working folders (add it with --add-dir or multifox workspace add)`,
   };
 }
