@@ -289,6 +289,12 @@ Run without an argument it opens a picker.
 
 Show merged config, or set a value (e.g. /config defaultProvider copilot)
 
+### /capabilities
+
+`/capabilities [flagged|delete|write|shell|scan]`
+
+What every tool, MCP server, skill, agent, hook and plugin can do, and what the security scan found; review flagged items (allow, keep blocked, delete) Aliases: `/caps`.
+
 ### /trust
 
 `/trust [revoke]`

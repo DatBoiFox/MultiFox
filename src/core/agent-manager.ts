@@ -168,6 +168,7 @@ export class AgentManager extends EventEmitter {
    * read the real ~/.claude or start MCP servers in the background).
    */
   capabilityScans = false;
+  private capabilityScansRunning = 0;
 
   /**
    * Asks a model about a flagged item (the TUI sets it; headless runs have no model review). The
@@ -2117,8 +2118,9 @@ ${summary}`,
     }
 
     this.reviewing ??= (async () => {
+      // Only items that would be used: an untrusted project's wait until it is trusted.
       const todo = this.capabilities
-        .flagged()
+        .blocking()
         .filter((e) => e.review?.hash !== e.hash)
         .slice(0, limit);
 
@@ -2469,20 +2471,37 @@ ${agent.mode.prompt}`
    * Scan everything the capability registry knows about, then list the tools of MCP servers not
    * listed yet. In sandbox mode servers are not started here (they would run outside the
    * sandbox): their tools are listed when an agent first connects to them, inside it.
+   * `force` (r in /capabilities) checks again at once the packages that could not be checked.
    */
-  async scanCapabilities(): Promise<void> {
+  async scanCapabilities(force = false): Promise<void> {
     if (!this.capabilityScans) {
       return;
     }
 
-    await this.capabilities.refresh();
+    this.capabilityScansRunning++;
+    this.changed();
 
-    // Packages first: listing a server's tools starts it, and npx would install it.
-    await this.capabilities.scanPackages();
+    try {
+      await this.capabilities.refresh();
 
-    if (!this.sandbox.enabled) {
-      await this.capabilities.scanMcp((def) => listMcpTools(def, this.paths.projectRoot, { bash: this.config.bash }));
+      // Packages first: listing a server's tools starts it, and npx would install it.
+      await this.capabilities.scanPackages(undefined, force);
+
+      if (!this.sandbox.enabled) {
+        await this.capabilities.scanMcp(
+          (def) => listMcpTools(def, this.paths.projectRoot, { bash: this.config.bash }),
+          force,
+        );
+      }
+    } finally {
+      this.capabilityScansRunning--;
+      this.changed();
     }
+  }
+
+  /** Whether scanCapabilities is running (/capabilities shows "scanning…"). */
+  get scanningCapabilities(): boolean {
+    return this.capabilityScansRunning > 0;
   }
 
   async shutdown(): Promise<void> {

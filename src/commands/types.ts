@@ -2,10 +2,14 @@ import type { AgentManager } from "../core/agent-manager";
 import type { Config } from "../config/schema";
 import type { ContextReport } from "../core/context-report";
 import type { KeyPlace } from "./keys";
+import type { DeletePlan } from "../registry/item-delete";
 
 export type DisplaySettings = Config["display"];
 
 export type ManageKind = "agents" | "skills" | "tools" | "mcp" | "providers";
+
+/** What /capabilities lists: everything, what the scan found something in, or what can delete, write or run commands. */
+export type CapFilter = "all" | "flagged" | "delete" | "write" | "shell";
 
 /** How the agents rail groups agents. */
 export type GroupBy = "team" | "state" | "provider" | "group" | "worktree";
@@ -26,6 +30,9 @@ export type View =
   | { kind: "workspaces" }
   | { kind: "sandbox" }
   | { kind: "context"; agentId: string; report: ContextReport; all?: boolean }
+
+  /** /capabilities: the list, one entry's details (`detail` = its id), or a delete waiting for a yes. */
+  | { kind: "capabilities"; filter: CapFilter; detail?: string; confirm?: DeletePlan }
   | { kind: "text"; title: string; text: string };
 
 /** One completion for a command argument, e.g. a model name for /model. */

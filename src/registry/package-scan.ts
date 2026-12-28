@@ -29,7 +29,7 @@ export interface PackageScan {
   findings: Finding[];
   scannedAt: number;
 
-  /** Why it could not be checked (offline, npm missing): it is then not blocked, only noted. */
+  /** Why it could not be checked (offline, npm missing): the server is then blocked until a check works. */
   error?: string;
 }
 
@@ -403,7 +403,7 @@ export function packageFindings(
 
 /**
  * Download and scan one package. Errors (offline, npm missing, no such package) come back as
- * `error`, never thrown: a package that can't be checked is noted, not blocked.
+ * `error`, never thrown: the registry blocks a server whose package could not be checked.
  */
 export async function scanPackage(
   spec: PackageSpec,

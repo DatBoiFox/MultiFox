@@ -1,20 +1,21 @@
 /** The screens that have keys of their own, with the name the help shows. */
 export const KEY_PLACES = {
-  home:       "home",
-  agent:      "agent window",
-  rail:       "agents rail",
-  status:     "status board",
-  tasks:      "task board",
-  den:        "Den (providers)",
-  agents:     "/agents",
-  skills:     "/skills",
-  tools:      "/tools",
-  mcp:        "/mcp",
-  providers:  "providers list",
-  workspaces: "/workspace",
-  sandbox:    "/sandbox",
-  context:    "/context",
-  text:       "text page",
+  home:         "home",
+  agent:        "agent window",
+  rail:         "agents rail",
+  status:       "status board",
+  tasks:        "task board",
+  den:          "Den (providers)",
+  agents:       "/agents",
+  skills:       "/skills",
+  tools:        "/tools",
+  mcp:          "/mcp",
+  providers:    "providers list",
+  workspaces:   "/workspace",
+  sandbox:      "/sandbox",
+  context:      "/context",
+  capabilities: "/capabilities",
+  text:         "text page",
 } as const;
 
 export type KeyPlace = keyof typeof KEY_PLACES;
@@ -107,6 +108,20 @@ export const KEY_HELP: KeyHelp[] = [
   { keys: "m", what: "change the model", on: ["context"] },
   { keys: "s", what: "MCP servers", on: ["context"] },
   { keys: "↑ / ↓", what: "scroll", on: ["context", "text"] },
+  {
+    keys: "a / f / d / w / s",
+    what: "show all, flagged, or what can delete, write or run commands",
+    on:   ["capabilities"],
+  },
+  { keys: "Enter", what: "details and review: what it can do, what the scan found", on: ["capabilities"] },
+  { keys: "a", what: "allow this exact version of a flagged item (details page; asks first)", on: ["capabilities"] },
+  { keys: "k / b", what: "keep it blocked / block an allowed item again (details page)", on: ["capabilities"] },
+  {
+    keys: "d",
+    what: "delete the item: lists everything that goes and asks first (details page)",
+    on:   ["capabilities"],
+  },
+  { keys: "r", what: "scan again, packages and MCP servers included", on: ["capabilities"] },
   { keys: "↑ / ↓", what: "select", on: ["rail", "status", "den", ...LISTS, "workspaces"] },
 ];
 

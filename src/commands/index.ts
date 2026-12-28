@@ -3,6 +3,7 @@ import {
   type Command,
   type CommandContext,
   type FlagSpec,
+  type CapFilter,
   type GroupBy,
   type ParsedArgs,
   type ManageKind,
@@ -1374,6 +1375,30 @@ export const commands: Command[] = [
     },
   },
   {
+    name:    "capabilities",
+    aliases: ["caps"],
+    group:   "Manage",
+    usage:   "/capabilities [flagged|delete|write|shell|scan]",
+    description:
+      "What every tool, MCP server, skill, agent, hook and plugin can do, and what the security scan found; review flagged items (allow, keep blocked, delete)",
+    complete: choices(0, ["flagged", "delete", "write", "shell", "scan"]),
+    run({ positional }, ctx) {
+      const want   = positional[0];
+      const filter = (["flagged", "delete", "write", "shell"] as const).find((f) => f === want) ?? "all";
+
+      if (want && want !== "scan" && want !== "all" && filter === "all") {
+        throw new Error("Usage: /capabilities [flagged|delete|write|shell|scan]");
+      }
+
+      ctx.ui.setView({ kind: "capabilities", filter: filter satisfies CapFilter });
+
+      // Nothing scanned yet, or asked for: scan now (packages that could not be checked included).
+      if (want === "scan" || !ctx.manager.capabilities.entries().length) {
+        void ctx.manager.scanCapabilities(want === "scan").catch((e) => ctx.ui.notify((e as Error).message, "error"));
+      }
+    },
+  },
+  {
     name:  "trust",
     group: "Manage",
     usage: "/trust [revoke]",
@@ -1401,18 +1426,28 @@ export const commands: Command[] = [
 
       const changed = review.entries.filter((e) => e.status === "new" || e.status === "changed").length;
 
+      // The project's items the security scan flagged stay blocked after trusting: say so first.
+      const flagged = ctx.manager.capabilities.projectFlagged().length;
+
+      const warn = (n: number) =>
+        n
+          ? ` ✖ The security scan flagged ${n === 1 ? "1 item" : `${n} items`} in this project: ${n === 1 ? "it stays" : "they stay"} blocked until you review ${n === 1 ? "it" : "them"} in /capabilities.`
+          : "";
+
       ctx.ui.startWizard(
         confirmWizard(
           "Trust project",
-          `Trust ${p.project.root}? ${changed} new or changed file${changed === 1 ? "" : "s"} shown above`,
-          () => {
+          `Trust ${p.project.root}? ${changed} new or changed file${changed === 1 ? "" : "s"} shown above.${warn(flagged)}`,
+          async () => {
             if (!trustReviewed(p, review.hash)) {
               return "The files changed while you were reviewing them; run /trust again";
             }
 
             ctx.reload();
 
-            return `Trusted ${p.project.root}`;
+            await ctx.manager.capabilities.refresh().catch(() => undefined);
+
+            return `Trusted ${p.project.root}.${warn(ctx.manager.capabilities.projectFlagged().length)}`;
           },
           "Not trusted",
         ),

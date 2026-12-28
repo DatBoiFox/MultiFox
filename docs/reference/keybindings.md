@@ -165,6 +165,17 @@ Press `?` with an empty prompt to see the keys of the screen you are on.
 | `s` | MCP servers |
 | `↑ / ↓` | scroll |
 
+## On the screen: /capabilities
+
+| Keys | Action |
+|---|---|
+| `a / f / d / w / s` | show all, flagged, or what can delete, write or run commands |
+| `Enter` | details and review: what it can do, what the scan found |
+| `a` | allow this exact version of a flagged item (details page; asks first) |
+| `k / b` | keep it blocked / block an allowed item again (details page) |
+| `d` | delete the item: lists everything that goes and asks first (details page) |
+| `r` | scan again, packages and MCP servers included |
+
 ## On the screen: text page
 
 | Keys | Action |

@@ -38,6 +38,7 @@ import {
   scanToolDescription,
   type Finding,
 } from "./security-scan";
+import { deleteItem, deletePlan, type DeletePlan } from "./item-delete";
 import { allSkillDefs } from "./skills";
 import { allToolDefs } from "./tools";
 
@@ -109,7 +110,7 @@ interface StoreFile {
 
 /** What changed since the last scan, as the log writes it. */
 export interface CapabilityChange {
-  kind: "new" | "changed" | "removed" | "allowed" | "blocked";
+  kind: "new" | "changed" | "removed" | "allowed" | "blocked" | "deleted";
   entry: CapabilityEntry;
 }
 
@@ -607,8 +608,28 @@ export interface ScanOptions {
 /** A package started without a version is looked up again after this long. */
 const LATEST_TTL = 24 * 60 * 60 * 1000;
 
-/** A package that could not be checked (offline) is tried again after this long. */
-const RETRY_TTL = 60 * 60 * 1000;
+/** A package that could not be checked (offline) is tried again after this long (r in /capabilities: at once). */
+const RETRY_TTL = 10 * 60 * 1000;
+
+/** The rule of the finding that blocks an MCP server whose package could not be checked. */
+export const UNCHECKED_RULE = "package-unchecked";
+
+/** The server's npm package could not be checked: it stays blocked until a check works, and can't be allowed. */
+export function needsCheck(e: Pick<CapabilityEntry, "findings">): boolean {
+  return e.findings.some((f) => f.rule === UNCHECKED_RULE);
+}
+
+function uncheckedFinding(pkg: string, error: string): Finding {
+  return {
+    rule:     UNCHECKED_RULE,
+    group:    "package",
+    severity: "high",
+    why:      "its package could not be checked, so the server stays blocked until a check works (r in /capabilities)",
+    file:     pkg,
+    line:     0,
+    excerpt:  error.replace(/\s+/g, " ").slice(0, 120),
+  };
+}
 
 /** Everything there is to know about, read from disk now. MCP tools come from the stored lists. */
 function inventory(
@@ -720,13 +741,13 @@ function sameFindings(a: Finding[] | undefined, b: Finding[]): boolean {
 export function logLine(change: CapabilityChange, now = new Date()): string {
   const e    = change.entry;
   const what = `${e.owner} ${e.kind} ${e.name} (${e.scope}${e.trusted ? "" : ", not trusted"})`;
-  const gone = change.kind === "removed" || change.kind === "allowed" || change.kind === "blocked";
+  const gone = change.kind !== "new" && change.kind !== "changed";
   const caps = gone ? "" : `: ${e.caps.length ? e.caps.join(", ") : "nothing found"}`;
   const why  = gone ? "" : e.reasons.length ? ` (${e.reasons.map((r) => r.why).join("; ")})` : "";
   const note = e.note ? ` [${e.note}]` : "";
 
   const scan =
-    change.kind === "removed" || !e.findings?.length
+    change.kind === "removed" || change.kind === "deleted" || !e.findings?.length
       ? ""
       : ` ${e.status === "flagged" ? "FLAGGED" : e.status === "allowed" ? "ALLOWED" : "WARNINGS"}: ${e.findings
           .slice(0, 5)
@@ -863,7 +884,10 @@ export class CapabilityRegistry {
     const changes: CapabilityChange[] = [];
     const next: CapabilityEntry[]     = [];
     const allowed                     = loadAllowed(this.allowedFile()).items;
-    const wasFlagged                  = new Set(this.current.filter((e) => e.status === "flagged").map((e) => e.id));
+
+    // Only items that are used count: an untrusted project's flagged items wait in /capabilities,
+    // and raise the warning once the project is trusted.
+    const wasFlagged = new Set(this.current.filter((e) => e.status === "flagged" && e.trusted).map((e) => e.id));
 
     const keep = (f: Found): void => {
       const id       = entryId(f);
@@ -939,10 +963,12 @@ export class CapabilityRegistry {
         item.findings = [...(item.findings ?? []), ...scan.findings];
         item.hash     = sha(`${item.hash}|${scan.name}@${scan.version}`);
         item.note     = `package ${scan.name}@${scan.version} checked`;
+      } else if (scan?.error) {
+        // A package that could not be checked (offline, npm missing) is blocked until a check works.
+        item.findings = [...(item.findings ?? []), uncheckedFinding(spec.name, scan.error)];
+        item.note     = "its package could not be checked: r in /capabilities checks again";
       } else {
-        item.note = scan?.error
-          ? `its package could not be checked: ${scan.error}`
-          : "its package is checked before it first starts";
+        item.note = "its package is checked before it first starts";
       }
     }
 
@@ -1013,7 +1039,7 @@ export class CapabilityRegistry {
 
     this.current = next;
 
-    const flagged = next.filter((e) => e.status === "flagged" && !wasFlagged.has(e.id));
+    const flagged = next.filter((e) => e.status === "flagged" && e.trusted && !wasFlagged.has(e.id));
 
     if (flagged.length) {
       try {
@@ -1029,9 +1055,22 @@ export class CapabilityRegistry {
   // -------------------------------------------------------------------------------------------
   // The security scan: what is blocked, and the user's review.
 
-  /** Items the scan blocked, project ones included (they are shown even before the project is trusted). */
+  /** Items the scan blocked, an untrusted project's included (/capabilities shows them, greyed). */
   flagged(): CapabilityEntry[] {
     return this.current.filter((e) => e.status === "flagged");
+  }
+
+  /**
+   * Flagged items that would be used: the banner and the warnings count these. An untrusted
+   * project's items are never loaded, so they wait in /capabilities until the project is trusted.
+   */
+  blocking(): CapabilityEntry[] {
+    return this.current.filter((e) => e.status === "flagged" && e.trusted);
+  }
+
+  /** An untrusted project's flagged items: the warning when the user trusts it. */
+  projectFlagged(): CapabilityEntry[] {
+    return this.current.filter((e) => e.status === "flagged" && e.scope === "project");
   }
 
   /** Why an entry is blocked, in one line naming the file and the first high finding. */
@@ -1116,7 +1155,8 @@ export class CapabilityRegistry {
   allow(id: string): CapabilityEntry | undefined {
     const e = this.current.find((x) => x.id === id);
 
-    if (!e || !isFlagged(e.findings)) {
+    // A package that could not be checked is not allowed blind: it needs a check that works.
+    if (!e || !isFlagged(e.findings) || needsCheck(e)) {
       return undefined;
     }
 
@@ -1173,6 +1213,51 @@ export class CapabilityRegistry {
       s.items[id] = { ...s.items[id]!, review: e.review };
       this.write(file, s, [], true);
     }
+  }
+
+  /**
+   * What deleting an item would remove (shown in full before the user says yes), or why it can't
+   * be deleted. An MCP tool is deleted through its server.
+   */
+  deletePlan(id: string): DeletePlan | { error: string } {
+    const e = this.current.find((x) => x.id === id);
+
+    return e ? deletePlan(e, this.deleteContext()) : { error: "It is no longer in the registry" };
+  }
+
+  /**
+   * Delete an item the user reviewed, if it is still exactly what `plan` showed, then scan again.
+   * Written to the log as deleted. Returns what was done.
+   */
+  async deleteItem(id: string, plan: DeletePlan): Promise<string> {
+    const e = this.current.find((x) => x.id === id);
+
+    if (!e) {
+      throw new Error("It is no longer in the registry");
+    }
+
+    const done = deleteItem(e, plan, this.deleteContext());
+
+    const target =
+      e.kind === "mcp-tool"
+        ? this.current.find((x) => x.id === `${e.owner}:mcp:${e.scope}:${e.name.split("/")[0]}`)
+        : e;
+
+    if (target && target.scope !== "builtin") {
+      const file = this.fileFor(target.scope);
+      const s    = loadStore(file);
+
+      delete s.items[target.id];
+      this.write(file, s, [{ kind: "deleted", entry: target }], true);
+    }
+
+    await this.refresh();
+
+    return done;
+  }
+
+  private deleteContext() {
+    return { paths: this.paths, home: this.opts.home ?? homedir(), entries: this.current };
   }
 
   private saveAllowed(file: string, a: AllowedFile): void {
@@ -1294,9 +1379,10 @@ export class CapabilityRegistry {
    * Check the npm packages of the MCP servers started with npx, before they first start and after
    * a version change (a server without a version is looked up again after a day). Downloads with
    * `npm pack`, runs nothing. Only trusted servers (an untrusted project's are never started).
-   * `only` limits it to these server names.
+   * `only` limits it to these server names; `force` checks again at once those that could not be
+   * checked (r in /capabilities).
    */
-  async scanPackages(only?: string[]): Promise<void> {
+  async scanPackages(only?: string[], force = false): Promise<void> {
     await this.running?.catch(() => undefined);
 
     const { servers } = inventory(this.paths, this.opts);
@@ -1318,7 +1404,7 @@ export class CapabilityRegistry {
 
       const stale =
         !scan ||
-        (scan.error && now - scan.scannedAt > RETRY_TTL) ||
+        (scan.error && (force || now - scan.scannedAt > RETRY_TTL)) ||
         (!exactVersion(spec.version) && now - (s.latest?.[spec.name]?.checkedAt ?? 0) > LATEST_TTL);
 
       if (stale) {
@@ -1377,8 +1463,11 @@ export class CapabilityRegistry {
   /**
    * The MCP servers whose tools are not known for their current definition: trusted ones only
    * (an untrusted project's servers are never started), and none the security scan flagged.
+   * `retry` adds those whose last listing failed.
    */
-  unlistedServers(): Array<{ name: string; def: McpServerDef; owner: ItemOwner; scope: "global" | "project" }> {
+  unlistedServers(
+    retry = false,
+  ): Array<{ name: string; def: McpServerDef; owner: ItemOwner; scope: "global" | "project" }> {
     const { servers } = inventory(this.paths, this.opts);
     const out: Array<{ name: string; def: McpServerDef; owner: ItemOwner; scope: "global" | "project" }> = [];
 
@@ -1389,7 +1478,7 @@ export class CapabilityRegistry {
         src.trusted &&
         !(src.def as { disabled?: boolean }).disabled &&
         this.current.find((e) => e.id === id)?.status !== "flagged" &&
-        (!cache || cache.defHash !== mcpDefHash(src.def))
+        (!cache || cache.defHash !== mcpDefHash(src.def) || (retry && cache.error))
       ) {
         out.push({ name: id.split(":").slice(3).join(":"), def: src.def, owner: src.owner, scope: src.scope });
       }
@@ -1401,10 +1490,10 @@ export class CapabilityRegistry {
   /**
    * List the tools of every server not listed yet (in the background, at start and after a
    * change). `list` starts one server and lists its tools; it is given by the caller so this file
-   * does not start programs itself.
+   * does not start programs itself. `retry` lists again the servers whose last listing failed.
    */
-  async scanMcp(list: (def: McpServerDef) => Promise<McpToolInfo[]>): Promise<void> {
-    for (const s of this.unlistedServers()) {
+  async scanMcp(list: (def: McpServerDef) => Promise<McpToolInfo[]>, retry = false): Promise<void> {
+    for (const s of this.unlistedServers(retry)) {
       let tools: McpToolInfo[] | { error: string };
 
       try {

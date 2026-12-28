@@ -31,6 +31,16 @@ import { WelcomeView } from "./WelcomeView";
 import { markWelcomeSeen } from "./welcome-state";
 import type { KeyPlace } from "../commands/keys";
 import { ContextView, contextLines, contextRows } from "./ContextView";
+import {
+  CAP_FILTERS,
+  CapabilitiesView,
+  capabilityDetailLines,
+  capabilityItems,
+  capabilityPageRows,
+  capabilityRows,
+  deleteConfirmLines,
+  detailActions,
+} from "./CapabilitiesView";
 import { ManagerView, managerRows } from "./Manager";
 import { WorkspacesView } from "./Workspaces";
 import { confirmDelete, confirmRemove, notifyResult, workspaceEditor } from "../commands/workspace";
@@ -41,7 +51,8 @@ import { theme, contextChip } from "./theme";
 import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 import { topicOffer } from "../commands/handoff";
 import type { AgentRuntime } from "../core/agent-runtime";
-import { flaggedReport, type CapabilityEntry } from "../registry/capabilities";
+import { flaggedReport, needsCheck, type CapabilityEntry } from "../registry/capabilities";
+import { confirmWizard } from "../commands/wizards";
 import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
 import { resolveProviderRef, signsIn } from "../registry/providers";
@@ -498,18 +509,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
 
   activeRef.current = activeAgent;
 
-  // Items the security scan blocked stay in a banner until they are reviewed.
-  const flagged = manager.capabilities.flagged();
-
-  const showFlagged = () => {
-    const report = flaggedReport(manager.capabilities.flagged());
-
-    if (activeAgent) {
-      activeAgent.system(report);
-    } else {
-      notify(report.split("\n")[0]!, "warn");
-    }
-  };
+  // Items the security scan blocked stay in a banner until they are reviewed. An untrusted
+  // project's items are never loaded: they wait in /capabilities until the project is trusted.
+  const flagged     = manager.capabilities.blocking();
+  const showFlagged = () => setView({ kind: "capabilities", filter: "flagged" });
 
   // ── Wizard helpers ──────────────────────────────────────────────────
   const wizardStep = (w: WizardState) => {
@@ -660,10 +663,25 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     view.kind === "workspaces" ||
     view.kind === "sandbox" ||
     view.kind === "context" ||
+    view.kind === "capabilities" ||
     view.kind === "text";
 
+  // /capabilities: the list on screen, and the entry whose details are open (gone once deleted).
+  const capEntries = view.kind === "capabilities" ? manager.capabilities.entries() : [];
+  const capItems   = view.kind === "capabilities" ? capabilityItems(capabilityRows(capEntries, view.filter)) : [];
+
+  const capDetail =
+    view.kind === "capabilities" && view.detail ? capEntries.find((e) => e.id === view.detail) : undefined;
+
+  const capConfirm = view.kind === "capabilities" ? view.confirm : undefined;
+
   /** Pages read from the top, where the arrows scroll instead of selecting a row. */
-  const textPage = view.kind === "text" || view.kind === "context" || view.kind === "keys" || view.kind === "help";
+  const textPage =
+    view.kind === "text" ||
+    view.kind === "context" ||
+    view.kind === "keys" ||
+    view.kind === "help" ||
+    Boolean(capDetail || capConfirm);
 
   // The rail is where agents are picked: it opens by itself once there are agents; Ctrl+B gives it the keys or hides it.
   const railFits  = columns - RAIL_WIDTH >= 60;
@@ -755,7 +773,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         ? dRows.length
         : view.kind === "workspaces"
           ? wsRows.length
-          : mRows.length;
+          : view.kind === "capabilities"
+            ? capItems.length
+            : mRows.length;
 
   const runCmd = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
 
@@ -1062,6 +1082,139 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     setRailFocus(false);
   };
 
+  // ── /capabilities: the list, the details and their review, the delete page ──
+  const rescanCapabilities = () => {
+    if (!manager.capabilityScans) {
+      return notify("The security scan is off in this session", "warn");
+    }
+
+    notify("Scanning tools, skills, plugins, MCP servers and packages…");
+
+    void manager.scanCapabilities(true).then(
+      () => {
+        const n = manager.capabilities.blocking().length;
+
+        notify(
+          n ? `Scan done: ${n === 1 ? "1 item" : `${n} items`} blocked` : "Scan done: nothing blocked",
+          n ? "warn" : "ok",
+        );
+      },
+      (e: Error) => notify(e.message, "error"),
+    );
+  };
+
+  const capabilitiesKey = (v: Extract<View, { kind: "capabilities" }>, input: string, key: Key) => {
+    const reg = manager.capabilities;
+
+    const list = () => {
+      setScroll(0);
+      setViewState({ kind: "capabilities", filter: v.filter });
+    };
+
+    if (capConfirm) {
+      if (input === "y") {
+        const plan = capConfirm;
+
+        list();
+
+        return void reg.deleteItem(plan.id, plan).then(
+          (msg) => {
+            reload();
+            notify(msg, "ok");
+          },
+          (e: Error) => notify(e.message, "error"),
+        );
+      }
+
+      if (input === "n") {
+        setScroll(0);
+        notify("Kept", "info");
+
+        return setViewState(capDetail ? { ...v, confirm: undefined } : { kind: "capabilities", filter: v.filter });
+      }
+
+      return;
+    }
+
+    if (capDetail) {
+      const e    = capDetail;
+      const can  = new Set(detailActions(e).map((a) => a.key));
+      const what = cleanLabel(`${e.owner} ${e.kind} ${e.name}`);
+
+      if (input === "a" && can.has("a")) {
+        return ui.startWizard(
+          confirmWizard(
+            "Allow",
+            `Allow this exact version of ${what}? It loads although the scan flagged it; any change to it blocks it again`,
+            () => {
+              if (!reg.allow(e.id)) {
+                return needsCheck(e)
+                  ? "Its package needs a check first (r)"
+                  : "It changed or is gone: nothing was allowed";
+              }
+
+              reload();
+
+              return `Allowed this version of ${what}`;
+            },
+            "Kept blocked",
+          ),
+        );
+      }
+
+      if (input === "k" && can.has("k")) {
+        list();
+
+        return notify(`Kept ${what} blocked`, "info");
+      }
+
+      if (input === "b" && can.has("b")) {
+        reg.revoke(e.id);
+        reload();
+
+        return notify(`${what} is blocked again`, "warn");
+      }
+
+      if (input === "d" && can.has("d")) {
+        const plan = reg.deletePlan(e.id);
+
+        if ("error" in plan) {
+          return notify(plan.error, "error");
+        }
+
+        setScroll(0);
+
+        return setViewState({ ...v, confirm: plan });
+      }
+
+      if (input === "r") {
+        return rescanCapabilities();
+      }
+
+      return;
+    }
+
+    const chip = CAP_FILTERS.find((c) => c.key === input);
+
+    if (chip) {
+      setSelected(0);
+
+      return setViewState({ kind: "capabilities", filter: chip.filter });
+    }
+
+    if (input === "r") {
+      return rescanCapabilities();
+    }
+
+    const e = capItems[Math.min(selected, capItems.length - 1)];
+
+    if (key.return && e) {
+      setScroll(0);
+
+      return setViewState({ ...v, detail: e.id, confirm: undefined });
+    }
+  };
+
   // Keys and mouse share one handler; `clicked` means a button asked for it, so a half-typed line doesn't swallow it.
   // `from`: which part of the screen a click came from. A click in a view never runs a rail action,
   // even while the rail has the keys.
@@ -1248,6 +1401,19 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
 
       if (view.kind === "keys") {
         return toggleKeys();
+      }
+
+      // /capabilities: the delete page goes back to the details, the details to the list.
+      if (view.kind === "capabilities" && (capConfirm || capDetail)) {
+        setScroll(0);
+
+        if (capConfirm) {
+          notify("Kept", "info");
+        }
+
+        return setViewState(
+          capConfirm && capDetail ? { ...view, confirm: undefined } : { kind: "capabilities", filter: view.filter },
+        );
       }
 
       if (textPage) {
@@ -1491,6 +1657,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         }[input];
 
         return cmd ? runCmd(cmd) : undefined;
+      }
+
+      if (view.kind === "capabilities") {
+        return capabilitiesKey(view, input, key);
       }
 
       if (view.kind === "status") {
@@ -1767,7 +1937,13 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       setScroll((s) => Math.max(0, Math.min(scrollLimit(), s + step)));
     } else if (textPage) {
       setScroll((s) => Math.max(0, Math.min(scrollLimit(), s - step)));
-    } else if (view.kind === "status" || view.kind === "manage" || view.kind === "den" || view.kind === "workspaces") {
+    } else if (
+      view.kind === "status" ||
+      view.kind === "manage" ||
+      view.kind === "den" ||
+      view.kind === "workspaces" ||
+      view.kind === "capabilities"
+    ) {
       const count = listCount();
 
       setSelected((s) => Math.max(0, Math.min(count - 1, s + (dir === "up" ? -1 : 1))));
@@ -1844,6 +2020,14 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         contextLines(view.report, contentWidth - 2, { all: view.all }).length -
           contextRows(bodyHeight, contentWidth - 2),
       );
+    }
+
+    if (capConfirm || capDetail) {
+      const lines = capConfirm
+        ? deleteConfirmLines(capConfirm, contentWidth - 2)
+        : capabilityDetailLines(capDetail!, contentWidth - 2);
+
+      return Math.max(0, lines.length - capabilityPageRows(bodyHeight, contentWidth - 2));
     }
 
     return 0;
@@ -1981,6 +2165,24 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       break;
     case "help":
       body = <HelpView width={contentWidth - 2} height={bodyHeight} scroll={scroll} fill={fill} press={press} />;
+      break;
+    case "capabilities":
+      body = (
+        <CapabilitiesView
+          entries={capEntries}
+          filter={view.filter}
+          selected={Math.min(selected, Math.max(0, capItems.length - 1))}
+          detail={capDetail}
+          confirm={capConfirm}
+          scroll={scroll}
+          scanning={manager.scanningCapabilities}
+          width={contentWidth - 2}
+          height={bodyHeight}
+          onSelect={selectRow(capItems.length)}
+          press={press}
+        />
+      );
+
       break;
     case "context":
       body = (

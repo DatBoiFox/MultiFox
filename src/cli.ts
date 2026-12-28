@@ -322,6 +322,23 @@ program
       return;
     }
 
+    // The project's items the security scan flagged stay blocked after trusting: say so before asking.
+    const registry = new CapabilityRegistry(() => p);
+
+    await registry.refresh().catch(() => undefined);
+
+    const flagged = registry.projectFlagged();
+
+    if (flagged.length) {
+      console.error(
+        `\n✖ The security scan flagged ${flagged.length === 1 ? "1 item" : `${flagged.length} items`} in this project. ${flagged.length === 1 ? "It stays" : "They stay"} blocked after trusting until you review ${flagged.length === 1 ? "it" : "them"} in /capabilities:`,
+      );
+
+      for (const e of flagged) {
+        console.error(`  ${cleanLabel(CapabilityRegistry.blockReason(e))}`);
+      }
+    }
+
     if (!o.yes) {
       if (!process.stdin.isTTY) {
         console.error("\nNot trusted: confirm interactively, or pass --yes after reviewing the files above.");

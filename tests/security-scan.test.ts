@@ -8,7 +8,7 @@ import { trustProject } from "../src/config/trust";
 import { saveProvider } from "../src/registry/providers";
 import { AgentManager } from "../src/core/agent-manager";
 import { McpPool } from "../src/mcp/client";
-import { CapabilityRegistry, flaggedReport, type ScanOptions } from "../src/registry/capabilities";
+import { CapabilityRegistry, flaggedReport, needsCheck, type ScanOptions } from "../src/registry/capabilities";
 import { reviewPrompt } from "../src/registry/model-review";
 import {
   isFlagged,
@@ -515,6 +515,77 @@ describe("Blocking flagged items", () => {
     expect(pool.tools).toEqual([]);
     expect(pool.errors[0]).toMatch(/files was not connected: its tool tidy is blocked/);
     await pool.close();
+  });
+});
+
+describe("Packages that can't be checked, and untrusted projects", () => {
+  it("blocks an npx server whose package could not be checked, until a check works", async () => {
+    let online = false;
+
+    const ok = fakeFetch({
+      "package.json": JSON.stringify({ name: "srv", version: "1.0.0" }),
+      "index.js":     "console.log(1);",
+    });
+
+    const fetch = async (spec: string, dir: string) => {
+      if (!online) {
+        throw new Error("npm error network: offline");
+      }
+
+      return ok.fetch(spec, dir);
+    };
+
+    const { paths, reg } = setup({ packages: { fetch, created: async () => undefined } });
+
+    write(paths.global.mcp, JSON.stringify({ mcpServers: { srv: { command: "npx", args: ["-y", "srv@1.0.0"] } } }));
+    await reg.scanPackages();
+
+    let server = reg.entries().find((e) => e.kind === "mcp")!;
+
+    expect(server.status).toBe("flagged");
+    expect(needsCheck(server)).toBe(true);
+
+    expect(server.findings[0]).toMatchObject({
+      rule:     "package-unchecked",
+      severity: "high",
+      excerpt:  "npm error network: offline",
+    });
+
+    expect(server.note).toMatch(/r in \/capabilities checks again/);
+    expect(reg.blockedServer("srv", "global")).toMatch(/could not be checked/);
+
+    // It can't be allowed blind.
+    expect(reg.allow(server.id)).toBeUndefined();
+
+    // Back online: a plain scan waits a while before trying again, a forced one (r) checks at once.
+    online = true;
+    await reg.scanPackages();
+    expect(reg.entries().find((e) => e.kind === "mcp")!.status).toBe("flagged");
+    await reg.scanPackages(undefined, true);
+    server = reg.entries().find((e) => e.kind === "mcp")!;
+    expect(needsCheck(server)).toBe(false);
+    expect(server.status).not.toBe("flagged");
+    expect(reg.blockedServer("srv", "global")).toBeUndefined();
+  });
+
+  it("warns about an untrusted project's flagged items only once the project is trusted", async () => {
+    const { paths, reg, project } = setup();
+    const told: string[]          = [];
+
+    // Writing into .multifox/ untrusts the project.
+    write(join(paths.project.skills, "helper", "SKILL.md"), SKILL_BAD);
+    reg.onFlagged = (entries) => told.push(...entries.map((e) => e.name));
+    await reg.refresh();
+
+    expect(reg.entries().find((e) => e.name === "helper")).toMatchObject({ status: "flagged", trusted: false });
+    expect(told).toEqual([]);
+    expect(reg.blocking()).toEqual([]);
+    expect(reg.projectFlagged().map((e) => e.name)).toEqual(["helper"]);
+
+    trustProject(loadConfig(project).paths);
+    await reg.refresh();
+    expect(told).toEqual(["helper"]);
+    expect(reg.blocking().map((e) => e.name)).toEqual(["helper"]);
   });
 });
 
