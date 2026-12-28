@@ -635,16 +635,48 @@ function uncheckedFinding(pkg: string, error: string): Finding {
   };
 }
 
-/** Everything there is to know about, read from disk now. MCP tools come from the stored lists. */
-function inventory(
+/** The MCP servers of the scan, by entry id, with where each is defined. */
+type ServerMap = Map<string, ServerSource & { def: McpServerDef; id: string }>;
+
+/**
+ * Every MCP server MultiFox, Claude Code and Copilot would start, read from their MCP config files
+ * only (nothing else is read): what the package check and the tool listing need.
+ */
+function mcpServerList(
   paths: MultiFoxPaths,
   o: ScanOptions,
-): { found: Found[]; servers: Map<string, ServerSource & { def: McpServerDef; id: string }> } {
+  trusted = projectTrusted(paths),
+): { items: Found[]; servers: ServerMap } {
+  const home               = o.home ?? homedir();
+  const items: Found[]     = [];
+  const servers: ServerMap = new Map();
+
+  const mcpSources: ServerSource[] = [
+    { owner: "multifox", scope: "global", file: paths.global.mcp, trusted: true },
+    { owner: "multifox", scope: "project", file: paths.project.mcp, trusted },
+    { owner: "claude", scope: "global", file: join(home, ".claude.json"), trusted: true },
+    { owner: "claude", scope: "project", file: join(paths.projectRoot, ".mcp.json"), trusted },
+    { owner: "copilot", scope: "global", file: join(home, ".copilot", "mcp-config.json"), trusted: true },
+  ];
+
+  for (const src of mcpSources) {
+    for (const [name, def] of Object.entries(mcpServersIn(src.file))) {
+      const item = mcpServerItem(name, def, src, src.file);
+
+      items.push(item);
+      servers.set(entryId(item), { ...src, def, id: entryId(item) });
+    }
+  }
+
+  return { items, servers };
+}
+
+/** Everything there is to know about, read from disk now. MCP tools come from the stored lists. */
+function inventory(paths: MultiFoxPaths, o: ScanOptions): { found: Found[]; servers: ServerMap } {
   const home           = o.home ?? homedir();
   const trusted        = projectTrusted(paths);
   const root           = paths.projectRoot;
   const found: Found[] = [...builtinEntries(), ...multifoxTools(paths, trusted), ...multifoxSkills(paths, trusted)];
-  const servers        = new Map<string, ServerSource & { def: McpServerDef; id: string }>();
 
   for (const [scope, dir] of [
     ["global", paths.global.agents],
@@ -655,22 +687,9 @@ function inventory(
     );
   }
 
-  const mcpSources: ServerSource[] = [
-    { owner: "multifox", scope: "global", file: paths.global.mcp, trusted: true },
-    { owner: "multifox", scope: "project", file: paths.project.mcp, trusted },
-    { owner: "claude", scope: "global", file: join(home, ".claude.json"), trusted: true },
-    { owner: "claude", scope: "project", file: join(root, ".mcp.json"), trusted },
-    { owner: "copilot", scope: "global", file: join(home, ".copilot", "mcp-config.json"), trusted: true },
-  ];
+  const { items, servers } = mcpServerList(paths, o, trusted);
 
-  for (const src of mcpSources) {
-    for (const [name, def] of Object.entries(mcpServersIn(src.file))) {
-      const item = mcpServerItem(name, def, src, src.file);
-
-      found.push(item);
-      servers.set(entryId(item), { ...src, def, id: entryId(item) });
-    }
-  }
+  found.push(...items);
 
   // Claude Code: the user's own items, and the project's once it is trusted (Claude loads them then).
   const claudeHome = join(home, ".claude");
@@ -1430,10 +1449,11 @@ export class CapabilityRegistry {
       return;
     }
 
-    const { servers } = inventory(this.paths, this.opts);
+    const { servers } = mcpServerList(this.paths, this.opts);
     const file        = this.globalFile();
     const now         = Date.now();
     const todo        = new Map<string, { name: string; version?: string }>();
+    const stored      = loadStore(file);
 
     for (const [id, src] of servers) {
       const name = id.split(":").slice(3).join(":");
@@ -1443,14 +1463,13 @@ export class CapabilityRegistry {
         continue;
       }
 
-      const s    = loadStore(file);
-      const ver  = spec.version ?? s.latest?.[spec.name]?.version;
-      const scan = ver ? s.packages?.[`${spec.name}@${ver}`] : undefined;
+      const ver  = spec.version ?? stored.latest?.[spec.name]?.version;
+      const scan = ver ? stored.packages?.[`${spec.name}@${ver}`] : undefined;
 
       const stale =
         !scan ||
         (scan.error && (force || now - scan.scannedAt > RETRY_TTL)) ||
-        (!exactVersion(spec.version) && now - (s.latest?.[spec.name]?.checkedAt ?? 0) > LATEST_TTL);
+        (!exactVersion(spec.version) && now - (stored.latest?.[spec.name]?.checkedAt ?? 0) > LATEST_TTL);
 
       if (stale) {
         todo.set(`${spec.name}@${spec.version ?? ""}`, spec);
@@ -1513,7 +1532,7 @@ export class CapabilityRegistry {
   unlistedServers(
     retry = false,
   ): Array<{ name: string; def: McpServerDef; owner: ItemOwner; scope: "global" | "project" }> {
-    const { servers } = inventory(this.paths, this.opts);
+    const { servers } = mcpServerList(this.paths, this.opts);
     const out: Array<{ name: string; def: McpServerDef; owner: ItemOwner; scope: "global" | "project" }> = [];
 
     for (const [id, src] of servers) {
