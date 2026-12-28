@@ -91,6 +91,7 @@ Every agent has `spawn_agent(agent, task)`. It runs a defined agent on one task 
 - Servers in the project's `.multifox/mcp.json` only load once the project is trusted (`/trust`). Until then they are listed as hidden under `/mcp` and in `multifox mcp list`.
 - An invalid entry is skipped and reported; the other servers still load. A server that cannot connect shows a warning in the agent's transcript (BYOM providers; Claude and Copilot report their own MCP errors).
 - `/mcp disable <name>` keeps a server in the file but stops agents from getting it.
+- Every server, its tools, and the package of a server started with `npx` are scanned for malicious code before the server first starts. A flagged server is not started until you review it in `/capabilities`. The same goes for skills, agents and custom tools. See [capabilities and the security scan](capabilities-and-security-scan.md).
 
 ## Teams
 

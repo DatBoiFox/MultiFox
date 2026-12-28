@@ -17,10 +17,52 @@ version you used.
 MultiFox runs AI agents that can read and write files and execute shell commands on your machine.
 Its safeguards are described in the README under "Security model": project trust and the trust
 review, protected config paths, workspace scope, web approval, delegation limits, the allowlisted child
-environment, secret references and terminal output sanitizing. Reports of ways to bypass those
-safeguards are especially welcome. Examples include an agent that edits `.multifox/`, `.git/` or
-Claude/Copilot settings, a read or web request that skips approval, untrusted project files that take
-effect before `/trust`, or a credential that reaches an agent's shell or an MCP server.
+environment, secret references and terminal output sanitizing. The approvals for outside deletes,
+installs and addresses that aren't https, and the security scan of tools, skills, plugins and MCP
+servers, are described below. Reports of ways to bypass those safeguards are especially welcome.
+Examples include:
+
+- an agent that edits `.multifox/`, `.git/` or Claude/Copilot settings;
+- a read or web request that skips approval;
+- untrusted project files that take effect before `/trust`;
+- a credential that reaches an agent's shell or an MCP server;
+- a delete outside the project, an install or an `http://` download that runs without being asked;
+- a flagged item that loads while `security.scan` is `block`;
+- a project or agent file that changes a `security` setting.
+
+## Deletes, installs, insecure addresses and the security scan
+
+Everything here is on by default. The `security` block in the global config can turn parts of it
+down. So can the one-run flags `--no-security-scan` and `--no-install-approval`. A project config,
+agent, mode or workflow can't, and `--yolo` doesn't change any of it. Whenever a protection is off,
+the footer, `/context`, `multifox status` and headless runs say so. See
+[docs/guides/capabilities-and-security-scan.md](docs/guides/capabilities-and-security-scan.md) for the
+details.
+
+- **Deletes outside the project.** "The project" is the project folder plus every working folder you
+  added. A delete anywhere else is asked in every mode, for helpers and subagents too, with no
+  "always", and the approval box lists the files that would go. A delete whose path is only known
+  when the command runs counts as outside. Headless runs refuse it.
+- **Installs, downloads and clones** an agent runs are asked in every mode, with no "always", and
+  what they added is scanned right after.
+- **Addresses that aren't https** (`http://`, `ftp://`, `git://` and similar), and options that turn
+  certificate checks off, are asked in every mode, with no "always". Local addresses don't count.
+- **A shell command that runs `multifox config`** is asked in every mode, so an agent can't turn a
+  protection off.
+- **The security scan.** Every tool, MCP server and MCP tool, skill, agent, hook and plugin of
+  MultiFox, Claude Code and Copilot is listed with what it can do (read, write, delete, run programs,
+  use the network). Each one is scanned for malicious code when it appears and whenever it changes.
+  So is the package of an MCP server started with `npx`: it is downloaded into a quarantine folder
+  with `npm pack`, without running anything. A high finding blocks the item until you review it in
+  `/capabilities`:
+  - the item is not loaded, and an MCP server is not started;
+  - a Claude or Copilot agent does not start while one of its items is flagged.
+
+  A package that can't be checked is blocked until it can be. Allowing an item allows that exact
+  version: a change is scanned and blocked again. A model may give a second opinion on a flagged
+  item, but only you can clear the flag.
+
+
 
 ## Sandbox threat model
 
@@ -122,6 +164,18 @@ These are design limits, not vulnerabilities. They are listed so you can decide 
   a protected name, names split by quotes such as `.gi''t`). It does not run or parse the command: a
   path built at run time (`cd $(…)`, a variable), or a script or program that opens files on its own, is
   not seen. Once you approve a command, it can reach any file you can.
+- **The security scan reads text.** It looks for the common tricks of malicious agent skills: download
+  and run, reading keys and sending them out, persistence, hidden code and prompt injection. A careful
+  attacker can write around any pattern, so a clean scan is no proof that an item is safe. Medium
+  findings (install scripts, injection-like words in code comments) are shown and logged but don't
+  block, because honest tools use them too. A model review can be fooled by the text it reads, which is
+  why it never clears a flag. A package's install scripts that already ran are reported after the
+  install, not undone.
+- **The delete, install and https checks read text too.** A path or address a command builds at run
+  time, or a script or program that deletes, downloads or connects on its own, is not seen. Deletes
+  inside the project follow the permission mode: in `yolo` they run without asking.
+- **Redirects and provider fetches.** Claude Code and Copilot follow redirects by their own rules. MCP
+  servers make their own requests. An https address that redirects to http is not seen by MultiFox.
 - **Claude Code keeps its own login.** The Claude Code process needs its `ANTHROPIC_*` / `CLAUDE_*`
   credentials (and AWS or Google ones for Bedrock or Vertex) to sign in, so its Bash tool can see them.
   Other credentials are scrubbed. Prefer `claude login` (an OAuth session) over an API key in the

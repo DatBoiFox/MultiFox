@@ -16,6 +16,18 @@ Project config from a repository that ships its own `.multifox/` is untrusted un
 
 Agents may not change MultiFox, Claude or Copilot configuration (`.multifox/`, `.claude/`, `~/.multifox/`, `~/.claude/`, `~/.config/github-copilot/`) or `.git/`, in any mode, because a planted tool, hook or setting would run code the next time it loads. Make those edits yourself. Agent state in `.multifox/state/` and `.multifox/worktrees/` is not affected.
 
+## Why was a skill, tool or MCP server blocked?
+
+The security scan found something that looks malicious in it, such as a download that runs at once, reading keys and sending them out, or hidden instructions. Open `/capabilities` (the banner's Details does the same) and press `Enter` on the item to see each finding with its file and line. If you trust it, `a` allows that exact version; `d` deletes it. A Claude or Copilot agent doesn't start while one of its own items is flagged. An `npx` MCP server whose package couldn't be checked (offline, npm missing) stays blocked until a check works: press `r` to try again. See [capabilities and the security scan](capabilities-and-security-scan.md).
+
+## Why does yolo still ask?
+
+Some things are asked in every mode: anything outside the working folders (deletes list the files that would go), installs, downloads and clones, addresses that aren't https, and a shell command that runs `multifox config`. You can turn install approval and the https check off in your global config (`p` in `/capabilities`, or `--no-install-approval` for one run). Outside deletes are always asked.
+
+## Can I turn the security scan off?
+
+Yes, in your own global config only. Press `p` in `/capabilities`, or set `security.scan` in `~/.multifox/config.yaml`: `warn` loads flagged items with a warning, and `off` scans nothing. `--no-security-scan` does the same for one run. A project's config can't change it. While a protection is off, the footer shows `security: …`.
+
 ## Why does `/new` keep `--something` in my message?
 
 Flags count only before the message: `/new coder --worktree fix the tests` sets `--worktree`, while `/new coder add a --dry-run option` sends the whole sentence. A lone `--` ends the flags explicitly. `/delegate` works the same way.

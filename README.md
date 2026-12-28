@@ -270,7 +270,7 @@ multifox mcp add github -e 'GITHUB_TOKEN=${env:GITHUB_TOKEN}' -- npx -y @modelco
 multifox mcp add docs https://example.com/mcp
 ```
 
-Skills are added to the agent's system prompt. MCP servers are passed straight to Claude and Copilot; MultiFox connects to them itself for BYOM agents. A token you give an MCP server with `-e` (or in `/mcp add`) is saved in the keychain and the file gets a `${secret:mcp:…}` reference, so `.multifox/mcp.json` stays safe to commit.
+Skills are added to the agent's system prompt. MCP servers are passed straight to Claude and Copilot; MultiFox connects to them itself for BYOM agents. A token you give an MCP server with `-e` (or in `/mcp add`) is saved in the keychain and the file gets a `${secret:mcp:…}` reference, so `.multifox/mcp.json` stays safe to commit. Skills, tools and MCP servers, MultiFox's and those Claude Code and Copilot load, are scanned for malicious code before they are used. `/capabilities` shows what each one can do and what the scan found.
 
 ### Working folders (workspaces)
 
@@ -330,9 +330,17 @@ The `sandbox: running` badge in the status line opens the panel, and agents in t
 The permission mode decides which tool calls run without asking:
 - `ask`: reads inside the working folders run automatically; edits, shell commands and web access ask first.
 - `auto-edits`: edits inside the working folders also run automatically.
-- `yolo`: everything runs, except anything outside the working folders and the protected paths described under [Security model](#security-model).
+- `yolo`: everything runs, except anything outside the working folders, the protected paths described under [Security model](#security-model), and the installs, downloads and insecure addresses listed below.
 
 Whatever the mode, anything that reaches outside the working folders asks every time and is only done if you allow it: reading, writing, deleting, listing or searching files there, a shell command that names such a path (`/tmp/x`, `C:\x`, `C:Users\x`, `../other`, `~/x`, `$HOME`, `%APPDATA%`, `@/etc/x`, `-T/etc/x`, a bare `cd`), and path arguments of MCP or custom tools. Shell commands are read as text, so this is best effort: a path a command builds at run time is not seen. "Always" is not offered for these calls.
+
+These are asked in every mode too, with no "always":
+- **A delete outside the working folders.** The approval box lists the files and folders that would go (`rm`, `Remove-Item`, `git clean`, `find -delete`, inline Python or Node, and the like). A delete whose path is only known at run time counts as outside.
+- **An install, download or clone** (`npm install`, `pip install`, `npx` of a package that isn't installed, `curl -o`, `git clone`, adding a plugin or MCP server). What it added is scanned right after.
+- **An address that isn't https** (`http://`, `ftp://`, `git://`), or an option that turns certificate checks off. `localhost` and other local addresses don't count.
+- **A shell command that runs `multifox config`.**
+
+The approval box also warns when a tool can delete files. See [docs/guides/capabilities-and-security-scan.md](docs/guides/capabilities-and-security-scan.md).
 
 `tools.allow` and `tools.deny` on an agent take precedence over the mode. `tools.allow` only limits which tools the agent has: the ones it lists still ask (or not) according to the permission level. The categories `read`, `edit`, `bash` and `web` work there too. Web tools can reach the hosts in `web.allowDomains` (and their subdomains) without asking. In headless `multifox run`, anything that would ask is denied unless you pass `--auto-edits` or `--yolo`.
 
@@ -362,7 +370,9 @@ Answering an approval with "always" covers only that kind of call: a shell comma
   - Login tokens (`/login`) go to the OS keychain, or to an encrypted file with a random owner-only key if the keychain is unavailable. See [SECURITY.md](SECURITY.md) for limits.
 - **Terminal output.** Agent and tool output is stripped of escape sequences (except foreground colours: never backgrounds or the "concealed" style) before display, so a model cannot set your clipboard, plant links or move the cursor, and hiding text is much harder (a foreground colour that happens to match your terminal's background cannot be detected). The same goes for messages, task titles and progress notes agents write, approval prompts, diffs and drafts, `multifox status`, and names and errors from provider endpoints. This also applies in headless runs.
 - **Approval prompts.** The approval box shows the whole command (up to four lines, then how many characters are left), and a key typed or a click made in the moment a request appears does not answer it.
-- **Approvals.** See [Permissions](#permissions). Headless runs deny anything that would ask.
+- **Approvals.** See [Permissions](#permissions). Headless runs deny anything that would ask. Deletes outside the working folders, installs, downloads, clones and addresses that aren't https are asked in every mode, `yolo` included.
+- **Security scan.** MultiFox lists every tool, MCP server, skill, agent, hook and plugin that MultiFox, Claude Code or Copilot can use, with what each can do (read, write, delete, run programs, use the network). It scans each one for malicious code (download and run, reading secrets and sending them out, persistence, hidden code, prompt injection) when it appears and whenever it changes. The package of an `npx` MCP server is downloaded and scanned before its first start, without running anything. A flagged item is blocked until you review it in `/capabilities`: it isn't loaded, its MCP server isn't started, and a Claude or Copilot agent won't start while one of its own items is flagged. A model may give a second opinion, but only you can clear a flag. The scan reads text, so a clean result is no proof (see [SECURITY.md](SECURITY.md)).
+- **Security settings.** All of the above is on by default. `p` in `/capabilities` (or `security:` in `~/.multifox/config.yaml`) can turn parts of it down: `scan: warn` loads flagged items with a warning, and `askInstalls: false` stops asking before installs. Turning a protection down asks first. These settings are read from the global config only: a project or agent can't change them, and `--yolo` leaves them as they are. The one-run flags are `--no-security-scan` and `--no-install-approval`. When something is off, the footer shows `security: …`.
 - **Sandbox (optional).** With [sandbox mode](#sandbox) on, agent tools and the Claude/Copilot runtimes run in a microVM that mounts only the workspaces: read-only folders are enforced by the VM, also for shell commands, and `.git/hooks`, `.git/config`, the `core.hooksPath` folder, `.claude`, `.multifox` and `.github/workflows` stay read-only inside it. The rest of `.git` must stay writable for git to work, so this part is best effort: while the sandbox runs, MultiFox removes a planted `.git/commondir` and warns about a repository created inside the sandbox. A failed start never falls back to the host silently, and `sandbox.required` (global config only) refuses to run agents without it. See [SECURITY.md](SECURITY.md) for what it does and does not protect.
 
 ## Headless / scripting

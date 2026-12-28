@@ -40,4 +40,5 @@ Text without a leading `/` goes to the agent in the current window. Sign in with
 - [Agents and skills](agents-and-skills.md): define your own agents and skills.
 - [Modes](modes.md): plan, build, review and your own modes.
 - [Recipes](recipes.md): common setups, such as a security review after coding.
+- [Capabilities and the security scan](capabilities-and-security-scan.md): what your tools can do, what is always asked, and the security settings.
 - Reference: [commands](../reference/commands.md), [config](../reference/config.md), [tools](../reference/tools.md).
