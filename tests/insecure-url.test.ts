@@ -222,8 +222,12 @@ describe("Approving an address without https", () => {
     });
   }
 
-  /** Counts as a fetch from a plain address, but the program is missing: nothing goes out. */
-  const fetch = "./missing/curl http://example.com";
+  /**
+   * Counts as a fetch from a plain address, but nothing goes out: the shell exits before it, and the
+   * program is missing anyway. The early exit matters: Windows PowerShell can take many seconds to
+   * report a missing program.
+   */
+  const fetch = "exit 0 ; ./missing/curl http://example.com";
 
   it("asks in yolo with no always, every time", async () => {
     const a = await agentRunning(fetch, { times: 2 });
@@ -257,7 +261,7 @@ describe("Approving an address without https", () => {
   });
 
   it("runs https and local addresses without asking in yolo", async () => {
-    const a = await agentRunning("./missing/curl https://example.com ; ./missing/curl http://localhost:3000");
+    const a = await agentRunning("exit 0 ; ./missing/curl https://example.com ; ./missing/curl http://localhost:3000");
     const asked: PendingPermission[] = [];
 
     manager!.on("permission", (p: PendingPermission) => asked.push(p));

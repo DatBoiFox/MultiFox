@@ -316,10 +316,11 @@ describe("Approving an install", () => {
   }
 
   /**
-   * A command that counts as an install but cannot reach the network on any shell: the program is
-   * missing. `setup` (node code) runs first.
+   * A command that counts as an install but never reaches the network: the shell exits before it,
+   * and the program is missing anyway. `setup` (node code) runs first. The early exit matters:
+   * Windows PowerShell can take many seconds to report a missing program.
    */
-  const fakeInstall = (setup = "0") => `node -e "${setup}" ; ./missing/npm install left-pad`;
+  const fakeInstall = (setup = "0") => `node -e "${setup}" ; exit 0 ; ./missing/npm install left-pad`;
 
   /** Node code that leaves a file behind, to tell whether the command ran. */
   const mark = "require('fs').writeFileSync('made.txt', 'x')";
