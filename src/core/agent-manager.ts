@@ -1498,6 +1498,9 @@ ${note}`
         const hits     = insecureIn(toolName, input, { customTools: customNames });
         const insecure = hits.length ? insecureSummary(hits) : undefined;
 
+        // A custom or MCP tool the registry found can delete files says so in the box.
+        const canDelete = this.capabilities.deleteNote(toolName);
+
         const allowed = await this.requestPermission(
           runtime,
           toolName,
@@ -1511,6 +1514,7 @@ ${note}`
             install,
             insecure,
             ...(warnings.length ? { warnings } : {}),
+            ...(canDelete === undefined ? {} : { canDelete }),
           },
         );
 
@@ -2261,16 +2265,17 @@ ${agent.mode.prompt}`
 
           agent.pendingPermission = next
             ? {
-                id:       next.id,
-                toolName: next.toolName,
-                input:    next.input,
-                always:   next.scope?.label,
-                outside:  next.outside,
-                deletes:  next.deletes,
-                install:  next.install,
-                insecure: next.insecure,
-                warnings: next.warnings,
-                since:    Date.now(),
+                id:        next.id,
+                toolName:  next.toolName,
+                input:     next.input,
+                always:    next.scope?.label,
+                outside:   next.outside,
+                deletes:   next.deletes,
+                install:   next.install,
+                insecure:  next.insecure,
+                warnings:  next.warnings,
+                canDelete: next.canDelete,
+                since:     Date.now(),
               }
             : undefined;
 

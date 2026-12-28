@@ -280,6 +280,34 @@ describe("The capability registry", () => {
     expect(reg.unlistedServers().map((s) => s.name)).toEqual(["files"]);
   });
 
+  it("finds a tool by the name each agent calls it, and says why it can delete", async () => {
+    const { reg, paths, project, trust } = setup();
+
+    write(join(project, ".multifox", "tools", "clean.yaml"), "description: Clean\ncommand: rm -rf build\n");
+
+    write(
+      paths.global.mcp,
+      JSON.stringify({ mcpServers: { "my.files": { command: process.execPath, args: [FILES] } } }),
+    );
+
+    trust();
+    await reg.refresh();
+    await reg.scanMcp((def) => listMcpTools(def, project));
+
+    // BYOM and Copilot call a custom tool by its name, Claude Code through the harness server.
+    expect(reg.lookup("clean")?.name).toBe("clean");
+    expect(reg.lookup("mcp__multifox__clean")?.name).toBe("clean");
+    expect(reg.deleteNote("mcp__multifox__clean")).toMatch(/runs rm/);
+
+    // MultiFox and Claude Code turn other characters into `_`; Copilot sends the name unchanged.
+    expect(reg.lookup("mcp__my_files__tidy")?.name).toBe("my.files/tidy");
+    expect(reg.lookup("mcp__my.files__tidy")?.name).toBe("my.files/tidy");
+    expect(reg.deleteNote("mcp__my.files__tidy")).toBe("the server marks it destructive");
+    expect(reg.deleteNote("mcp__my_files__read_note")).toBeUndefined();
+    expect(reg.deleteNote("mcp__other__tidy")).toBeUndefined();
+    expect(reg.deleteNote("bash")).toBeUndefined();
+  });
+
   it("keeps an MCP server's arguments, env and headers out of the store and the log", async () => {
     const { reg, paths, home } = setup();
 

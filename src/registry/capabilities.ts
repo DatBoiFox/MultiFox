@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
 import type { McpServerDef } from "../config/schema";
 import { projectTrusted } from "../config/trust";
+import { plain } from "../mcp/client";
 import { BUILTIN_SKILLS } from "./builtin-skills";
 import {
   capsOf,
@@ -427,6 +428,21 @@ function mcpServerItem(
   };
 }
 
+/**
+ * The name an agent calls an MCP tool by (`server/tool` → `mcp__server__tool`), in the form MultiFox
+ * and Claude Code give it: other characters become `_`, at most 64 long.
+ */
+function mcpToolName(entryName: string): string {
+  const slash = entryName.indexOf("/");
+
+  return callName(`mcp__${entryName.slice(0, slash)}__${entryName.slice(slash + 1)}`);
+}
+
+/** A tool name as agents send it, made comparable: Copilot sends MCP names unchanged. */
+function callName(name: string): string {
+  return plain(name).slice(0, 64);
+}
+
 /** The hash of what starts an MCP server: a change in it means its tools are listed again. */
 export function mcpDefHash(def: McpServerDef): string {
   const { disabled: _off, ...rest } = def as McpServerDef & { disabled?: boolean };
@@ -786,16 +802,35 @@ export class CapabilityRegistry {
 
   /** The entry for a tool an agent calls: an MCP tool (`mcp__server__tool`), a custom tool, a built-in. */
   lookup(toolName: string): CapabilityEntry | undefined {
-    const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
+    // Claude Code calls MultiFox's own tools through the harness server: `mcp__multifox__<name>`.
+    const name = toolName.startsWith("mcp__multifox__") ? toolName.slice("mcp__multifox__".length) : toolName;
 
-    if (mcp) {
-      return this.current.find((e) => e.kind === "mcp-tool" && e.name === `${mcp[1]}/${mcp[2]}`);
+    if (name.startsWith("mcp__")) {
+      const call = callName(name);
+
+      return this.current.find((e) => e.kind === "mcp-tool" && mcpToolName(e.name) === call);
     }
 
     return (
-      this.current.find((e) => (e.kind === "tool" || e.kind === "script") && e.name === toolName) ??
-      this.current.find((e) => e.kind === "builtin" && e.name === toolName)
+      this.current.find((e) => (e.kind === "tool" || e.kind === "script") && e.name === name) ??
+      this.current.find((e) => e.kind === "builtin" && e.name === name)
     );
+  }
+
+  /**
+   * For the approval box: why a custom tool, script tool or MCP tool can delete files, or nothing.
+   * Built-in tools are left out: their deletes are looked at per call (delete-check.ts).
+   */
+  deleteNote(toolName: string): string | undefined {
+    const entry = this.lookup(toolName);
+
+    if (!entry || entry.kind === "builtin" || !entry.caps.includes("delete")) {
+      return undefined;
+    }
+
+    const reason = entry.reasons.find((r) => r.cap === "delete");
+
+    return reason ? (reason.where ? `${reason.why} at ${reason.where}` : reason.why) : "it is tagged delete";
   }
 
   /**

@@ -251,8 +251,8 @@ export function deleteLines(pending: Pending, cwd: string, room = DELETE_LINES):
 
 /**
  * Why the call is asked every time, above the buttons: it reaches outside the working folders, it
- * installs or downloads something, it reaches an address without https, and what the security
- * scan found in the command.
+ * installs or downloads something, it reaches an address without https, what the security scan
+ * found in the command, and that the tool itself can delete files.
  */
 export function warningLines(pending: Pending): Line[] {
   const lines: Line[] = [];
@@ -280,6 +280,10 @@ export function warningLines(pending: Pending): Line[] {
 
   for (const w of pending.warnings ?? []) {
     lines.push({ text: `✖ security scan: this command ${cleanLabel(w)}`, color: theme.err });
+  }
+
+  if (pending.canDelete !== undefined) {
+    lines.push({ text: `⚠ this tool can delete files (${cleanLabel(pending.canDelete)})`, color: theme.warn });
   }
 
   return lines;

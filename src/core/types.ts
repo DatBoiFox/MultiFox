@@ -17,6 +17,9 @@ export interface ApprovalInfo {
 
   /** What the security scan found in the command (`curl … | sh`), one line each. */
   warnings?: string[];
+
+  /** The tool (custom, script or MCP) can delete files, as the capability registry found: why. */
+  canDelete?: string;
 }
 
 /** Lifecycle state of a running agent. */

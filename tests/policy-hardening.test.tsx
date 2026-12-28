@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { render } from "ink-testing-library";
 import { tempEnv } from "./helpers";
 import { guardAccess } from "../src/providers/access";
@@ -13,9 +13,11 @@ import { globMatches, mentionsProtectedPath } from "../src/core/path-guard";
 import { namesOnly } from "../src/sandbox/backend";
 import { containerUser } from "../src/sandbox/docker";
 import { TextView } from "../src/tui/Panels";
-import { approvalDetail } from "../src/tui/SessionView";
+import { approvalDetail, transcriptRows, warningLines } from "../src/tui/SessionView";
 import type { ProviderContext } from "../src/providers/provider";
 import type { PortableTool } from "../src/core/types";
+
+const FILES = resolve(__dirname, "fixtures/files-mcp-server.mjs");
 
 let env: ReturnType<typeof tempEnv> | undefined;
 
@@ -217,5 +219,79 @@ describe("approval requests", () => {
     expect(manager.resolvePermission(a.id, "yes", a.pendingPermission!.id)).toBe(true);
     expect(await second).toBe(true);
     await manager.shutdown?.();
+  });
+
+  it("says when the tool asked about can delete files", async () => {
+    const { AgentManager } = await import("../src/core/agent-manager");
+    const { loadConfig }   = await import("../src/config/loader");
+    const { trustProject } = await import("../src/config/trust");
+    const { mockAdapter }  = await import("../src/providers/mock");
+
+    env = tempEnv();
+
+    const userHome = join(env.home, "..", "user");
+
+    mkdirSync(join(env.project, ".multifox"), { recursive: true });
+    mkdirSync(userHome, { recursive: true });
+
+    const { config, paths } = loadConfig(env.project, { defaultProvider: "mock" });
+
+    trustProject(paths);
+
+    writeFileSync(
+      paths.global.mcp,
+      JSON.stringify({ mcpServers: { files: { command: process.execPath, args: [FILES] } } }),
+    );
+
+    const manager = new AgentManager(config, paths, env.project, { persist: false, home: userHome });
+
+    manager.capabilityScans = true;
+    await manager.scanCapabilities();
+
+    let ctx: ProviderContext | undefined;
+    const create = mockAdapter.createSession;
+
+    const spy = vi.spyOn(mockAdapter, "createSession").mockImplementation((c) => {
+      ctx = c;
+
+      return create(c);
+    });
+
+    try {
+      const a = await manager.spawn({ name: "a" });
+
+      /** Ask about a tool call, return the delete note the box shows, and answer no. */
+      const ask = async (tool: string, input: unknown) => {
+        const answer = ctx!.requestPermission(tool, input);
+        const note   = a.pendingPermission?.canDelete;
+
+        manager.resolvePermission(a.id, "no", a.pendingPermission!.id);
+        await answer;
+
+        return note;
+      };
+
+      expect(await ask("mcp__files__tidy", {})).toBe("the server marks it destructive");
+      expect(await ask("mcp__files__read_note", { name: "a" })).toBeUndefined();
+
+      // A built-in's deletes are looked at per call, not by what the tool could do.
+      expect(await ask("bash", { command: "ls" })).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+      await manager.shutdown();
+    }
+  });
+
+  it("shows the delete warning in the approval box, which makes room for it", () => {
+    const pending = { id: "p", toolName: "mcp__files__tidy", input: {}, canDelete: "the server marks it destructive" };
+
+    expect(warningLines(pending).map((l) => l.text)).toEqual([
+      "⚠ this tool can delete files (the server marks it destructive)",
+    ]);
+
+    expect(transcriptRows(30, pending, 80)).toBe(transcriptRows(30, { ...pending, canDelete: undefined }, 80) - 1);
+
+    // What the registry read is cleaned before it reaches the terminal.
+    expect(warningLines({ ...pending, canDelete: "runs rm\u001b]52;c;eA==\u0007" })[0]!.text).not.toContain("\u001b");
   });
 });
