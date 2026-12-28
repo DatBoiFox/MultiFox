@@ -171,6 +171,10 @@ export class AgentManager extends EventEmitter {
   capabilityScans = false;
   private capabilityScansRunning = 0;
 
+  /** The scan under way, and whether another was asked for meanwhile (run once it ends). */
+  private capabilityScan?: Promise<void>;
+  private capabilityRescan?: { force: boolean; done: Promise<void> };
+
   /**
    * Asks a model about a flagged item (the TUI sets it; headless runs have no model review). The
    * answer is only shown: it never clears a flag.
@@ -2555,8 +2559,36 @@ ${agent.mode.prompt}`
       return;
     }
 
+    // One scan at a time: calls while one runs (a burst of file changes) share a single rerun,
+    // which starts once the running scan ends; its callers wait for that rerun.
+    if (this.capabilityScan) {
+      const rerun = () => this.scanCapabilities(this.capabilityRescanForce());
+
+      this.capabilityRescan ??= { force: false, done: this.capabilityScan.then(rerun, rerun) };
+      this.capabilityRescan.force ||= force;
+
+      return this.capabilityRescan.done;
+    }
+
+    this.capabilityScan = this.runCapabilityScan(force).finally(() => {
+      this.capabilityScan = undefined;
+    });
+
+    return this.capabilityScan;
+  }
+
+  /** Whether the queued rerun was asked to be forced; the rerun is taken off the queue here. */
+  private capabilityRescanForce(): boolean {
+    const force = Boolean(this.capabilityRescan?.force);
+
+    this.capabilityRescan = undefined;
+
+    return force;
+  }
+
+  private async runCapabilityScan(force: boolean): Promise<void> {
     this.capabilityScansRunning++;
-    this.changed();
+    this.uiChanged();
 
     try {
       await this.capabilities.refresh();
@@ -2577,7 +2609,7 @@ ${agent.mode.prompt}`
       }
     } finally {
       this.capabilityScansRunning--;
-      this.changed();
+      this.uiChanged();
     }
   }
 
@@ -2617,6 +2649,15 @@ ${agent.mode.prompt}`
 
   /** Throttled change notification (~10 fps) so the TUI never re-renders per token. */
   private changed(): void {
+    this.uiChanged();
+    this.scheduleSnapshot();
+  }
+
+  /**
+   * Only the TUI is told (no agent snapshot is written): for changes outside the agents, such as a
+   * capability scan. Writing the snapshot there would wake the config watcher, which scans again.
+   */
+  private uiChanged(): void {
     if (this.changeTimer) {
       return;
     }
@@ -2625,8 +2666,6 @@ ${agent.mode.prompt}`
       this.changeTimer = undefined;
       this.emit("change");
     }, 100);
-
-    this.scheduleSnapshot();
   }
 
   /** Persist agent snapshots (1/s) so `multifox status` in another terminal can see them. */

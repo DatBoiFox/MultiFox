@@ -589,6 +589,25 @@ describe("Packages that can't be checked, and untrusted projects", () => {
   });
 });
 
+describe("Scans in the manager", () => {
+  it("runs one scan at a time, shares one rerun, and writes no agent snapshot", async () => {
+    const { paths, project, userHome } = setup();
+    const loaded                       = loadConfig(project);
+
+    write(join(paths.global.skills, "notes", "SKILL.md"), SKILL_OK);
+    manager                 = new AgentManager(loaded.config, loaded.paths, project, { home: userHome });
+    manager.capabilityScans = true;
+
+    const refresh = vi.spyOn(manager.capabilities, "refresh");
+
+    await Promise.all([manager.scanCapabilities(), manager.scanCapabilities(), manager.scanCapabilities()]);
+
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(existsSync(join(loaded.paths.project.state, "agents.json"))).toBe(false);
+  });
+});
+
 describe("Blocking in the manager", () => {
   async function managerWith(prepare: (paths: ReturnType<typeof setup>["paths"], userHome: string) => void) {
     const { paths, project, userHome } = setup();

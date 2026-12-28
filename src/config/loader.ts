@@ -207,6 +207,15 @@ export function setConfigValue(
 }
 
 /** Emits "change" when any config file in either scope changes (debounced). */
+/**
+ * A file event the config watcher skips: MultiFox's own state, worktrees and logs (the folder
+ * itself too: on Windows writing inside `state` also reports a bare `state`), and temp files.
+ * Without this, writing state wakes the watcher, whose reload scans again and writes state.
+ */
+export function ignoredChange(file: string): boolean {
+  return /^(state|worktrees|logs)([\\/]|$)|state\.json$|\.tmp$/.test(file);
+}
+
 export class ConfigWatcher extends EventEmitter {
   private watchers: FSWatcher[] = [];
   private timer?: NodeJS.Timeout;
@@ -222,7 +231,7 @@ export class ConfigWatcher extends EventEmitter {
       try {
         this.watchers.push(
           watch(dir, { recursive: true }, (_e, file) => {
-            if (file && /state[\\/]|state\.json|worktrees[\\/]/.test(String(file))) {
+            if (file && ignoredChange(String(file))) {
               return;
             }
 

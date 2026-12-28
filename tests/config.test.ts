@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tempEnv } from "./helpers";
-import { loadConfig, initProject, setConfigValue } from "../src/config/loader";
+import { loadConfig, initProject, setConfigValue, ignoredChange } from "../src/config/loader";
 import { resolvePaths } from "../src/config/paths";
 import { trustProject } from "../src/config/trust";
 import { listAgents, saveAgent, removeAgent, getAgent } from "../src/registry/agents";
@@ -139,5 +139,33 @@ describe("registries", () => {
     expect(resolveProviderRef(paths, "lmstudio:llama3")).toMatchObject({ name: "lmstudio", model: "llama3" });
     expect(resolveProviderRef(paths, "openai-compat:lmstudio")?.name).toBe("lmstudio");
     expect(resolveProviderRef(paths, "nope")).toBeUndefined();
+  });
+});
+
+describe("The config watcher", () => {
+  it("skips MultiFox's own state, worktrees, logs and temp files, the folders themselves too", () => {
+    for (const f of [
+      "state",
+      "state\\agents.json",
+      "state/runs/x.json",
+      "worktrees",
+      "worktrees\\a",
+      "logs\\a.log",
+      "x.json.123.tmp",
+      "rail-state.json",
+    ]) {
+      expect(ignoredChange(f), f).toBe(true);
+    }
+
+    for (const f of [
+      "config.yaml",
+      "skills\\a\\SKILL.md",
+      "mcp.json",
+      "statements.yaml",
+      "agents\\state.md",
+      "tools\\logs.ts",
+    ]) {
+      expect(ignoredChange(f), f).toBe(false);
+    }
   });
 });
