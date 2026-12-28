@@ -12,6 +12,7 @@ import {
 } from "../core/workspace";
 import { deleteReachesOutside, findDeletes, type DeleteCall } from "../core/delete-check";
 import { findInstalls, installSummary, nodeBinIn, type InstallCall } from "../core/install-check";
+import { insecureInCommand, insecureSummary, insecureUrl, type InsecureHit } from "../core/insecure-url";
 import { categoryFor, decide, denyReason, pathFromInput, type ToolCategory } from "./policy";
 import type { ProviderContext } from "./provider";
 
@@ -201,6 +202,69 @@ export function installsIn(
   return findInstalls(cmd, { localBin: nodeBinIn(ctx.cwd) });
 }
 
+/** Every string in a tool's input, nested ones too. */
+function stringsOf(v: unknown, out: string[] = [], depth = 0): string[] {
+  if (depth > 6) {
+    return out;
+  }
+
+  if (typeof v === "string") {
+    out.push(v);
+  } else if (Array.isArray(v)) {
+    v.forEach((x) => stringsOf(x, out, depth + 1));
+  } else if (v && typeof v === "object") {
+    Object.values(v).forEach((x) => stringsOf(x, out, depth + 1));
+  }
+
+  return out;
+}
+
+/**
+ * The addresses without https a tool call would reach: a web tool's address, an argument of an MCP
+ * or custom tool that is itself such an address, the network commands of a shell command line (and
+ * the addresses Copilot lists for it), and options that turn certificate checks off. File tools
+ * are not read: a file may mention `http://` without anything being fetched.
+ */
+export function insecureIn(
+  toolName: string,
+  input: unknown,
+  ctx: Pick<AccessContext, "customTools">,
+  cat: ToolCategory = accessCategory(toolName, ctx),
+): InsecureHit[] {
+  const out: InsecureHit[] = [];
+  const cmd                = commandOf(input);
+
+  if (cat === "web" || cat === "other") {
+    for (const s of stringsOf(input)) {
+      const hit = insecureUrl(s);
+
+      if (hit) {
+        out.push(hit);
+      }
+    }
+  }
+
+  if (cmd !== undefined && (cat === "bash" || cat === "other")) {
+    out.push(...insecureInCommand(cmd));
+
+    // Copilot lists the addresses a shell command may reach.
+    const listed = (input as { possibleUrls?: unknown }).possibleUrls;
+
+    for (const u of Array.isArray(listed) ? listed : []) {
+      const url = typeof u === "string" ? u : (u as { url?: unknown } | undefined)?.url;
+      const hit = typeof url === "string" ? insecureUrl(url) : undefined;
+
+      if (hit) {
+        out.push(hit);
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+
+  return out.filter((h) => !seen.has(h.address) && Boolean(seen.add(h.address)));
+}
+
 /**
  * Tighten a policy verdict by where the call reaches, the same way for every provider:
  * - writes to protected paths are refused, whatever the permission level;
@@ -208,8 +272,10 @@ export function installsIn(
  *   command naming such a path) needs approval every time, even in yolo;
  * - writes into a read-only workspace are refused;
  * - shell commands that mention a protected folder or a read-only workspace need approval, even in yolo;
- * - installs, downloads and clones need approval every time, even in yolo.
- * The verdict is never loosened. `outside` and `install` tell the caller not to offer "always".
+ * - installs, downloads and clones need approval every time, even in yolo;
+ * - so does every address without https (a web tool on an allow list included), and every option
+ *   that turns certificate checks off.
+ * The verdict is never loosened. `outside`, `install` and `insecure` tell the caller not to offer "always".
  */
 export function guardAccess(toolName: string, input: unknown, verdict: Verdict, ctx: AccessContext): Guarded {
   if (verdict === "deny") {
@@ -242,12 +308,15 @@ export function guardAccess(toolName: string, input: unknown, verdict: Verdict, 
 
   const installs = shellLike ? installsIn(toolName, input, ctx, cat) : [];
   const install  = installs.length ? installSummary(installs) : undefined;
+  const hits     = insecureIn(toolName, input, ctx, cat);
+  const insecure = hits.length ? insecureSummary(hits) : undefined;
 
-  if (outside !== undefined || install !== undefined) {
+  if (outside !== undefined || install !== undefined || insecure !== undefined) {
     return {
       verdict: "ask",
       ...(outside === undefined ? {} : { outside }),
       ...(install === undefined ? {} : { install }),
+      ...(insecure === undefined ? {} : { insecure }),
     };
   }
 
@@ -277,6 +346,9 @@ export interface Guarded {
 
   /** The call installs, downloads or clones: what, in one line. */
   install?: string;
+
+  /** The call reaches an address without https, or turns certificate checks off: which, in one line. */
+  insecure?: string;
 }
 
 /**

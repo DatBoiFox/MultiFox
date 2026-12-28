@@ -342,7 +342,7 @@ function call(kind: InstallKind, command: string, rest: Word[]): InstallCall {
 }
 
 /** What one command (its words, wrappers like `sudo` already skipped) installs or fetches. */
-function installOf(words: Word[], seg: Segment, opts: InstallOptions, depth: number): InstallCall[] {
+export function installOf(words: Word[], seg: Segment, opts: InstallOptions, depth: number): InstallCall[] {
   const verb = words[0]!.text;
   let key    = verbKey(verb);
   let args   = words.slice(1);

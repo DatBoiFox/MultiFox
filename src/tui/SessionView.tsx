@@ -251,7 +251,8 @@ export function deleteLines(pending: Pending, cwd: string, room = DELETE_LINES):
 
 /**
  * Why the call is asked every time, above the buttons: it reaches outside the working folders, it
- * installs or downloads something, and what the security scan found in the command.
+ * installs or downloads something, it reaches an address without https, and what the security
+ * scan found in the command.
  */
 export function warningLines(pending: Pending): Line[] {
   const lines: Line[] = [];
@@ -266,6 +267,13 @@ export function warningLines(pending: Pending): Line[] {
   if (pending.install !== undefined) {
     lines.push({
       text:  `⚠ installs or downloads: ${cleanLabel(pending.install)}: asked every time`,
+      color: theme.warn,
+    });
+  }
+
+  if (pending.insecure !== undefined) {
+    lines.push({
+      text:  `⚠ not a secure site: ${cleanLabel(pending.insecure)}. The agent is trying to visit or download from it`,
       color: theme.warn,
     });
   }

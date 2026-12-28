@@ -56,9 +56,10 @@ import { buildHandoff, DEFAULT_HANDOFF_CHARS } from "./handoff";
 import { pickTurn, preview } from "./rewind";
 import { MemoryStore, withNotes } from "./memory";
 import { approvalScope, scopeCovers, type ApprovalScope } from "./approval-scope";
-import { commandOf, deletesIn, installsIn, outsideReach, readOnlyReach } from "../providers/access";
+import { commandOf, deletesIn, insecureIn, installsIn, outsideReach, readOnlyReach } from "../providers/access";
 import { deleteReport, listAffected } from "./delete-list";
 import { downloadRunFindings, installSummary } from "./install-check";
+import { insecureSummary } from "./insecure-url";
 import { cleanLabel } from "./sanitize";
 import { resolveWorkDir } from "./workspace";
 import { WorkflowEngine } from "./workflow-engine";
@@ -1493,17 +1494,22 @@ ${note}`
         const command  = install === undefined ? undefined : commandOf(input);
         const warnings = command === undefined ? [] : downloadRunFindings(command).map((w) => w.why);
 
+        // Nor an address without https.
+        const hits     = insecureIn(toolName, input, { customTools: customNames });
+        const insecure = hits.length ? insecureSummary(hits) : undefined;
+
         const allowed = await this.requestPermission(
           runtime,
           toolName,
           input,
-          outside === undefined && !readOnly && install === undefined
+          outside === undefined && !readOnly && install === undefined && insecure === undefined
             ? approvalScope(toolName, input, cwd, { customTools: customNames }, roots.extra)
             : undefined,
           {
             outside,
             deletes,
             install,
+            insecure,
             ...(warnings.length ? { warnings } : {}),
           },
         );
@@ -2262,6 +2268,7 @@ ${agent.mode.prompt}`
                 outside:  next.outside,
                 deletes:  next.deletes,
                 install:  next.install,
+                insecure: next.insecure,
                 warnings: next.warnings,
                 since:    Date.now(),
               }

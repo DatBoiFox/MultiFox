@@ -1768,6 +1768,58 @@ describe("Mouse", () => {
     expect(await second).toBe(true);
   });
 
+  it("warns about an address without https, and answers it by click", async () => {
+    const { lastFrame, stdin, click } = await setup();
+
+    stdin.write("/new mock hi");
+    await wait(30);
+    stdin.write("\r");
+
+    const agent = await vi.waitFor(
+      () => {
+        const a = manager!.find("mock");
+
+        expect(a).toBeDefined();
+
+        return a!;
+      },
+      { timeout: 5000 },
+    );
+
+    await agent.waitForIdle();
+
+    const ask = () =>
+      (
+        manager as unknown as {
+          requestPermission(r: unknown, t: string, i: unknown, s: unknown, info: unknown): Promise<boolean>;
+        }
+      ).requestPermission(agent, "WebFetch", { url: "http://example.com" }, undefined, {
+        insecure: "http://example.com (no https)",
+      });
+
+    const first = ask();
+
+    await see(() => {
+      const screen = strip(lastFrame()!);
+
+      expect(screen).toContain("⚠ not a secure site: http://example.com (no https)");
+      expect(screen).not.toContain("[a] always");
+    });
+
+    await wait(450); // a request can be answered once it has been on screen for a moment
+    await click("[n]", "[y] yes");
+    await see(() => expect(agent.pendingPermission).toBeUndefined());
+    expect(await first).toBe(false);
+
+    const second = ask();
+
+    await see(() => expect(strip(lastFrame()!)).toContain("not a secure site"));
+    await wait(450);
+    await click("[y]", "[n] no");
+    await see(() => expect(agent.pendingPermission).toBeUndefined());
+    expect(await second).toBe(true);
+  });
+
   it("warns about an install and what the scan found in it, and answers it by click", async () => {
     const { lastFrame, stdin, click } = await setup();
 

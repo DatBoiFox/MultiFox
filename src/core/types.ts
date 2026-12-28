@@ -12,6 +12,9 @@ export interface ApprovalInfo {
   /** The call installs, downloads or clones: what, in one line. */
   install?: string;
 
+  /** The call reaches an address without https, or turns certificate checks off: which, in one line. */
+  insecure?: string;
+
   /** What the security scan found in the command (`curl … | sh`), one line each. */
   warnings?: string[];
 }
