@@ -3,6 +3,7 @@ import { resolve, join } from "node:path";
 import YAML from "yaml";
 import { VERSION } from "./version";
 import { loadConfig, initProject, setConfigValue, ConfigWatcher } from "./config/loader";
+import { securityFlagsIn, securityNote, securityOf, securityOverrides } from "./config/security";
 import type { Config } from "./config/schema";
 import { AgentManager } from "./core/agent-manager";
 import { ModelCatalog } from "./core/model-catalog";
@@ -58,6 +59,8 @@ program
   .option("--no-mouse", "keyboard only (keeps the terminal's own click-drag selection)")
   .option("--sandbox", "run agents in the project's sandbox (sbx microVM or Docker container) for this run")
   .option("--no-sandbox", "do not use the sandbox for this run")
+  .option("--no-security-scan", "skip the malware scan of tools, skills, plugins and MCP servers for this run")
+  .option("--no-install-approval", "let agents install, download and clone without asking for this run")
   .option(
     "--add-dir <dir>",
     "another working folder for all agents for this run, e.g. a sibling repo (repeat for more)",
@@ -118,6 +121,13 @@ function overrides(opts: Record<string, unknown>): Partial<Config> {
     o.sandbox = { enabled: opts.sandbox } as Config["sandbox"];
   }
 
+  // One-run switches; deep-merged too, so the other security settings stay.
+  const security = securityOverrides(opts);
+
+  if (security) {
+    o.security = security as Config["security"];
+  }
+
   return o;
 }
 
@@ -164,6 +174,8 @@ program.action(async () => {
 
   let loaded    = loadConfig(dir, overrides(opts));
   const manager = new AgentManager(loaded.config, loaded.paths, dir);
+
+  manager.securityFlags = securityFlagsIn(opts);
 
   addDirs(manager, (line) => manager.notify(line));
 
@@ -389,17 +401,31 @@ program
         allowNoSandbox?: boolean;
       },
     ) => {
-      const { config, paths: p }        = loadConfig(cwd(), overrides(globalOpts()));
-      const manager                     = new AgentManager(config, p, cwd());
-      const permissions: PermissionMode = o.yolo ? "yolo" : o.autoEdits ? "auto-edits" : config.permissions;
+      const { config, paths: p, problems } = loadConfig(cwd(), overrides(globalOpts()));
+      const manager                        = new AgentManager(config, p, cwd());
+      const permissions: PermissionMode    = o.yolo ? "yolo" : o.autoEdits ? "auto-edits" : config.permissions;
+      const securityOff                    = securityNote(securityOf(config));
+
+      manager.securityFlags = securityFlagsIn(globalOpts());
+
+      for (const line of problems ?? []) {
+        console.error(`⚠ ${line}`);
+      }
+
+      // A protection that is off is said at the start of the log.
+      if (securityOff) {
+        console.error(`⚠ ${securityOff}${manager.securityFlags.length ? ` (${manager.securityFlags.join(" ")})` : ""}`);
+      }
 
       addDirs(manager, (line) => console.error(line));
       manager.on("notify", (m: string) => console.error(m));
 
-      // Flagged items are skipped: one error line each (no model review without a TUI).
+      // Flagged items are skipped (or, set to warn, loaded): one line each (no model review without a TUI).
       manager.on("flagged", (entries: CapabilityEntry[]) => {
         for (const e of entries) {
-          console.error(`✖ ${CapabilityRegistry.blockReason(e)}`);
+          const blocked = manager.blocks(e);
+
+          console.error(`${blocked ? "✖" : "⚠"} ${CapabilityRegistry.blockReason(e, blocked)}`);
         }
       });
 
@@ -528,14 +554,15 @@ program
       join(p.project.state, "agents.json"),
     );
 
-    const tasks   = readJson<{ tasks: unknown[] }>(join(p.project.state, "tasks.json"))?.tasks ?? [];
-    const locks   = readJson<unknown[]>(join(p.project.state, "locks.json")) ?? [];
-    const alive   = snap ? pidAlive(snap.pid) : false;
-    const trusted = isTrusted(p);
+    const tasks    = readJson<{ tasks: unknown[] }>(join(p.project.state, "tasks.json"))?.tasks ?? [];
+    const locks    = readJson<unknown[]>(join(p.project.state, "locks.json")) ?? [];
+    const alive    = snap ? pidAlive(snap.pid) : false;
+    const trusted  = isTrusted(p);
+    const security = securityOf(loadConfig(cwd()).config);
 
     if (o.json) {
       return console.log(
-        JSON.stringify({ running: alive, trusted, ...(snap ?? { agents: [] }), tasks, locks }, null, 2),
+        JSON.stringify({ running: alive, trusted, security, ...(snap ?? { agents: [] }), tasks, locks }, null, 2),
       );
     }
 
@@ -543,6 +570,12 @@ program
       console.log(
         "⚠ project config (.multifox/, .claude/settings) is not trusted (run `multifox trust` after reviewing it)\n",
       );
+    }
+
+    const off = securityNote(security);
+
+    if (off) {
+      console.log(`⚠ ${off} (~/.multifox/config.yaml)\n`);
     }
 
     if (!snap || !snap.agents.length) {

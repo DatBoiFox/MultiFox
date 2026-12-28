@@ -291,9 +291,9 @@ Show merged config, or set a value (e.g. /config defaultProvider copilot)
 
 ### /capabilities
 
-`/capabilities [flagged|delete|write|shell|scan]`
+`/capabilities [flagged|delete|write|shell|scan|security]`
 
-What every tool, MCP server, skill, agent, hook and plugin can do, and what the security scan found; review flagged items (allow, keep blocked, delete) Aliases: `/caps`.
+What every tool, MCP server, skill, agent, hook and plugin can do, and what the security scan found; review flagged items (allow, keep blocked, delete); `security` opens the security settings. Aliases: `/caps`.
 
 ### /trust
 

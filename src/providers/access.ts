@@ -31,6 +31,20 @@ export interface AccessContext {
    * its name.
    */
   customTools?: string[];
+
+  /** Ask before installs, downloads and clones (config `security.askInstalls`; default on). */
+  askInstalls?: boolean;
+
+  /** Ask before addresses without https (config `security.askInsecureUrls`; default on). */
+  askInsecureUrls?: boolean;
+}
+
+/**
+ * A shell command that runs MultiFox's own `config` command: it could turn a protection off
+ * (`multifox config set security.scan off --global`), so it is asked even in yolo.
+ */
+export function changesMultiFoxConfig(command: string): boolean {
+  return /\b(?:multifox|mfox)(?:\.cmd|\.js)?\b[^|;&\n]*\bconfig\b/i.test(command.replace(/['"`^\\]/g, ""));
 }
 
 /** The category the access checks use: by origin for custom tools (see categoryFor). */
@@ -274,7 +288,8 @@ export function insecureIn(
  * - shell commands that mention a protected folder or a read-only workspace need approval, even in yolo;
  * - installs, downloads and clones need approval every time, even in yolo;
  * - so does every address without https (a web tool on an allow list included), and every option
- *   that turns certificate checks off.
+ *   that turns certificate checks off (both unless the user's global config turned that off);
+ * - so does a shell command that runs `multifox config`.
  * The verdict is never loosened. `outside`, `install` and `insecure` tell the caller not to offer "always".
  */
 export function guardAccess(toolName: string, input: unknown, verdict: Verdict, ctx: AccessContext): Guarded {
@@ -306,9 +321,9 @@ export function guardAccess(toolName: string, input: unknown, verdict: Verdict, 
     outsideReach(toolName, input, ctx, cat) ??
     (cat === "other" && shellLike ? outsideReach(toolName, input, ctx, "bash") : undefined);
 
-  const installs = shellLike ? installsIn(toolName, input, ctx, cat) : [];
+  const installs = shellLike && ctx.askInstalls !== false ? installsIn(toolName, input, ctx, cat) : [];
   const install  = installs.length ? installSummary(installs) : undefined;
-  const hits     = insecureIn(toolName, input, ctx, cat);
+  const hits     = ctx.askInsecureUrls === false ? [] : insecureIn(toolName, input, ctx, cat);
   const insecure = hits.length ? insecureSummary(hits) : undefined;
 
   if (outside !== undefined || install !== undefined || insecure !== undefined) {
@@ -323,7 +338,7 @@ export function guardAccess(toolName: string, input: unknown, verdict: Verdict, 
   if (shellLike) {
     const cmd = commandOf(input);
 
-    if (verdict === "allow" && cmd && mentionsProtectedPath(cmd)) {
+    if (verdict === "allow" && cmd && (mentionsProtectedPath(cmd) || changesMultiFoxConfig(cmd))) {
       return { verdict: "ask" };
     }
 
@@ -361,10 +376,12 @@ export function gate(
   input: unknown,
 ): Guarded {
   const guarded = guardAccess(name, input, decide(name, ctx.permissions, ctx.toolPolicy, input), {
-    cwd:            ctx.cwd,
-    permissions:    ctx.permissions,
-    protectedRoots: ctx.protectedRoots,
-    customTools:    ctx.toolPolicy.customTools,
+    cwd:             ctx.cwd,
+    permissions:     ctx.permissions,
+    protectedRoots:  ctx.protectedRoots,
+    customTools:     ctx.toolPolicy.customTools,
+    askInstalls:     ctx.toolPolicy.askInstalls,
+    askInsecureUrls: ctx.toolPolicy.askInsecureUrls,
   });
 
   return guarded.verdict === "deny"

@@ -121,6 +121,16 @@ export const KEY_HELP: KeyHelp[] = [
     what: "delete the item: lists everything that goes and asks first (details page)",
     on:   ["capabilities"],
   },
+  {
+    keys: "p",
+    what: "security settings: turn the scan, install approval and other protections down or up",
+    on:   ["capabilities"],
+  },
+  {
+    keys: "← / → or Enter",
+    what: "change the selected security setting (turning one down asks first)",
+    on:   ["capabilities"],
+  },
   { keys: "r", what: "scan again, packages and MCP servers included", on: ["capabilities"] },
   { keys: "↑ / ↓", what: "select", on: ["rail", "status", "den", ...LISTS, "workspaces"] },
 ];

@@ -50,6 +50,16 @@ export function splitFrontmatter(text: string): Frontmatter {
 }
 
 /** Zod issues as one line: `path: message; ...`, with `root` standing in for an empty path. */
+/**
+ * Said when an agent, mode or workflow file sets `security:`: security settings apply only from
+ * the user's global config, so the key is ignored (the rest of the file is used).
+ */
+export function securityKeyNote(raw: unknown, file: string): string | undefined {
+  return raw && typeof raw === "object" && "security" in raw
+    ? `${file}: \`security\` is ignored; security settings apply only from ~/.multifox/config.yaml`
+    : undefined;
+}
+
 export function zodIssues(issues: Array<{ path: PropertyKey[]; message: string }>, root = "value"): string {
   return issues.map((i) => `${i.path.map(String).join(".") || root}: ${i.message}`).join("; ");
 }

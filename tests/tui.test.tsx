@@ -1358,6 +1358,77 @@ describe("Mouse", () => {
     expect(scan).toHaveBeenCalledWith(true);
   });
 
+  it("turns a security setting down after a confirm in the Security panel, and back up without one", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const file                        = manager!.paths.global.config;
+
+    stdin.write("/capabilities security");
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("Capabilities · security settings"));
+    expect(strip(lastFrame()!)).toMatch(/> Malware scan\s+block\*\s+warn\s+off/);
+
+    // Down: it asks first and says what is lost.
+    await click("off", "Malware scan");
+    await see(() => expect(lastFrame()).toContain("Nothing is scanned for malware"));
+    await click("yes", "no");
+    await see(() => expect(readFileSync(file, "utf8")).toMatch(/scan: off/));
+    expect(manager!.security.scan).toBe("off");
+    await see(() => expect(lastFrame()).toContain("security: scan off"));
+
+    // Up: saved at once.
+    await click("block*", "Malware scan");
+    await see(() => expect(readFileSync(file, "utf8")).toMatch(/scan: block/));
+    await see(() => expect(lastFrame()).not.toContain("security: scan off"));
+    expect(lastFrame()).toContain("Saved security.scan: block");
+  });
+
+  it("opens the Security panel from the footer chip, and changes a setting with the arrow keys", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const file                        = manager!.paths.global.config;
+
+    manager!.config = { ...manager!.config, security: { ...manager!.config.security, askInstalls: false } };
+    manager!.emit("change");
+    await see(() => expect(lastFrame()).toContain("security: install approval off"));
+
+    // The chip's Clickable registers just after the frame that shows it.
+    await wait(50);
+    await click("security: install approval off");
+    await see(() => expect(lastFrame()).toContain("Capabilities · security settings"));
+
+    for (let i = 0; i < 4; i++) {
+      stdin.write("\u001B[B");
+      await wait(20);
+    }
+
+    await see(() => expect(strip(lastFrame()!)).toContain("> Install approval"));
+    expect(lastFrame()).toContain("Off now: Agents install packages");
+
+    // ← turns it back on without asking.
+    stdin.write("\u001B[D");
+    await see(() => expect(readFileSync(file, "utf8")).toMatch(/askInstalls: true/));
+    await see(() => expect(lastFrame()).not.toContain("security: install approval off"));
+
+    // → asks; the default answer keeps it on.
+    stdin.write("\u001B[C");
+    await see(() => expect(lastFrame()).toContain("Set Install approval to off?"));
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("Kept"));
+    expect(readFileSync(file, "utf8")).toMatch(/askInstalls: true/);
+
+    // Esc goes back to the list.
+    stdin.write("\u001B");
+    await see(() => expect(strip(lastFrame()!)).toContain("p security settings"));
+  });
+
+  it("says in the banner when flagged items load because security is set to warn", async () => {
+    const { lastFrame } = await setup();
+
+    manager!.config = { ...manager!.config, security: { ...manager!.config.security, scan: "warn" } };
+    await flaggedSkills();
+    await see(() => expect(lastFrame()).toContain("Security scan flagged 1 item (they load: security set to warn)"));
+  });
+
   it("shows the keys of each screen from the footer hint, and goes back to the same screen", async () => {
     const { lastFrame, stdin, click } = await setup();
 

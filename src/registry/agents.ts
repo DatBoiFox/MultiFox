@@ -4,7 +4,7 @@ import YAML from "yaml";
 import { AgentDefSchema, type AgentDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { checkItemName, readText, writeText, existsSync } from "./fs-utils";
-import { parseYamlMapping, splitFrontmatter, zodIssues } from "./frontmatter";
+import { parseYamlMapping, securityKeyNote, splitFrontmatter, zodIssues } from "./frontmatter";
 import { preservingTrust, projectTrusted } from "../config/trust";
 
 export type Scope = "global" | "project";
@@ -48,7 +48,7 @@ function dirFor(paths: MultiFoxPaths, scope: Scope): string {
 }
 
 /** Parse one agent file: `.md` (frontmatter + body = instructions) or `.yaml`/`.yml` (long form). */
-export function parseAgentFile(file: string, text: string): { def?: AgentDef; error?: string } {
+export function parseAgentFile(file: string, text: string): { def?: AgentDef; error?: string; note?: string } {
   const base = file.replace(/\.(md|ya?ml)$/, "");
   let raw: Record<string, unknown>;
   let body = "";
@@ -78,7 +78,9 @@ export function parseAgentFile(file: string, text: string): { def?: AgentDef; er
     return { error: zodIssues(parsed.error.issues) };
   }
 
-  return { def: parsed.data };
+  const note = securityKeyNote(raw, file);
+
+  return { def: parsed.data, ...(note ? { note } : {}) };
 }
 
 interface Loaded {
@@ -104,7 +106,11 @@ function loadDir(dir: string, scope: Scope): Loaded {
       continue;
     }
 
-    const { def, error } = parseAgentFile(file, text);
+    const { def, error, note } = parseAgentFile(file, text);
+
+    if (note) {
+      out.problems.push(`${scope} agent ${note}`);
+    }
 
     if (def) {
       out.defs.push({ ...def, scope, file: join(dir, file) });

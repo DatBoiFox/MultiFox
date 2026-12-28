@@ -6,7 +6,7 @@ import type { MultiFoxPaths } from "../config/paths";
 import { preservingTrust, projectTrusted } from "../config/trust";
 import { PermissionModeSchema, SHORT_NAME_HINT, SHORT_NAME_RE } from "../config/schema";
 import { checkItemName, existsSync, readText, writeText } from "./fs-utils";
-import { parseYamlMapping, zodIssues } from "./frontmatter";
+import { parseYamlMapping, securityKeyNote, zodIssues } from "./frontmatter";
 import type { Scope } from "./agents";
 import { renderWithEnv, shellKind, type Rendered } from "../core/shell-args";
 
@@ -69,6 +69,9 @@ export interface ScopedWorkflow extends WorkflowDef {
 
   /** Why the file could not be used (the entry is then listed but not runnable). */
   problem?: string;
+
+  /** A part of the file that was ignored while the workflow runs (a `security:` key). */
+  warning?: string;
 }
 
 export type StepKind = "agent" | "parallel" | "run" | "gate";
@@ -184,7 +187,10 @@ export function validateWorkflow(def: WorkflowDef): string[] {
   return [...new Set(errors)];
 }
 
-export function parseWorkflow(text: string, fallbackName: string): { def?: WorkflowDef; error?: string } {
+export function parseWorkflow(
+  text: string,
+  fallbackName: string,
+): { def?: WorkflowDef; error?: string; note?: string } {
   const raw = parseYamlMapping(text, "a workflow file is a YAML mapping with name, inputs and steps", false);
 
   if (raw.error) {
@@ -198,12 +204,13 @@ export function parseWorkflow(text: string, fallbackName: string): { def?: Workf
   }
 
   const errors = validateWorkflow(parsed.data);
+  const note   = securityKeyNote(raw.data, `${fallbackName}.yaml`);
 
   if (errors.length) {
-    return { def: parsed.data, error: errors.join("; ") };
+    return { def: parsed.data, error: errors.join("; "), ...(note ? { note } : {}) };
   }
 
-  return { def: parsed.data };
+  return { def: parsed.data, ...(note ? { note } : {}) };
 }
 
 function dirFor(paths: MultiFoxPaths, scope: Scope): string {
@@ -229,10 +236,16 @@ function loadDir(dir: string, scope: Scope): ScopedWorkflow[] {
       continue;
     }
 
-    const { def, error } = parseWorkflow(text, base);
+    const { def, error, note } = parseWorkflow(text, base);
 
     if (def) {
-      out.push({ ...def, scope, file: join(dir, file), ...(error ? { problem: `${file}: ${error}` } : {}) });
+      out.push({
+        ...def,
+        scope,
+        file: join(dir, file),
+        ...(error ? { problem: `${file}: ${error}` } : {}),
+        ...(note ? { warning: note } : {}),
+      });
     } else {
       out.push({
         name:        base.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || "workflow",
@@ -276,7 +289,7 @@ export function getWorkflow(paths: MultiFoxPaths, name: string): ScopedWorkflow 
 }
 
 export function workflowProblems(paths: MultiFoxPaths): string[] {
-  return listWorkflows(paths).flatMap((w) => (w.problem ? [w.problem] : []));
+  return listWorkflows(paths).flatMap((w) => [w.problem, w.warning].filter((x): x is string => Boolean(x)));
 }
 
 export function workflowYaml(def: WorkflowDef): string {

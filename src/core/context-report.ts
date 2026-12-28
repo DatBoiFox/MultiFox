@@ -1,5 +1,6 @@
 /** What fills an agent's context window: collected for /context and laid out by tui/ContextView.tsx. */
 
+import { securityNote } from "../config/security";
 import type { AgentManager } from "./agent-manager";
 import type { AgentRuntime } from "./agent-runtime";
 import { renderSkills } from "../registry/skills";
@@ -66,6 +67,9 @@ export interface ContextReport extends SessionContext {
   sent: number;
   received: number;
   cacheHitPct?: number;
+
+  /** The protections that are off ("security: scan off"), when any is. */
+  security?: string;
 }
 
 /** A provider that is busy may answer late; the rest of the report does not wait for it longer than this. */
@@ -125,8 +129,9 @@ export async function contextReport(
     model: `${agent.providerName}/${agent.model}`,
     total: info.total ?? agent.contextTokens,
     window,
-    buffer:      info.buffer ?? (window && info.compactsAt ? Math.max(0, window - info.compactsAt) : 0),
-    budgeted:    Boolean(snap.contextBudgeted),
+    buffer:   info.buffer ?? (window && info.compactsAt ? Math.max(0, window - info.compactsAt) : 0),
+    budgeted: Boolean(snap.contextBudgeted),
+    ...(securityNote(manager.security) ? { security: securityNote(manager.security) } : {}),
     sent:        agent.inputTokens,
     received:    agent.outputTokens,
     cacheHitPct: snap.cacheHitPct,

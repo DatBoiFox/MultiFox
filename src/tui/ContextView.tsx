@@ -156,6 +156,10 @@ export function contextLines(
     lines.push(plain("This helper has a smaller budget than its model's window (limits.helperContextShare)"));
   }
 
+  if (r.security) {
+    lines.push([{ text: `⚠ ${r.security} (/capabilities, p: security settings)`, color: theme.warn }]);
+  }
+
   if (r.compactsAt !== undefined) {
     lines.push(
       plain(

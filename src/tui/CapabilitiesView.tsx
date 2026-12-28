@@ -1,5 +1,14 @@
 import { Box, Text } from "ink";
 import type { CapFilter } from "../commands/types";
+import {
+  SECURITY_DEFAULTS,
+  SECURITY_FLAGS,
+  SECURITY_SETTINGS,
+  valueLabel,
+  weakens,
+  type SecurityKey,
+  type SecuritySettings,
+} from "../config/security";
 import { cleanLabel } from "../core/sanitize";
 import { needsCheck, type CapabilityEntry, type ItemKind, type ItemOwner } from "../registry/capabilities";
 import type { Capability } from "../registry/capability-scan";
@@ -84,16 +93,24 @@ export type CapRow = { kind: "heading"; text: string; danger?: boolean } | { kin
  * The list: blocked items first, then one group per owner and kind. Only `item` rows can be
  * selected; the selection counts those.
  */
-export function capabilityRows(entries: CapabilityEntry[], filter: CapFilter): CapRow[] {
+export function capabilityRows(
+  entries: CapabilityEntry[],
+  filter: CapFilter,
+  blocks: (e: CapabilityEntry) => boolean = () => true,
+): CapRow[] {
   const shown          = entries.filter((e) => capMatches(e, filter));
   const blocked        = shown.filter((e) => e.status === "flagged");
   const rows: CapRow[] = [];
   const byName         = (a: CapabilityEntry, b: CapabilityEntry) => a.name.localeCompare(b.name);
 
   if (blocked.length) {
+    const loads = blocked.filter((e) => !blocks(e)).length;
+
     rows.push({
-      kind:   "heading",
-      text:   `Flagged · blocked until you review ${blocked.length === 1 ? "it" : "them"} (${blocked.length})`,
+      kind: "heading",
+      text: loads
+        ? `Flagged · ${loads === blocked.length ? "loaded anyway" : `${loads} loaded anyway`}: security is set to warn (${blocked.length})`
+        : `Flagged · blocked until you review ${blocked.length === 1 ? "it" : "them"} (${blocked.length})`,
       danger: true,
     });
 
@@ -123,12 +140,12 @@ export function capabilityRows(entries: CapabilityEntry[], filter: CapFilter): C
 export const capabilityItems = (rows: CapRow[]): CapabilityEntry[] =>
   rows.flatMap((r) => (r.kind === "item" ? [r.entry] : []));
 
-/** The status as a word, and its colour. */
-function statusOf(e: CapabilityEntry): { text: string; color: string } {
+/** The status as a word, and its colour. `blocks: false` = flagged items load (security set to warn). */
+function statusOf(e: CapabilityEntry, blocks = true): { text: string; color: string } {
   const warnings = e.findings.length;
 
   if (e.status === "flagged") {
-    return { text: needsCheck(e) ? "check needed" : "blocked", color: theme.err };
+    return { text: !blocks ? "flagged · loads" : needsCheck(e) ? "check needed" : "blocked", color: theme.err };
   }
 
   if (e.status === "allowed") {
@@ -150,9 +167,9 @@ export const capabilityListRows = (height: number, width: number): number => Mat
 /** Rows the details and the delete pages have for their lines: the title, the buttons and the hints take the rest. */
 export const capabilityPageRows = (height: number, width: number): number => Math.max(3, height - (width < 80 ? 4 : 3));
 
-function itemLine(e: CapabilityEntry, width: number, selected: boolean): ContextLine {
+function itemLine(e: CapabilityEntry, width: number, selected: boolean, blocks = true): ContextLine {
   const grey   = !e.trusted || e.status === "not-scanned";
-  const status = statusOf(e);
+  const status = statusOf(e, blocks);
   const nameW  = Math.max(16, Math.min(34, width - 60));
 
   const tags = TAGS.map((t) => ({
@@ -207,8 +224,8 @@ function wrapped(text: string, width: number, indent: string, color?: string): C
 }
 
 /** The details page of one entry: where it comes from, what it can do and why, what the scan found. */
-export function capabilityDetailLines(e: CapabilityEntry, width: number): ContextLine[] {
-  const status = statusOf(e);
+export function capabilityDetailLines(e: CapabilityEntry, width: number, blocks = true): ContextLine[] {
+  const status = statusOf(e, blocks);
 
   const lines: ContextLine[] = [
     [
@@ -230,6 +247,15 @@ export function capabilityDetailLines(e: CapabilityEntry, width: number): Contex
     lines.push(
       plain(
         "You allowed this exact version. Any change to it means a new scan, and it is blocked again if flagged.",
+        theme.warn,
+      ),
+    );
+  }
+
+  if (e.status === "flagged" && !blocks) {
+    lines.push(
+      plain(
+        "Security is set to warn, so it loads although it is flagged (p in the list: security settings).",
         theme.warn,
       ),
     );
@@ -382,19 +408,129 @@ export interface CapabilitiesViewProps {
 
   /** A scan is running. */
   scanning?: boolean;
+
+  /** Whether a flagged entry is kept from loading (false: security set to warn). */
+  blocks?: (e: CapabilityEntry) => boolean;
+
+  /** The Security panel is open (`p`): `selected` is then the setting. */
+  settingsOpen?: boolean;
+
+  /** The security settings in effect, and the one-run CLI flags that changed some. */
+  security?: SecuritySettings;
+  securityFlags?: string[];
+
+  /** Pick a value for a setting (the same as ←/→ on it). */
+  onChoose?: (key: SecurityKey, value: string | boolean) => void;
   width: number;
   height: number;
   onSelect?: (index: number) => void;
   press?: Press;
 }
 
+/** Width of a setting's name in the Security panel. */
+const LABEL_W = 22;
+
+/** The Security panel: every setting, its values as buttons, and what the selected one does. */
+function SecurityPanel(p: CapabilitiesViewProps) {
+  const { width, height, press } = p;
+  const values                   = p.security ?? SECURITY_DEFAULTS;
+  const selected                 = Math.min(p.selected, SECURITY_SETTINGS.length - 1);
+  const def                      = SECURITY_SETTINGS[selected]!;
+  const flagged                  = (k: SecurityKey) => (p.securityFlags ?? []).filter((f) => SECURITY_FLAGS[f] === k);
+
+  const lose = weakens(def.key, SECURITY_DEFAULTS[def.key], values[def.key])
+    ? def.lose[String(values[def.key])]
+    : undefined;
+
+  const esc = press && (() => press("", { escape: true }));
+
+  // The title, the rows and the hints always show; the rest by priority, as far as the height goes.
+  let room = Math.max(0, height - 2 - SECURITY_SETTINGS.length);
+
+  const take = (lines: ContextLine[]): ContextLine[] => {
+    const out = lines.slice(0, room);
+
+    room -= out.length;
+
+    return out;
+  };
+
+  const loseLines = lose ? take(wrapped(`Off now: ${lose}`, width, "  ", theme.warn)) : [];
+  const whatLines = take(wrapped(def.what, width, "  ", theme.info));
+
+  const saved = take([
+    plain("Saved in ~/.multifox/config.yaml. A project, agent or mode can't change them; --yolo doesn't either."),
+  ]);
+
+  const footnote = take([
+    plain(
+      "  * = the default. Turning a protection down asks first and says what you lose. Outside deletes are always asked.",
+    ),
+  ]);
+
+  const gapTop    = take([[]]);
+  const gapBottom = take([[]]);
+
+  return (
+    <Box flexDirection="column" height={height}>
+      <Box>
+        <Text bold color={theme.fox}>
+          Capabilities · security settings
+        </Text>
+      </Box>
+      <Lines lines={[...saved, ...gapTop]} />
+      {SECURITY_SETTINGS.map((s, i) => {
+        const cur  = values[s.key];
+        const weak = weakens(s.key, SECURITY_DEFAULTS[s.key], cur);
+        const runs = flagged(s.key);
+
+        return (
+          <Box key={s.key}>
+            <Clickable onClick={() => p.onSelect?.(i)} onDoubleClick={() => press?.("", { return: true })}>
+              <Text color={i === selected ? theme.fox : undefined} bold={i === selected}>
+                {(i === selected ? "> " : "  ") + fit(s.label, LABEL_W)}
+              </Text>
+            </Clickable>
+            {s.options.map((o) => (
+              <Clickable key={String(o)} onClick={p.onChoose ? () => p.onChoose!(s.key, o) : undefined}>
+                <Text inverse={o === cur} color={o === cur && weak ? theme.warn : undefined}>
+                  {` ${valueLabel(o)}${o === SECURITY_DEFAULTS[s.key] ? "*" : ""} `}
+                </Text>
+                <Text> </Text>
+              </Clickable>
+            ))}
+            {runs.length ? <Text color={theme.warn}> this run: {runs.join(" ")}</Text> : null}
+          </Box>
+        );
+      })}
+      <Lines lines={[...gapBottom, ...whatLines, ...loseLines, ...footnote]} />
+      <Box flexGrow={1} />
+      <Hints
+        items={[
+          { keys: "↑/↓", label: "select" },
+          { keys: "←/→ or Enter", label: "change", onPress: press && (() => press("", { return: true })) },
+          { keys: "Esc", label: "back to the list", onPress: esc },
+        ]}
+      />
+    </Box>
+  );
+}
+
 export function CapabilitiesView(p: CapabilitiesViewProps) {
   const { entries, filter, width, height, press } = p;
   const key = (input: string) => press && (() => press(input));
   const esc = press && (() => press("", { escape: true }));
+  const blocks = p.blocks ?? (() => true);
+
+  if (p.settingsOpen) {
+    return <SecurityPanel {...p} />;
+  }
 
   if (p.confirm || p.detail) {
-    const lines = p.confirm ? deleteConfirmLines(p.confirm, width) : capabilityDetailLines(p.detail!, width);
+    const lines = p.confirm
+      ? deleteConfirmLines(p.confirm, width)
+      : capabilityDetailLines(p.detail!, width, blocks(p.detail!));
+
     const rows  = capabilityPageRows(height, width);
     const start = Math.min(p.scroll, Math.max(0, lines.length - rows));
 
@@ -436,13 +572,15 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
     );
   }
 
-  const all      = capabilityRows(entries, filter);
+  const all      = capabilityRows(entries, filter, blocks);
   const items    = capabilityItems(all);
   const selected = Math.min(p.selected, Math.max(0, items.length - 1));
   const selLine  = all.findIndex((r) => r.kind === "item" && r.entry === items[selected]);
   const rows     = capabilityListRows(height, width);
   const start    = Math.max(0, Math.min(selLine - Math.floor(rows / 2), all.length - rows));
-  const flagged  = entries.filter((e) => e.status === "flagged").length;
+  const flaggedE = entries.filter((e) => e.status === "flagged");
+  const flagged  = flaggedE.length;
+  const blocked  = flaggedE.filter(blocks).length;
   const count    = (f: CapFilter) => entries.filter((e) => capMatches(e, f)).length;
 
   return (
@@ -452,7 +590,12 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
           Capabilities{" "}
         </Text>
         <Text color={flagged ? theme.err : theme.muted}>
-          {entries.length} items · {flagged ? `${flagged} blocked` : "nothing blocked"}
+          {entries.length} items ·{" "}
+          {flagged
+            ? blocked === flagged
+              ? `${flagged} blocked`
+              : `${flagged} flagged, ${blocked} blocked`
+            : "nothing blocked"}
         </Text>
         {p.scanning ? <Text color={theme.muted}> · scanning…</Text> : null}
       </Box>
@@ -479,7 +622,7 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
               onDoubleClick={() => press?.("", { return: true })}
             >
               <Text wrap="truncate">
-                {itemLine(r.entry, width, r.entry === items[selected]).map((s, j) => (
+                {itemLine(r.entry, width, r.entry === items[selected], blocks(r.entry)).map((s, j) => (
                   <Text key={j} color={s.color} bold={s.bold} inverse={r.entry === items[selected] && j === 1}>
                     {s.text}
                   </Text>
@@ -499,6 +642,7 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
           { keys: "↑/↓", label: "select" },
           { keys: "Enter", label: "details", onPress: press && (() => press("", { return: true })) },
           { keys: "r", label: "scan again", onPress: key("r") },
+          { keys: "p", label: "security settings", onPress: key("p") },
           { keys: "Esc", label: "back", onPress: esc },
         ]}
       />

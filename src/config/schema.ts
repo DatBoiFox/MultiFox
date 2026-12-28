@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AGENT_ROLES, PERMISSION_MODES, WORKSPACE_MODES, type WorkspaceSpec } from "../core/types";
 import { COMPACT_AT, PRUNE_AT } from "../core/tokens";
+import { REVIEW_LEVELS, SCAN_LEVELS, SECURITY_DEFAULTS } from "./security";
 
 export const PermissionModeSchema = z.enum(PERMISSION_MODES);
 
@@ -315,6 +316,36 @@ export const ConfigSchema = z.object({
       env:      [],
       onExit:   "stop",
     }),
+
+  /**
+   * Protections that are on by default. Read only from the global config (~/.multifox/config.yaml)
+   * or a one-run CLI flag: a project, agent, mode or workflow can't turn anything off, and --yolo
+   * changes none of them. Outside deletes are always asked.
+   */
+  security: z
+    .object({
+      /** Malware scan of tools, skills, plugins and MCP servers: block flagged items, warn only, or off. */
+      scan: z.enum(SCAN_LEVELS).default(SECURITY_DEFAULTS.scan),
+
+      /** A model explains flagged items (all: every item with a finding). It never clears a flag. */
+      modelReview: z.enum(REVIEW_LEVELS).default(SECURITY_DEFAULTS.modelReview),
+
+      /** Ask before every install, download and clone, in every mode. CLI --no-install-approval. */
+      askInstalls: z.boolean().default(SECURITY_DEFAULTS.askInstalls),
+
+      /** Ask before every address without https and every option that turns certificate checks off. */
+      askInsecureUrls: z.boolean().default(SECURITY_DEFAULTS.askInsecureUrls),
+
+      /** Check the npm package of an npx MCP server before it first starts. */
+      npmPackageScan: z.boolean().default(SECURITY_DEFAULTS.npmPackageScan),
+
+      /** Flagged items Claude Code or Copilot load by themselves: stop the agent, warn, or not scanned. */
+      providerItems: z.enum(SCAN_LEVELS).default(SECURITY_DEFAULTS.providerItems),
+
+      /** List the files an outside delete would remove in the approval box (it is asked either way). */
+      listDeletes: z.boolean().default(SECURITY_DEFAULTS.listDeletes),
+    })
+    .default({ ...SECURITY_DEFAULTS }),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

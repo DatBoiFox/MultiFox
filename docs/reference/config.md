@@ -46,6 +46,13 @@ Settings merge in this order, later wins: built-in defaults, `~/.multifox/config
 | `sandbox.docker.network` | "allowlist" \| "open" | `"allowlist"` |
 | `sandbox.env` | string[] | `[]` |
 | `sandbox.onExit` | "stop" \| "remove" \| "keep" | `"stop"` |
+| `security.scan` | "block" \| "warn" \| "off" | `"block"` |
+| `security.modelReview` | "flagged" \| "all" \| "off" | `"flagged"` |
+| `security.askInstalls` | boolean | `true` |
+| `security.askInsecureUrls` | boolean | `true` |
+| `security.npmPackageScan` | boolean | `true` |
+| `security.providerItems` | "block" \| "warn" \| "off" | `"block"` |
+| `security.listDeletes` | boolean | `true` |
 
 ## Agent definition
 

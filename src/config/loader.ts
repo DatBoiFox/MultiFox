@@ -90,6 +90,10 @@ export function projectSandbox(
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** Said when a project config has a `security:` block. */
+export const SECURITY_PROJECT_PROBLEM =
+  "Project config: `security` is ignored; security settings apply only from ~/.multifox/config.yaml (or a one-run CLI flag)";
+
 /** Merge order: built-in defaults <- global <- project <- CLI overrides. */
 export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {}): LoadedConfig {
   const paths     = resolvePaths(cwd);
@@ -118,9 +122,16 @@ export function loadConfig(cwd = process.cwd(), overrides: Partial<Config> = {})
     delete projectRaw.sandbox;
   }
 
-  const merged             = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);
-  let parsed               = ConfigSchema.safeParse(merged);
   const problems: string[] = [];
+
+  // Security settings are the user's own: a project (trusted or not) can't turn a protection off.
+  if ("security" in fileRaw) {
+    delete projectRaw.security;
+    problems.push(SECURITY_PROJECT_PROBLEM);
+  }
+
+  const merged = deepMerge(deepMerge(deepMerge({}, globalRaw), projectRaw), overrides);
+  let parsed   = ConfigSchema.safeParse(merged);
 
   // A bad value in an untrusted project's config: that config is left out instead of failing.
   if (!parsed.success && !paths.trusted) {
@@ -150,6 +161,10 @@ export function setConfigValue(
 
   if (parts.some((p) => !p || !isSafeKey(p))) {
     throw new Error(`Invalid config key '${key}'`);
+  }
+
+  if (parts[0] === "security" && scope !== "global") {
+    throw new Error("Security settings are global only: save them with --global (~/.multifox/config.yaml)");
   }
 
   // Edited as a YAML document, so the user's comments and layout stay.

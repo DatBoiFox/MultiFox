@@ -31,8 +31,8 @@ export type View =
   | { kind: "sandbox" }
   | { kind: "context"; agentId: string; report: ContextReport; all?: boolean }
 
-  /** /capabilities: the list, one entry's details (`detail` = its id), or a delete waiting for a yes. */
-  | { kind: "capabilities"; filter: CapFilter; detail?: string; confirm?: DeletePlan }
+  /** /capabilities: the list, one entry's details (`detail` = its id), a delete waiting for a yes, or the Security panel. */
+  | { kind: "capabilities"; filter: CapFilter; detail?: string; confirm?: DeletePlan; settings?: boolean }
   | { kind: "text"; title: string; text: string };
 
 /** One completion for a command argument, e.g. a model name for /model. */

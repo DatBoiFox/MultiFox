@@ -52,6 +52,7 @@ import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 import { topicOffer } from "../commands/handoff";
 import type { AgentRuntime } from "../core/agent-runtime";
 import { flaggedReport, needsCheck, type CapabilityEntry } from "../registry/capabilities";
+import { SECURITY_FLAGS, SECURITY_SETTINGS, valueLabel, weakened, weakens, type SecurityKey } from "../config/security";
 import { confirmWizard } from "../commands/wizards";
 import type { IconMode } from "./icons";
 import { Clickable, useWheel, type Press } from "./Clickable";
@@ -205,7 +206,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
 
     // Flagged items: the full findings go into the open transcript at once.
     const onFlagged = (entries: CapabilityEntry[]) => {
-      activeRef.current?.system(flaggedReport(entries));
+      activeRef.current?.system(flaggedReport(entries, manager.blocks(entries[0]!)));
       setTick((t) => t + 1);
     };
 
@@ -512,7 +513,16 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
   // Items the security scan blocked stay in a banner until they are reviewed. An untrusted
   // project's items are never loaded: they wait in /capabilities until the project is trusted.
   const flagged     = manager.capabilities.blocking();
+  const flagBlocks  = flagged.filter((e) => manager.blocks(e)).length;
   const showFlagged = () => setView({ kind: "capabilities", filter: "flagged" });
+
+  // Protections turned off (global config or a one-run flag): a muted chip in the footer.
+  const securityOff = weakened(manager.security);
+
+  const openSecurity = () => {
+    setSelected(0);
+    setView({ kind: "capabilities", filter: "all", settings: true });
+  };
 
   // ── Wizard helpers ──────────────────────────────────────────────────
   const wizardStep = (w: WizardState) => {
@@ -668,7 +678,12 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
 
   // /capabilities: the list on screen, and the entry whose details are open (gone once deleted).
   const capEntries = view.kind === "capabilities" ? manager.capabilities.entries() : [];
-  const capItems   = view.kind === "capabilities" ? capabilityItems(capabilityRows(capEntries, view.filter)) : [];
+  const capBlocks  = (e: CapabilityEntry) => manager.blocks(e);
+
+  const capItems =
+    view.kind === "capabilities" ? capabilityItems(capabilityRows(capEntries, view.filter, capBlocks)) : [];
+
+  const capPanel = view.kind === "capabilities" && Boolean(view.settings);
 
   const capDetail =
     view.kind === "capabilities" && view.detail ? capEntries.find((e) => e.id === view.detail) : undefined;
@@ -774,7 +789,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         : view.kind === "workspaces"
           ? wsRows.length
           : view.kind === "capabilities"
-            ? capItems.length
+            ? capPanel
+              ? SECURITY_SETTINGS.length
+              : capItems.length
             : mRows.length;
 
   const runCmd = (cmd: string) => void runCommand(cmd, ctx).catch((e) => notify((e as Error).message, "error"));
@@ -1103,6 +1120,47 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     );
   };
 
+  /**
+   * The Security panel: set one setting (a click on a value, ←/→ or Enter). Turning a protection
+   * down asks first and says what is lost; it is saved in the global config.
+   */
+  const chooseSecurity = (k: SecurityKey, value: string | boolean) => {
+    const cur = manager.security[k];
+
+    if (cur === value) {
+      return;
+    }
+
+    const def  = SECURITY_SETTINGS.find((s) => s.key === k)!;
+    const runs = manager.securityFlags.filter((f) => SECURITY_FLAGS[f] === k);
+
+    const save = () => {
+      setConfigValue(manager.paths, `security.${k}`, value, "global");
+
+      // At once on screen; the reload reads the file again (and scans again).
+      if (!runs.length) {
+        manager.config = { ...manager.config, security: { ...manager.security, [k]: value } };
+      }
+
+      reload();
+      setTick((t) => t + 1);
+
+      return `Saved security.${k}: ${valueLabel(value)} in ~/.multifox/config.yaml${runs.length ? ` (this run keeps ${runs.join(" ")})` : ""}`;
+    };
+
+    if (weakens(k, cur, value)) {
+      return ui.startWizard(
+        confirmWizard("Security", `${def.lose[String(value)]} Set ${def.label} to ${valueLabel(value)}?`, save, "Kept"),
+      );
+    }
+
+    try {
+      notify(save(), "ok");
+    } catch (e) {
+      notify((e as Error).message, "error");
+    }
+  };
+
   const capabilitiesKey = (v: Extract<View, { kind: "capabilities" }>, input: string, key: Key) => {
     const reg = manager.capabilities;
 
@@ -1110,6 +1168,31 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       setScroll(0);
       setViewState({ kind: "capabilities", filter: v.filter });
     };
+
+    if (v.settings) {
+      const def = SECURITY_SETTINGS[Math.min(selected, SECURITY_SETTINGS.length - 1)]!;
+      const at  = def.options.indexOf(manager.security[def.key]);
+
+      const to = key.leftArrow
+        ? at - 1
+        : key.rightArrow
+          ? at + 1
+          : key.return
+            ? (at + 1) % def.options.length
+            : undefined;
+
+      if (to !== undefined) {
+        return chooseSecurity(def.key, def.options[Math.max(0, Math.min(def.options.length - 1, to))]!);
+      }
+
+      if (input === "p") {
+        setSelected(0);
+
+        return list();
+      }
+
+      return;
+    }
 
     if (capConfirm) {
       if (input === "y") {
@@ -1192,6 +1275,12 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       }
 
       return;
+    }
+
+    if (input === "p") {
+      setSelected(0);
+
+      return setViewState({ kind: "capabilities", filter: v.filter, settings: true });
     }
 
     const chip = CAP_FILTERS.find((c) => c.key === input);
@@ -1404,6 +1493,12 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       }
 
       // /capabilities: the delete page goes back to the details, the details to the list.
+      if (capPanel) {
+        setSelected(0);
+
+        return setViewState({ kind: "capabilities", filter: view.filter });
+      }
+
       if (view.kind === "capabilities" && (capConfirm || capDetail)) {
         setScroll(0);
 
@@ -2025,7 +2120,7 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     if (capConfirm || capDetail) {
       const lines = capConfirm
         ? deleteConfirmLines(capConfirm, contentWidth - 2)
-        : capabilityDetailLines(capDetail!, contentWidth - 2);
+        : capabilityDetailLines(capDetail!, contentWidth - 2, capBlocks(capDetail!));
 
       return Math.max(0, lines.length - capabilityPageRows(bodyHeight, contentWidth - 2));
     }
@@ -2171,14 +2266,19 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         <CapabilitiesView
           entries={capEntries}
           filter={view.filter}
-          selected={Math.min(selected, Math.max(0, capItems.length - 1))}
+          selected={Math.min(selected, Math.max(0, (capPanel ? SECURITY_SETTINGS.length : capItems.length) - 1))}
           detail={capDetail}
           confirm={capConfirm}
           scroll={scroll}
           scanning={manager.scanningCapabilities}
+          blocks={capBlocks}
+          settingsOpen={capPanel}
+          security={manager.security}
+          securityFlags={manager.securityFlags}
+          onChoose={chooseSecurity}
           width={contentWidth - 2}
           height={bodyHeight}
-          onSelect={selectRow(capItems.length)}
+          onSelect={selectRow(capPanel ? SECURITY_SETTINGS.length : capItems.length)}
           press={press}
         />
       );
@@ -2340,7 +2440,9 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       {flagged.length ? (
         <Clickable onClick={showFlagged}>
           <Text color={theme.err} wrap="truncate">
-            ✖ Security scan blocked {flagged.length === 1 ? "1 item" : `${flagged.length} items`} · [Details] ·{" "}
+            {flagBlocks ? "✖ Security scan blocked" : "⚠ Security scan flagged"}{" "}
+            {(flagBlocks || flagged.length) === 1 ? "1 item" : `${flagBlocks || flagged.length} items`}
+            {flagBlocks ? "" : " (they load: security set to warn)"} · [Details] ·{" "}
             {cleanLabel(`${flagged[0]!.owner} ${flagged[0]!.kind} ${flagged[0]!.name}`)}
             {flagged[0]!.findings[0] ? ` (${flagged[0]!.findings[0].why})` : ""}
           </Text>
@@ -2438,6 +2540,17 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         <Clickable onClick={wizard || form || picker || switcher ? undefined : () => press("?")}>
           <Text color={theme.muted}>? help</Text>
         </Clickable>
+        {securityOff.length ? (
+          <>
+            <Text color={theme.muted}> · </Text>
+            <Clickable onClick={openSecurity}>
+              <Text color={theme.muted}>
+                security: {securityOff[0]}
+                {securityOff.length > 1 ? ` +${securityOff.length - 1}` : ""}
+              </Text>
+            </Clickable>
+          </>
+        ) : null}
         {manager.sandbox.enabled || manager.sandbox.state !== "off" ? (
           <>
             <Text color={theme.muted}> · </Text>

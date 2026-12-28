@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
 import type { McpServerDef } from "../config/schema";
+import { packageScanOn, scanLevel, SECURITY_DEFAULTS, type SecuritySettings } from "../config/security";
 import { projectTrusted } from "../config/trust";
 import { plain } from "../mcp/client";
 import { BUILTIN_SKILLS } from "./builtin-skills";
@@ -603,6 +604,9 @@ export interface ScanOptions {
 
   /** How packages are downloaded and dated (tests pass their own; default npm). */
   packages?: { fetch?: FetchPackage; created?: PackageCreated };
+
+  /** The security settings in effect (`security:` in the global config); the defaults when not given. */
+  security?: () => SecuritySettings;
 }
 
 /** A package started without a version is looked up again after this long. */
@@ -761,9 +765,13 @@ export function logLine(change: CapabilityChange, now = new Date()): string {
  * The flagged items in full, for a notice: why each is blocked, every finding, and the model's
  * explanation when there is one.
  */
-export function flaggedReport(entries: CapabilityEntry[]): string {
+export function flaggedReport(entries: CapabilityEntry[], blocked = true): string {
+  const one = entries.length === 1;
+
   const lines = [
-    `✖ The security scan blocked ${entries.length === 1 ? "an item" : `${entries.length} items`}; ${entries.length === 1 ? "it is" : "they are"} not loaded until you review ${entries.length === 1 ? "it" : "them"} in /capabilities.`,
+    blocked
+      ? `✖ The security scan blocked ${one ? "an item" : `${entries.length} items`}; ${one ? "it is" : "they are"} not loaded until you review ${one ? "it" : "them"} in /capabilities.`
+      : `⚠ The security scan flagged ${one ? "an item" : `${entries.length} items`}; security is set to warn, so ${one ? "it loads" : "they load"} anyway. Review ${one ? "it" : "them"} in /capabilities.`,
   ];
 
   for (const e of entries) {
@@ -801,6 +809,11 @@ export class CapabilityRegistry {
 
   private get paths(): MultiFoxPaths {
     return this.getPaths();
+  }
+
+  /** The security settings in effect. */
+  private settings(): SecuritySettings {
+    return this.opts.security?.() ?? SECURITY_DEFAULTS;
   }
 
   private globalFile(): string {
@@ -884,15 +897,26 @@ export class CapabilityRegistry {
     const changes: CapabilityChange[] = [];
     const next: CapabilityEntry[]     = [];
     const allowed                     = loadAllowed(this.allowedFile()).items;
+    const settings                    = this.settings();
 
     // Only items that are used count: an untrusted project's flagged items wait in /capabilities,
     // and raise the warning once the project is trusted.
     const wasFlagged = new Set(this.current.filter((e) => e.status === "flagged" && e.trusted).map((e) => e.id));
 
     const keep = (f: Found): void => {
-      const id       = entryId(f);
-      const caps     = capsOf(f.reasons);
-      const findings = f.findings ?? [];
+      const id   = entryId(f);
+      const caps = capsOf(f.reasons);
+
+      // The scan turned off: what the item can do is still recorded, what the scan found is not.
+      const off      = f.scope !== "builtin" && scanLevel(settings, f.owner) === "off";
+      const findings = off ? [] : (f.findings ?? []);
+
+      if (off) {
+        const note =
+          f.owner === "multifox" ? "security.scan is off" : "the scan of Claude Code and Copilot items is off";
+
+        f = { ...f, status: "not-scanned", note: `not scanned: ${note}` };
+      }
 
       // A high finding blocks the item, unless the user allowed exactly this version.
       const status: ItemStatus = isFlagged(findings)
@@ -953,6 +977,12 @@ export class CapabilityRegistry {
       const item = spec && found.find((f) => entryId(f) === id);
 
       if (!spec || !item) {
+        continue;
+      }
+
+      if (!packageScanOn(settings)) {
+        item.note = "its package is not checked: security.npmPackageScan is off";
+
         continue;
       }
 
@@ -1073,11 +1103,18 @@ export class CapabilityRegistry {
     return this.current.filter((e) => e.status === "flagged" && e.scope === "project");
   }
 
-  /** Why an entry is blocked, in one line naming the file and the first high finding. */
-  static blockReason(e: CapabilityEntry): string {
+  /**
+   * Why an entry is blocked, in one line naming the file and the first high finding. `blocked:
+   * false` says it is flagged but loads anyway (`security.scan: warn`).
+   */
+  static blockReason(e: CapabilityEntry, blocked = true): string {
     const f = e.findings.find((x) => x.severity === "high") ?? e.findings[0];
 
-    return `${e.owner === "multifox" ? "" : `${e.owner} `}${e.kind} ${e.name} is blocked by the security scan${f ? `: ${findingLine(f)}` : ""} (${e.source})`;
+    const verb = blocked
+      ? "is blocked by the security scan"
+      : "was flagged by the security scan but loads anyway (security set to warn)";
+
+    return `${e.owner === "multifox" ? "" : `${e.owner} `}${e.kind} ${e.name} ${verb}${f ? `: ${findingLine(f)}` : ""} (${e.source})`;
   }
 
   private flaggedAt(path: string): CapabilityEntry | undefined {
@@ -1131,6 +1168,10 @@ export class CapabilityRegistry {
    * the reason when a description is flagged and that version was not allowed.
    */
   mcpToolsBlock(server: string, tools: McpToolInfo[], scope: "global" | "project" = "global"): string | undefined {
+    if (this.settings().scan === "off") {
+      return undefined;
+    }
+
     const allowed = loadAllowed(this.allowedFile()).items;
 
     for (const t of tools) {
@@ -1384,6 +1425,10 @@ export class CapabilityRegistry {
    */
   async scanPackages(only?: string[], force = false): Promise<void> {
     await this.running?.catch(() => undefined);
+
+    if (!packageScanOn(this.settings())) {
+      return;
+    }
 
     const { servers } = inventory(this.paths, this.opts);
     const file        = this.globalFile();

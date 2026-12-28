@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { contextLevel, contextPercent, CONTEXT_WARN } from "./tokens";
+import { providerLevel, securityOf, type SecuritySettings } from "../config/security";
 import {
   parseWorkspace,
   SHORT_NAME_RE,
@@ -175,6 +176,9 @@ export class AgentManager extends EventEmitter {
    * answer is only shown: it never clears a flag.
    */
   reviewer?: (prompt: string) => Promise<string>;
+
+  /** CLI flags of this run that turned a protection off (`--no-security-scan`): the Security panel names them. */
+  securityFlags: string[] = [];
   private reviewing?: Promise<void>;
   private agents = new Map<string, AgentRuntime>();
   private permissions: PendingPermission[] = [];
@@ -224,7 +228,12 @@ export class AgentManager extends EventEmitter {
 
     this.board.on("change", () => this.changed());
     this.locks.on("change", () => this.changed());
-    this.capabilities           = new CapabilityRegistry(() => this.paths, { home: opts.home });
+
+    this.capabilities = new CapabilityRegistry(() => this.paths, {
+      home:     opts.home,
+      security: () => this.security,
+    });
+
     this.capabilities.onFlagged = (entries) => this.flaggedFound(entries);
 
     this.usage = new UsageService({
@@ -1380,10 +1389,30 @@ ${note}`
       await this.capabilities.refresh().catch(() => undefined);
 
       if (ref.def.type === "claude" || ref.def.type === "copilot") {
-        const block = this.capabilities.providerBlock(ref.def.type, projectTrustedNow(this.paths));
+        const level = providerLevel(this.security);
+
+        const block =
+          level === "off" ? undefined : this.capabilities.providerBlock(ref.def.type, projectTrustedNow(this.paths));
+
+        if (block && level === "block") {
+          throw new Error(block);
+        }
 
         if (block) {
-          throw new Error(block);
+          runtime.system(`⚠ security.providerItems is warn, so the agent starts anyway: ${block}`);
+        }
+      }
+
+      // Set to warn: flagged MultiFox items load, and every agent is told which.
+      if (this.security.scan === "warn") {
+        const loose = this.capabilities.blocking().filter((e) => e.owner === "multifox");
+
+        for (const e of loose.slice(0, 3)) {
+          runtime.system(`⚠ ${CapabilityRegistry.blockReason(e, false)}`);
+        }
+
+        if (loose.length > 3) {
+          runtime.system(`⚠ … and ${loose.length - 3} more flagged items load anyway (/capabilities)`);
         }
       }
     }
@@ -1450,7 +1479,14 @@ ${note}`
         return runtime.permissions;
       },
       get toolPolicy() {
-        return { ...runtime.toolPolicy, allowDomains: mgr.config.web.allowDomains, customTools: customNames, cwd };
+        return {
+          ...runtime.toolPolicy,
+          allowDomains: mgr.config.web.allowDomains,
+          customTools:  customNames,
+          cwd,
+          askInstalls:     mgr.security.askInstalls,
+          askInsecureUrls: mgr.security.askInsecureUrls,
+        };
       },
       get modeName() {
         return runtime.mode?.name;
@@ -1482,7 +1518,12 @@ ${note}`
         const readOnly = readOnlyReach(toolName, input, { cwd, protectedRoots: roots, customTools: customNames });
 
         // A delete outside shows the files it would remove; the whole list also goes in the transcript.
-        const calls   = outside === undefined ? [] : deletesIn(toolName, input, { customTools: customNames });
+        // The list can be turned off (security.listDeletes); the delete is asked either way.
+        const calls =
+          outside === undefined || !this.security.listDeletes
+            ? []
+            : deletesIn(toolName, input, { customTools: customNames });
+
         const deletes = calls.length ? await listAffected(calls, cwd, toolHost) : undefined;
 
         if (deletes) {
@@ -1490,13 +1531,16 @@ ${note}`
         }
 
         // Nor an install, download or clone: each one is looked at, and scanned once it ran.
-        const installs = installsIn(toolName, input, { cwd, customTools: customNames });
+        const installs = this.security.askInstalls
+          ? installsIn(toolName, input, { cwd, customTools: customNames })
+          : [];
+
         const install  = installs.length ? installSummary(installs) : undefined;
         const command  = install === undefined ? undefined : commandOf(input);
         const warnings = command === undefined ? [] : downloadRunFindings(command).map((w) => w.why);
 
         // Nor an address without https.
-        const hits     = insecureIn(toolName, input, { customTools: customNames });
+        const hits     = this.security.askInsecureUrls ? insecureIn(toolName, input, { customTools: customNames }) : [];
         const insecure = hits.length ? insecureSummary(hits) : undefined;
 
         // A custom or MCP tool the registry found can delete files says so in the box.
@@ -1549,6 +1593,14 @@ ${note}`
         // A tool description that carries instructions for the agent: the server is not used.
         const scope = listMcp(this.paths).find((m) => m.name === server)?.scope ?? "global";
         const block = this.capabilities.mcpToolsBlock(server, tools, scope);
+
+        if (block && this.security.scan === "warn") {
+          runtime.system(
+            `⚠ ${block.replace(" was not connected", " is used anyway (security.scan is warn)").replace("is blocked by", "was flagged by")}`,
+          );
+
+          return undefined;
+        }
 
         if (block) {
           runtime.system(`✖ ${block}`);
@@ -2040,9 +2092,14 @@ ${summary}`,
       .map((r) => `${r}; it was left out`);
   }
 
-  /** Why a MultiFox tool, skill or agent file must not load (only while the scans run). */
+  /** Why a MultiFox tool, skill or agent file must not load (only while the scans run, and set to block). */
   private blockedFile(file: string): string | undefined {
-    return this.capabilityScans ? this.capabilities.blockedFile(file) : undefined;
+    return this.capabilityScans && this.security.scan === "block" ? this.capabilities.blockedFile(file) : undefined;
+  }
+
+  /** The security settings in effect (global config and this run's CLI flags; never a project's). */
+  get security(): SecuritySettings {
+    return securityOf(this.config);
   }
 
   /** Remember what node_modules held before an approved install, to scan what it adds. */
@@ -2098,12 +2155,24 @@ ${summary}`,
    * in the open transcript; headless runs print an error line). They are already blocked.
    */
   private flaggedFound(entries: CapabilityEntry[]): void {
-    const first = entries[0]!;
-    const more  = entries.length > 1 ? ` (+${entries.length - 1} more)` : "";
+    const first   = entries[0]!;
+    const more    = entries.length > 1 ? ` (+${entries.length - 1} more)` : "";
+    const blocked = this.blocks(first);
 
     this.emit("flagged", entries);
-    this.notify(`✖ ${CapabilityRegistry.blockReason(first)}${more}. Review it in /capabilities.`);
+
+    this.notify(
+      `${blocked ? "✖" : "⚠"} ${CapabilityRegistry.blockReason(first, blocked)}${more}. Review it in /capabilities.`,
+    );
+
     void this.reviewFlagged();
+  }
+
+  /** Whether a flagged entry is kept from loading (security.scan / providerItems set to block). */
+  blocks(e: Pick<CapabilityEntry, "owner">): boolean {
+    const s = this.security;
+
+    return (e.owner === "claude" || e.owner === "copilot" ? providerLevel(s) : s.scan) === "block";
   }
 
   /**
@@ -2111,16 +2180,21 @@ ${summary}`,
    * a time, one after another. The explanation is kept with the item; the flag stays.
    */
   reviewFlagged(limit = 3): Promise<void> {
-    const ask = this.reviewer;
+    const ask  = this.reviewer;
+    const mode = this.security.modelReview;
 
-    if (!ask) {
+    if (!ask || mode === "off") {
       return Promise.resolve();
     }
 
     this.reviewing ??= (async () => {
-      // Only items that would be used: an untrusted project's wait until it is trusted.
-      const todo = this.capabilities
-        .blocking()
+      // Only items that would be used: an untrusted project's wait until it is trusted. "all" adds
+      // the items with only warnings.
+      const todo = (
+        mode === "all"
+          ? this.capabilities.entries().filter((e) => e.trusted && (e.status === "flagged" || e.findings.length > 0))
+          : this.capabilities.blocking()
+      )
         .filter((e) => e.review?.hash !== e.hash)
         .slice(0, limit);
 
@@ -2220,7 +2294,10 @@ ${agent.mode.prompt}`
       }
 
       // A server the security scan flagged is not started.
-      const block = this.capabilityScans ? this.capabilities.blockedServer(m.name, m.scope) : undefined;
+      const block =
+        this.capabilityScans && this.security.scan === "block"
+          ? this.capabilities.blockedServer(m.name, m.scope)
+          : undefined;
 
       if (block) {
         blocked.push(`${block}; it was not started`);
@@ -2492,6 +2569,11 @@ ${agent.mode.prompt}`
           (def) => listMcpTools(def, this.paths.projectRoot, { bash: this.config.bash }),
           force,
         );
+      }
+
+      // Items with only warnings raise no "flagged" event: their review starts here.
+      if (this.security.modelReview === "all") {
+        void this.reviewFlagged();
       }
     } finally {
       this.capabilityScansRunning--;

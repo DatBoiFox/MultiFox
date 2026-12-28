@@ -119,6 +119,12 @@ export interface ToolPolicy {
   /** The agent's working directory, for matching `editFiles` against a relative path. */
   cwd?: string;
 
+  /** Ask before installs, downloads and clones (config `security.askInstalls`, global only; default on). */
+  askInstalls?: boolean;
+
+  /** Ask before addresses without https (config `security.askInsecureUrls`, global only; default on). */
+  askInsecureUrls?: boolean;
+
   /**
    * Restrictions of the agents that spawned this one (parent first). A helper can never use a tool
    * its parent could not: each layer's deny list applies, and so does its allow / only list.

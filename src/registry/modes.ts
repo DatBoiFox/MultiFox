@@ -4,7 +4,7 @@ import YAML from "yaml";
 import { ModeDefSchema, type ModeDef } from "../config/schema";
 import type { MultiFoxPaths } from "../config/paths";
 import { checkItemName, readText, writeText, existsSync } from "./fs-utils";
-import { splitFrontmatter, zodIssues } from "./frontmatter";
+import { securityKeyNote, splitFrontmatter, zodIssues } from "./frontmatter";
 import { preservingTrust, projectTrusted } from "../config/trust";
 import type { Scope } from "./agents";
 
@@ -13,6 +13,9 @@ export interface ScopedModeDef extends ModeDef {
 
   /** Why a file was ignored or partly ignored (shown by /mode show and on load). */
   problem?: string;
+
+  /** A part of the file that was ignored while the mode is used (a `security:` key). */
+  warning?: string;
 }
 
 export const BUILTIN_MODES: ModeDef[] = [
@@ -70,7 +73,7 @@ export const BUILTIN_MODES: ModeDef[] = [
 export const MODE_CYCLE = ["plan", "build", "guided", "review", "research"];
 
 /** Parse a mode file: YAML frontmatter between --- fences, then the prompt as the body. */
-export function parseMode(text: string, fallbackName: string): { mode?: ModeDef; error?: string } {
+export function parseMode(text: string, fallbackName: string): { mode?: ModeDef; error?: string; note?: string } {
   const fm = splitFrontmatter(text);
 
   if (fm.error) {
@@ -95,7 +98,9 @@ export function parseMode(text: string, fallbackName: string): { mode?: ModeDef;
     }
   }
 
-  return { mode: parsed.data };
+  const note = securityKeyNote(raw, `${fallbackName}.md`);
+
+  return { mode: parsed.data, ...(note ? { note } : {}) };
 }
 
 function dirFor(paths: MultiFoxPaths, scope: Scope): string {
@@ -120,10 +125,10 @@ function loadDir(dir: string, scope: Scope): ScopedModeDef[] {
       continue;
     }
 
-    const { mode, error } = parseMode(text, file.replace(/\.md$/, ""));
+    const { mode, error, note } = parseMode(text, file.replace(/\.md$/, ""));
 
     if (mode) {
-      out.push({ ...mode, scope });
+      out.push({ ...mode, scope, ...(note ? { warning: note } : {}) });
     } else {
       out.push({
         ...ModeDefSchema.parse({
@@ -178,7 +183,7 @@ export function listModes(paths: MultiFoxPaths): ScopedModeDef[] {
 /** Mode files that could not be read, for the TUI to show. */
 export function modeProblems(paths: MultiFoxPaths): string[] {
   return [...loadDir(paths.global.modes, "global"), ...loadDir(paths.project.modes, "project")].flatMap((m) =>
-    m.problem ? [m.problem] : [],
+    [m.problem, m.warning].filter((x): x is string => Boolean(x)),
   );
 }
 
