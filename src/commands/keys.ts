@@ -131,7 +131,7 @@ export const KEY_HELP: KeyHelp[] = [
     what: "change the selected security setting (turning one down asks first)",
     on:   ["capabilities"],
   },
-  { keys: "r", what: "scan again, packages and MCP servers included", on: ["capabilities"] },
+  { keys: "r", what: "read every item again, packages and MCP servers included", on: ["capabilities"] },
   { keys: "↑ / ↓", what: "select", on: ["rail", "status", "den", ...LISTS, "workspaces"] },
 ];
 

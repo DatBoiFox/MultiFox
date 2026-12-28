@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, type Stats } from "node:fs";
 import { extname, join, relative } from "node:path";
 import { findDeletes } from "../core/delete-check";
 
@@ -234,12 +234,11 @@ export interface FolderFile {
 }
 
 /**
- * The scannable files of a folder (a skill, a plugin), without following links: at most MAX_FILES,
- * each cut at MAX_BYTES. `truncated` says some were left out.
+ * Walk the scannable files of a folder the way readFolder reads them: SKIP_DIRS left out, in name
+ * order. `full()` stops the walk (returns true: some were left out).
  */
-export function readFolder(dir: string): { files: FolderFile[]; truncated: boolean } {
-  const files: FolderFile[] = [];
-  let truncated             = false;
+function walkFolder(dir: string, full: () => boolean, onFile: (path: string, st: Stats) => void): boolean {
+  let truncated = false;
 
   const visit = (d: string): void => {
     let entries: string[];
@@ -251,17 +250,17 @@ export function readFolder(dir: string): { files: FolderFile[]; truncated: boole
     }
 
     for (const e of entries) {
-      if (files.length >= MAX_FILES) {
+      if (full()) {
         truncated = true;
 
         return;
       }
 
-      const full = join(d, e);
-      let st: ReturnType<typeof statSync>;
+      const path = join(d, e);
+      let st: Stats | undefined;
 
       try {
-        st = statSync(full, { throwIfNoEntry: false }) as ReturnType<typeof statSync>;
+        st = statSync(path, { throwIfNoEntry: false });
       } catch {
         continue;
       }
@@ -272,36 +271,77 @@ export function readFolder(dir: string): { files: FolderFile[]; truncated: boole
 
       if (st.isDirectory()) {
         if (!SKIP_DIRS.has(e)) {
-          visit(full);
+          visit(path);
         }
 
         continue;
       }
 
-      if (!st.isFile() || !isScannable(e)) {
-        continue;
-      }
-
-      try {
-        const buf = readFileSync(full);
-
-        if (buf.length > MAX_BYTES) {
-          truncated = true;
-        }
-
-        files.push({
-          name: relative(dir, full).replace(/\\/g, "/"),
-          text: buf.subarray(0, MAX_BYTES).toString("utf8"),
-        });
-      } catch {
-        // unreadable: skipped
+      if (st.isFile() && isScannable(e)) {
+        onFile(path, st);
       }
     }
   };
 
   visit(dir);
 
-  return { files, truncated };
+  return truncated;
+}
+
+/**
+ * The scannable files of a folder (a skill, a plugin), without following links: at most MAX_FILES,
+ * each cut at MAX_BYTES. `truncated` says some were left out.
+ */
+export function readFolder(dir: string): { files: FolderFile[]; truncated: boolean } {
+  const files: FolderFile[] = [];
+  let cut                   = false;
+
+  const truncated = walkFolder(
+    dir,
+    () => files.length >= MAX_FILES,
+    (path) => {
+      try {
+        const buf = readFileSync(path);
+
+        if (buf.length > MAX_BYTES) {
+          cut = true;
+        }
+
+        files.push({
+          name: relative(dir, path).replace(/\\/g, "/"),
+          text: buf.subarray(0, MAX_BYTES).toString("utf8"),
+        });
+      } catch {
+        // unreadable: skipped
+      }
+    },
+  );
+
+  return { files, truncated: truncated || cut };
+}
+
+/** How a file looks on disk without reading it: a change in content changes it (ctime can't be set back). */
+export function fileStamp(path: string, st?: Stats): string {
+  try {
+    st ??= statSync(path);
+
+    return `${path}|${st.size}|${st.mtimeMs}|${st.ctimeMs}`;
+  } catch {
+    return `${path}|-`;
+  }
+}
+
+/** The stamps of the files readFolder would read: a file added, removed or changed changes it. */
+export function folderStamp(dir: string): string {
+  const out: string[] = [];
+
+  walkFolder(
+    dir,
+    () => out.length >= MAX_FILES,
+    (path, st) => out.push(fileStamp(path, st)),
+  );
+
+  return out.join("\n");
 }
 
 /** What the files of a folder can do. */

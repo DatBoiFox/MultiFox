@@ -18,7 +18,7 @@ Everything is on by default. You can turn parts of it down in your global config
 
 Each item gets tags for what it can do (`read`, `write`, `delete`, `shell`, `network`) and the reason for each tag. The list is kept in `capabilities.json` under `~/.multifox/state/` and `.multifox/state/`. Whenever something new appears or what it can do changes, a dated line is written to `capabilities.log` next to it.
 
-Items are scanned again when they change. A project's items are listed but not used until you trust the project (`/trust`). `/trust` and `multifox trust` tell you how many of them are flagged before you trust it.
+Items are scanned again when they change. MultiFox notes the size and times of each item's files and reads only the items whose files changed, so a scan after the first is quick. Everything is read again once a day, after a MultiFox update, and with `r` in `/capabilities`. A project's items are listed but not used until you trust the project (`/trust`). `/trust` and `multifox trust` tell you how many of them are flagged before you trust it.
 
 ## What the scan looks for
 
@@ -57,7 +57,7 @@ When a model is available, it gives a second opinion on each flagged item (`secu
   - `k` keeps it blocked.
   - `b` blocks an allowed item again.
   - `d` deletes it. First a page lists every file and settings entry that would go, and nothing is deleted without a yes. An MCP server or hook is taken out of its settings file and the rest of the file is kept. Built-ins can't be deleted.
-- `r` scans again, packages and MCP servers included.
+- `r` reads every item again, packages and MCP servers included.
 - `p` (or `/capabilities security`) opens the security settings.
 
 Everything can be clicked too: the filter chips, rows, the details buttons, and the setting values.

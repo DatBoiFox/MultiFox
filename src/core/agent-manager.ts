@@ -2552,7 +2552,8 @@ ${agent.mode.prompt}`
    * Scan everything the capability registry knows about, then list the tools of MCP servers not
    * listed yet. In sandbox mode servers are not started here (they would run outside the
    * sandbox): their tools are listed when an agent first connects to them, inside it.
-   * `force` (r in /capabilities) checks again at once the packages that could not be checked.
+   * `force` (r in /capabilities) reads every item again, and checks again at once the packages
+   * that could not be checked.
    */
   async scanCapabilities(force = false): Promise<void> {
     if (!this.capabilityScans) {
@@ -2591,7 +2592,8 @@ ${agent.mode.prompt}`
     this.uiChanged();
 
     try {
-      await this.capabilities.refresh();
+      // Forced (r in /capabilities): every item is read again, not only those whose files changed.
+      await this.capabilities.refresh(force);
 
       // Packages first: listing a server's tools starts it, and npx would install it.
       await this.capabilities.scanPackages(undefined, force);

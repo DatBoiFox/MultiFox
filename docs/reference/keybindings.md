@@ -176,7 +176,7 @@ Press `?` with an empty prompt to see the keys of the screen you are on.
 | `d` | delete the item: lists everything that goes and asks first (details page) |
 | `p` | security settings: turn the scan, install approval and other protections down or up |
 | `← / → or Enter` | change the selected security setting (turning one down asks first) |
-| `r` | scan again, packages and MCP servers included |
+| `r` | read every item again, packages and MCP servers included |
 
 ## On the screen: text page
 

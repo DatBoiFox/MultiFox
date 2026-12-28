@@ -5,12 +5,14 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { MultiFoxPaths } from "../config/paths";
 import type { McpServerDef } from "../config/schema";
 import { packageScanOn, scanLevel, SECURITY_DEFAULTS, type SecuritySettings } from "../config/security";
-import { projectTrusted } from "../config/trust";
+import { projectKey, projectTrusted } from "../config/trust";
 import { plain } from "../mcp/client";
 import { BUILTIN_SKILLS } from "./builtin-skills";
 import {
   capsOf,
   dedupe,
+  fileStamp,
+  folderStamp,
   programLabel,
   readFolder,
   scanFile,
@@ -42,6 +44,8 @@ import {
 import { deleteItem, deletePlan, type DeletePlan } from "./item-delete";
 import { allSkillDefs } from "./skills";
 import { allToolDefs } from "./tools";
+import { writeText } from "./fs-utils";
+import { VERSION } from "../version";
 
 /**
  * The capability registry: every tool, MCP tool, skill, script, agent, command, hook and plugin
@@ -231,7 +235,7 @@ function builtinEntries(): Found[] {
 // MultiFox's own items.
 
 /** Local files a script imports (`./x`, `../y`), followed a few levels, inside its own folder. */
-function scriptFiles(file: string): Array<{ name: string; text: string }> {
+function scriptFiles(file: string): Array<{ name: string; text: string; path: string }> {
   const root = dirname(file);
   const out  = new Map<string, string>();
   const todo = [file];
@@ -268,43 +272,64 @@ function scriptFiles(file: string): Array<{ name: string; text: string }> {
   return [...out].map(([f, text]) => ({
     name: f === file ? basename(f) : f.slice(root.length + 1).replace(/\\/g, "/"),
     text,
+    path: f,
   }));
 }
 
-function multifoxTools(paths: MultiFoxPaths, trusted: boolean): Found[] {
+function multifoxTools(paths: MultiFoxPaths, trusted: boolean): Item[] {
   return allToolDefs(paths).map((t) => {
-    const project = t.scope === "project";
+    const base = { name: t.name, scope: t.scope, trusted: t.scope !== "project" || trusted };
 
-    if (t.kind === "shell") {
-      const text = readText(t.file) ?? "";
+    return {
+      task:
+        t.kind === "shell"
+          ? { type: "shell-tool" as const, file: t.file, command: t.command ?? "", ...base }
+          : { type: "script-tool" as const, file: t.file, ...base },
+    };
+  });
+}
 
-      return {
-        kind:     "tool" as const,
-        owner:    "multifox" as const,
+/** A MultiFox tool: a shell tool (one YAML file) or a script with the local files it imports. */
+function toolItem(t: Extract<ReadTask, { type: "shell-tool" | "script-tool" }>): ReadResult {
+  if (t.type === "shell-tool") {
+    const text = readText(t.file) ?? "";
+
+    return {
+      files: [t.file],
+      found: [
+        {
+          kind:     "tool",
+          owner:    "multifox",
+          scope:    t.scope,
+          name:     t.name,
+          source:   t.file,
+          reasons:  dedupe([{ cap: "shell", why: "runs a command" }, ...scanShellText(t.command, basename(t.file))]),
+          findings: scanItem([{ name: basename(t.file), text }]),
+          hash:     sha(text),
+          trusted:  t.trusted,
+        },
+      ],
+    };
+  }
+
+  const files = scriptFiles(t.file);
+
+  return {
+    files: [t.file, ...files.map((f) => f.path)],
+    found: [
+      {
+        kind:     "script",
+        owner:    "multifox",
         scope:    t.scope,
         name:     t.name,
         source:   t.file,
-        reasons:  dedupe([{ cap: "shell", why: "runs a command" }, ...scanShellText(t.command ?? "", basename(t.file))]),
-        findings: scanItem([{ name: basename(t.file), text }]),
-        hash:     sha(text),
-        trusted:  !project || trusted,
-      };
-    }
-
-    const files = scriptFiles(t.file);
-
-    return {
-      kind:     "script" as const,
-      owner:    "multifox" as const,
-      scope:    t.scope,
-      name:     t.name,
-      source:   t.file,
-      reasons:  scanFiles(files),
-      findings: scanItem(files),
-      hash:     sha(files.map((f) => `${f.name}\n${f.text}`).join("\n")),
-      trusted:  !project || trusted,
-    };
-  });
+        reasons:  scanFiles(files),
+        findings: scanItem(files),
+        hash:     sha(files.map((f) => `${f.name}\n${f.text}`).join("\n")),
+        trusted:  t.trusted,
+      },
+    ],
+  };
 }
 
 /** A folder item (a skill, a plugin): every scannable file in it. */
@@ -321,7 +346,7 @@ function folderItem(dir: string, base: Pick<Found, "kind" | "owner" | "scope" | 
   };
 }
 
-function multifoxSkills(paths: MultiFoxPaths, trusted: boolean): Found[] {
+function multifoxSkills(paths: MultiFoxPaths, trusted: boolean): Item[] {
   const builtin = BUILTIN_SKILLS.map((s) => ({
     kind:    "skill" as const,
     owner:   "multifox" as const,
@@ -336,7 +361,7 @@ function multifoxSkills(paths: MultiFoxPaths, trusted: boolean): Found[] {
   return [
     ...builtin,
     ...allSkillDefs(paths).map((s) =>
-      folderItem(s.dir, {
+      folderTask(s.dir, {
         kind:    "skill",
         owner:   "multifox",
         scope:   s.scope === "project" ? "project" : "global",
@@ -347,14 +372,18 @@ function multifoxSkills(paths: MultiFoxPaths, trusted: boolean): Found[] {
   ];
 }
 
+function folderTask(dir: string, base: Pick<Found, "kind" | "owner" | "scope" | "name" | "trusted">): Item {
+  return { task: { type: "folder", dir, base } };
+}
+
 /** Markdown files in a folder (agents, commands), each its own item. */
 function markdownItems(
   dir: string,
   base: Pick<Found, "kind" | "owner" | "scope" | "trusted">,
   depth = 0,
   prefix = "",
-): Found[] {
-  const out: Found[] = [];
+): Item[] {
+  const out: Item[] = [];
 
   for (const e of listDir(dir)) {
     const full = join(dir, e);
@@ -367,23 +396,26 @@ function markdownItems(
       continue;
     }
 
-    if (!/\.(md|ya?ml)$/i.test(e)) {
-      continue;
+    if (/\.(md|ya?ml)$/i.test(e)) {
+      out.push({ task: { type: "markdown", file: full, name: `${prefix}${e.replace(/\.(md|ya?ml)$/i, "")}`, base } });
     }
-
-    const text = readText(full) ?? "";
-
-    out.push({
-      ...base,
-      name:     `${prefix}${e.replace(/\.(md|ya?ml)$/i, "")}`,
-      source:   full,
-      reasons:  scanFile(e.replace(/\.ya?ml$/i, ".md"), text),
-      findings: scanItem([{ name: e, text }]),
-      hash:     sha(text),
-    });
   }
 
   return out;
+}
+
+function markdownItem(t: Extract<ReadTask, { type: "markdown" }>): Found {
+  const e    = basename(t.file);
+  const text = readText(t.file) ?? "";
+
+  return {
+    ...t.base,
+    name:     t.name,
+    source:   t.file,
+    reasons:  scanFile(e.replace(/\.ya?ml$/i, ".md"), text),
+    findings: scanItem([{ name: e, text }]),
+    hash:     sha(text),
+  };
 }
 
 /** Hide everything after the program and package of an MCP server: arguments may hold tokens. */
@@ -462,13 +494,22 @@ interface ServerSource {
 // ---------------------------------------------------------------------------------------------
 // Claude Code's and Copilot's own items.
 
-/** `hooks` in a Claude settings file: one item per hook command, with the script it runs if any. */
-function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted">): Found[] {
-  const raw          = readJsonFile(file) as { hooks?: Record<string, unknown> } | undefined;
-  const out: Found[] = [];
+/** A Claude settings file whose hooks are read (when it exists). */
+function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted">): Item[] {
+  return existsSync(file) ? [{ task: { type: "hooks", file, base } }] : [];
+}
+
+/**
+ * `hooks` in a Claude settings file: one item per hook command, with the script it runs if any.
+ * `files` are the settings file and every script looked for, found or not.
+ */
+function readHooks(file: string, base: Pick<Found, "owner" | "scope" | "trusted">): ReadResult {
+  const raw            = readJsonFile(file) as { hooks?: Record<string, unknown> } | undefined;
+  const out: Found[]   = [];
+  const read: string[] = [file];
 
   if (!raw?.hooks || typeof raw.hooks !== "object") {
-    return out;
+    return { found: out, files: read };
   }
 
   for (const [event, groups] of Object.entries(raw.hooks)) {
@@ -495,6 +536,8 @@ function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted"
           const script = isAbsolute(m[1]!) ? m[1]! : resolve(dirname(file), m[1]!);
           const text   = readText(script);
 
+          read.push(script);
+
           if (text !== undefined) {
             reasons.push(...scanFile(basename(script), text));
             files.push({ name: basename(script), text });
@@ -515,7 +558,7 @@ function hookItems(file: string, base: Pick<Found, "owner" | "scope" | "trusted"
     }
   }
 
-  return out;
+  return { found: out, files: read };
 }
 
 /** Folders under `root` (a few levels down) that hold a plugin (`.claude-plugin/`). Dot folders are skipped. */
@@ -543,19 +586,19 @@ function pluginDirs(root: string, depth = 3): string[] {
  * Plugins Claude Code has installed: those `plugins/installed_plugins.json` names, and the plugin
  * folders it keeps in `plugins/cache` and `plugins/synced` (each a folder with `.claude-plugin/`).
  */
-function claudePlugins(claudeHome: string): Found[] {
+function claudePlugins(claudeHome: string): Item[] {
   const raw = readJsonFile(join(claudeHome, "plugins", "installed_plugins.json")) as
     { plugins?: Record<string, unknown> } | undefined;
 
-  const out: Found[] = [];
-  const seen         = new Set<string>();
+  const out: Item[] = [];
+  const seen        = new Set<string>();
 
   const add = (dir: string, name: string) => {
     const key = resolve(dir).toLowerCase();
 
     if (!seen.has(key)) {
       seen.add(key);
-      out.push(folderItem(dir, { kind: "plugin", owner: "claude", scope: "global", name, trusted: true }));
+      out.push(folderTask(dir, { kind: "plugin", owner: "claude", scope: "global", name, trusted: true }));
     }
   };
 
@@ -578,8 +621,8 @@ function claudePlugins(claudeHome: string): Found[] {
 }
 
 /** Skill folders under `dir` (each with a SKILL.md), and in synced buckets one level down (`synced/<bucket>/<skill>`). */
-function skillFolders(dir: string, base: Pick<Found, "owner" | "scope" | "trusted">, depth = 2): Found[] {
-  const out: Found[] = [];
+function skillFolders(dir: string, base: Pick<Found, "owner" | "scope" | "trusted">, depth = 2): Item[] {
+  const out: Item[] = [];
 
   for (const e of listDir(dir)) {
     const full = join(dir, e);
@@ -589,7 +632,7 @@ function skillFolders(dir: string, base: Pick<Found, "owner" | "scope" | "truste
     }
 
     if (existsSync(join(full, "SKILL.md"))) {
-      out.push(folderItem(full, { kind: "skill", ...base, name: e }));
+      out.push(folderTask(full, { kind: "skill", ...base, name: e }));
     } else if (depth > 0) {
       out.push(...skillFolders(full, base, depth - 1));
     }
@@ -671,12 +714,15 @@ function mcpServerList(
   return { items, servers };
 }
 
-/** Everything there is to know about, read from disk now. MCP tools come from the stored lists. */
-function inventory(paths: MultiFoxPaths, o: ScanOptions): { found: Found[]; servers: ServerMap } {
-  const home           = o.home ?? homedir();
-  const trusted        = projectTrusted(paths);
-  const root           = paths.projectRoot;
-  const found: Found[] = [...builtinEntries(), ...multifoxTools(paths, trusted), ...multifoxSkills(paths, trusted)];
+/**
+ * Everything there is to know about, listed from disk now: items that need reading come as read
+ * tasks (ScanCache reads only the changed ones). MCP tools come from the stored lists.
+ */
+function inventory(paths: MultiFoxPaths, o: ScanOptions): { found: Item[]; servers: ServerMap } {
+  const home          = o.home ?? homedir();
+  const trusted       = projectTrusted(paths);
+  const root          = paths.projectRoot;
+  const found: Item[] = [...builtinEntries(), ...multifoxTools(paths, trusted), ...multifoxSkills(paths, trusted)];
 
   for (const [scope, dir] of [
     ["global", paths.global.agents],
@@ -727,11 +773,178 @@ function inventory(paths: MultiFoxPaths, o: ScanOptions): { found: Found[]; serv
     const dir = join(copilotHome, "installed-plugins", group);
 
     for (const e of listDir(dir).filter((x) => isDir(join(dir, x)))) {
-      found.push(folderItem(join(dir, e), { kind: "plugin", ...copilot, name: e }));
+      found.push(folderTask(join(dir, e), { kind: "plugin", ...copilot, name: e }));
     }
   }
 
   return { found, servers };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading items, and the cache that skips unchanged ones.
+
+/** What one item (or one settings file of hooks) is read from. Plain data: it can go to a worker. */
+type ReadTask =
+  | { type: "folder"; dir: string; base: Pick<Found, "kind" | "owner" | "scope" | "name" | "trusted"> }
+  | { type: "markdown"; file: string; name: string; base: Pick<Found, "kind" | "owner" | "scope" | "trusted"> }
+  | { type: "shell-tool"; file: string; command: string; name: string; scope: "global" | "project"; trusted: boolean }
+  | { type: "script-tool"; file: string; name: string; scope: "global" | "project"; trusted: boolean }
+  | { type: "hooks"; file: string; base: Pick<Found, "owner" | "scope" | "trusted"> };
+
+/** What reading a task found, and the files read (a folder's are walked again instead). */
+interface ReadResult {
+  found: Found[];
+  files: string[];
+}
+
+/** A listed item: known already (built-ins, MCP servers), or still to be read. */
+type Item = Found | { task: ReadTask };
+
+/** Read and check what a task names. */
+function readTask(t: ReadTask): ReadResult {
+  switch (t.type) {
+    case "folder":
+      return { found: [folderItem(t.dir, t.base)], files: [] };
+    case "markdown":
+      return { found: [markdownItem(t)], files: [t.file] };
+    case "hooks":
+      return readHooks(t.file, t.base);
+    default:
+      return toolItem(t);
+  }
+}
+
+const taskTrusted = (t: ReadTask): boolean => ("base" in t ? t.base.trusted : t.trusted);
+const taskScope   = (t: ReadTask): Found["scope"] => ("base" in t ? t.base.scope : t.scope);
+
+/** A task's cache key: everything but trust, which can change without the files changing. */
+function taskKey(t: ReadTask): string {
+  return JSON.stringify("base" in t ? { ...t, base: { ...t.base, trusted: undefined } } : { ...t, trusted: undefined });
+}
+
+/** How the files of a task look on disk, without reading them: a folder is walked, files are stat'ed. */
+function taskStamp(t: ReadTask, files: string[]): string {
+  if (t.type === "folder") {
+    return sha(folderStamp(t.dir));
+  }
+
+  return sha([...new Set([t.file, ...files])].map((f) => fileStamp(f)).join("\n"));
+}
+
+/**
+ * Bumped when what a scan finds changes (new rules), so every item is read again. A new MultiFox
+ * version reads everything again too.
+ */
+const SCAN_RULES = 1;
+
+/** Everything is read again at least this often, whatever the stamps say. */
+const FULL_SCAN_TTL = 24 * 60 * 60 * 1000;
+
+interface ScanCacheFile {
+  version: string;
+
+  /** When everything was last read. */
+  fullAt: number;
+  items: Record<string, { stamp: string; files: string[]; found: Found[] }>;
+}
+
+/**
+ * The raw results of reading items, by task, with the stamp of their files: an item whose files
+ * did not change is not read again. Kept in the user's own MultiFox folder, never in a project (a
+ * repo could ship a cache that says its items are clean).
+ */
+class ScanCache {
+  private files = new Map<string, { prev: ScanCacheFile["items"]; next: ScanCacheFile; raw?: string }>();
+
+  /** Items read in this scan, and items taken from the cache. */
+  read = 0;
+  reused = 0;
+
+  constructor(
+    private readonly fileOf: (scope: Found["scope"]) => string,
+    private readonly full: boolean,
+    private readonly now: number,
+  ) {}
+
+  private open(file: string) {
+    let c = this.files.get(file);
+
+    if (!c) {
+      let raw: string | undefined;
+
+      try {
+        raw = readFileSync(file, "utf8");
+      } catch {
+        // no cache yet
+      }
+
+      let old: ScanCacheFile | undefined;
+
+      try {
+        old = raw ? (JSON.parse(raw) as ScanCacheFile) : undefined;
+      } catch {
+        // damaged: read everything again
+      }
+
+      const valid =
+        !this.full &&
+        old?.version === `${VERSION}:${SCAN_RULES}` &&
+        typeof old.items === "object" &&
+        this.now - old.fullAt < FULL_SCAN_TTL;
+
+      c = {
+        prev: valid ? old!.items : {},
+        next: { version: `${VERSION}:${SCAN_RULES}`, fullAt: valid ? old!.fullAt : this.now, items: {} },
+        raw,
+      };
+
+      this.files.set(file, c);
+    }
+
+    return c;
+  }
+
+  /** What a task finds: from the cache while its files are unchanged, read again otherwise. */
+  get(t: ReadTask): Found[] {
+    const c     = this.open(this.fileOf(taskScope(t)));
+    const key   = taskKey(t);
+    const prev  = c.prev[key];
+    const files = prev?.files ?? [];
+    const stamp = taskStamp(t, files);
+
+    if (prev && prev.stamp === stamp) {
+      c.next.items[key] = prev;
+      this.reused++;
+
+      return prev.found.map((f) => ({ ...f, trusted: taskTrusted(t) }));
+    }
+
+    const res = readTask(t);
+
+    this.read++;
+
+    // Changed while it was read: not kept, so the next scan reads it again.
+    if (taskStamp(t, files) === stamp) {
+      c.next.items[key] = { stamp: taskStamp(t, res.files), files: res.files, found: res.found };
+    }
+
+    return res.found;
+  }
+
+  /** Write the caches that changed; items no longer listed are dropped. */
+  save(): void {
+    for (const [file, c] of this.files) {
+      const text = JSON.stringify(c.next);
+
+      if (text !== c.raw) {
+        try {
+          writeText(file, text);
+        } catch {
+          // read-only home: everything is read again next time
+        }
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -813,6 +1026,9 @@ export class CapabilityRegistry {
   private current: CapabilityEntry[] = [];
   private running?: Promise<CapabilityChange[]>;
 
+  /** How many items the last scan read, and how many it took from the cache (unchanged files). */
+  lastScan = { read: 0, reused: 0 };
+
   /** Told the items a scan found flagged that were not flagged before (new, or changed). */
   onFlagged?: (entries: CapabilityEntry[]) => void;
 
@@ -887,12 +1103,18 @@ export class CapabilityRegistry {
   }
 
   /**
-   * Read everything again, compare with what was stored, write the changes to the log. A scan
-   * already under way is shared, not run twice.
+   * List everything again, read what changed (`full`: everything, r in /capabilities), compare
+   * with what was stored, write the changes to the log. A scan already under way is shared, not
+   * run twice.
    */
-  refresh(): Promise<CapabilityChange[]> {
+  refresh(full = false): Promise<CapabilityChange[]> {
+    // A full scan asked for while one runs (which may have used the cache): once it ends.
+    if (full && this.running) {
+      return this.running.catch(() => undefined).then(() => this.refresh(true));
+    }
+
     this.running ??= Promise.resolve()
-      .then(() => this.scanNow())
+      .then(() => this.scanNow(full))
       .finally(() => {
         this.running = undefined;
       });
@@ -900,9 +1122,23 @@ export class CapabilityRegistry {
     return this.running;
   }
 
-  private scanNow(): CapabilityChange[] {
-    const { found, servers } = inventory(this.paths, this.opts);
-    const stores             = new Map<string, StoreFile>();
+  /** Where read results are cached: the user's own MultiFox folder, one file per project. */
+  private cacheFile(scope: Found["scope"]): string {
+    const dir = join(this.paths.global.root, "state", "scan-cache");
+
+    return join(dir, scope === "project" ? `${sha(projectKey(this.paths))}.json` : "global.json");
+  }
+
+  private scanNow(full = false): CapabilityChange[] {
+    const listed      = inventory(this.paths, this.opts);
+    const cache       = new ScanCache((scope) => this.cacheFile(scope), full, Date.now());
+    const found       = listed.found.flatMap((i) => ("task" in i ? cache.get(i.task) : [i]));
+    const { servers } = listed;
+
+    cache.save();
+    this.lastScan = { read: cache.read, reused: cache.reused };
+
+    const stores = new Map<string, StoreFile>();
 
     const store = (file: string) => {
       if (!stores.has(file)) {
