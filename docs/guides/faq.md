@@ -18,11 +18,19 @@ Agents may not change MultiFox, Claude or Copilot configuration (`.multifox/`, `
 
 ## Why was a skill, tool or MCP server blocked?
 
-The security scan found something that looks malicious in it, such as a download that runs at once, reading keys and sending them out, or hidden instructions. Open `/capabilities` (the banner's Details does the same) and press `Enter` on the item to see each finding with its file and line. If you trust it, `a` allows that exact version; `d` deletes it. A Claude or Copilot agent doesn't start while one of its own items is flagged. An `npx` MCP server whose package couldn't be checked (offline, npm missing) stays blocked until a check works: press `r` to try again. See [capabilities and the security scan](capabilities-and-security-scan.md).
+The security scan found something that looks malicious in it, such as a download that runs at once, reading keys and sending them out, or hidden instructions. Open `/capabilities` (the banner's Details does the same) and press `Enter` on the item to see each finding with its file and line. If you trust it, `s` marks that exact version safe and `w` lets it load with its warnings; `b` keeps it blocked and `d` deletes it. A Claude or Copilot agent doesn't start while one of its own items is flagged. An `npx` MCP server whose package couldn't be checked (offline, npm missing) stays blocked until a check works: press `r` to try again. See [capabilities and the security scan](capabilities-and-security-scan.md).
+
+## How do I turn a skill, tool or MCP server off without deleting it?
+
+In `/capabilities`, select it and press `Space` to turn it off in this project, or `x` to turn it off everywhere. On its details page, `t` and `x` do the same and `e` turns it on again. It works for MultiFox's items and for Claude Code's and Copilot's. Agents leave it out the next time they start, and an agent that is already running is refused calls to it at once. Hooks can't be turned off on their own: block or delete them instead. Only you can change a switch; agents can't. See [turning items off](capabilities-and-security-scan.md#turning-items-off).
+
+## The scan warns about something I already checked. How do I clear the warning?
+
+Open the item in `/capabilities` and press `s` (safe). It then shows as `reviewed` instead of the warning count, and the findings stay listed on its details page. The verdict holds for that exact version: if the item changes, it is scanned again. `c` goes back to the scan's verdict.
 
 ## Why does yolo still ask?
 
-Some things are asked in every mode: anything outside the working folders (deletes list the files that would go), installs, downloads and clones, addresses that aren't https, and a shell command that runs `multifox config`. You can turn install approval and the https check off in your global config (`p` in `/capabilities`, or `--no-install-approval` for one run). Outside deletes are always asked.
+Some things are asked in every mode: anything outside the working folders (deletes list the files that would go), installs, downloads and clones, addresses that aren't https, and a shell command that runs `multifox config` or `multifox capabilities`. You can turn install approval and the https check off in your global config (`p` in `/capabilities`, or `--no-install-approval` for one run). Outside deletes are always asked.
 
 ## Can I turn the security scan off?
 

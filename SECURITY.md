@@ -28,6 +28,8 @@ Examples include:
 - a credential that reaches an agent's shell or an MCP server;
 - a delete outside the project, an install or an `http://` download that runs without being asked;
 - a flagged item that loads while `security.scan` is `block`;
+- an item turned off in `/capabilities` that still loads or can still be called;
+- an agent that changes a verdict or a switch in `/capabilities`;
 - a project or agent file that changes a `security` setting.
 
 ## Deletes, installs, insecure addresses and the security scan
@@ -47,8 +49,8 @@ details.
   what they added is scanned right after.
 - **Addresses that aren't https** (`http://`, `ftp://`, `git://` and similar), and options that turn
   certificate checks off, are asked in every mode, with no "always". Local addresses don't count.
-- **A shell command that runs `multifox config`** is asked in every mode, so an agent can't turn a
-  protection off.
+- **A shell command that runs `multifox config`** (or `multifox capabilities`) is asked in every mode,
+  so an agent can't turn a protection off.
 - **The security scan.** Every tool, MCP server and MCP tool, skill, agent, hook and plugin of
   MultiFox, Claude Code and Copilot is listed with what it can do (read, write, delete, run programs,
   use the network). Each one is scanned for malicious code when it appears and whenever it changes.
@@ -58,9 +60,15 @@ details.
   - the item is not loaded, and an MCP server is not started;
   - a Claude or Copilot agent does not start while one of its items is flagged.
 
-  A package that can't be checked is blocked until it can be. Allowing an item allows that exact
-  version: a change is scanned and blocked again. A model may give a second opinion on a flagged
-  item, but only you can clear the flag.
+  A package that can't be checked is blocked until it can be. Your verdict (safe, warning only,
+  block) holds for that exact version: a change is scanned again and the scan's verdict applies. A
+  model may give a second opinion on a flagged item, but only you can clear the flag.
+- **Turning items off.** Any item can be turned off in `/capabilities`, everywhere or in one project.
+  It is not loaded, and every call to it is refused in every mode, whatever `security.scan` says.
+  Claude Code and Copilot are given their own switches when an agent starts. Hooks, and items a
+  provider runs by itself, can only be blocked or deleted. Verdicts and switches are kept in
+  `~/.multifox/state/item-decisions.json`, which agents can't write to, and only the TUI changes
+  them.
 
 
 
@@ -170,7 +178,8 @@ These are design limits, not vulnerabilities. They are listed so you can decide 
   findings (install scripts, injection-like words in code comments) are shown and logged but don't
   block, because honest tools use them too. A model review can be fooled by the text it reads, which is
   why it never clears a flag. A package's install scripts that already ran are reported after the
-  install, not undone.
+  install, not undone. Claude Code has no switch for a plugin's skills or a subagent: turned off, they
+  stay listed to the model and only their calls are refused.
 - **The delete, install and https checks read text too.** A path or address a command builds at run
   time, or a script or program that deletes, downloads or connects on its own, is not seen. Deletes
   inside the project follow the permission mode: in `yolo` they run without asking.
