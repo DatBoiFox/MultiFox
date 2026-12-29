@@ -1,7 +1,8 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry:     ["src/bin.ts"],
+  // The scan worker is its own file: src/registry/scan-runner.ts loads dist/scan-worker.js.
+  entry:     { bin: "src/bin.ts", "scan-worker": "src/registry/scan-worker.ts" },
   format:    ["esm"],
   target:    "node22",
   platform:  "node",

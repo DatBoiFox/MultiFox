@@ -18,7 +18,7 @@ Everything is on by default. You can turn parts of it down in your global config
 
 Each item gets tags for what it can do (`read`, `write`, `delete`, `shell`, `network`) and the reason for each tag. The list is kept in `capabilities.json` under `~/.multifox/state/` and `.multifox/state/`. Whenever something new appears or what it can do changes, a dated line is written to `capabilities.log` next to it.
 
-Items are scanned again when they change. MultiFox notes the size and times of each item's files and reads only the items whose files changed, so a scan after the first is quick. Everything is read again once a day, after a MultiFox update, and with `r` in `/capabilities`. A project's items are listed but not used until you trust the project (`/trust`). `/trust` and `multifox trust` tell you how many of them are flagged before you trust it.
+Items are scanned again when they change. MultiFox notes the size and times of each item's files and reads only the items whose files changed, so a scan after the first is quick. The reading runs in a background thread, so a scan never slows down typing. Everything is read again once a day, after a MultiFox update, and with `r` in `/capabilities`. A project's items are listed but not used until you trust the project (`/trust`). `/trust` and `multifox trust` tell you how many of them are flagged before you trust it.
 
 ## What the scan looks for
 
