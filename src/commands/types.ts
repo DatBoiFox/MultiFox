@@ -9,7 +9,7 @@ export type DisplaySettings = Config["display"];
 export type ManageKind = "agents" | "skills" | "tools" | "mcp" | "providers";
 
 /** What /capabilities lists: everything, what the scan found something in, or what can delete, write or run commands. */
-export type CapFilter = "all" | "flagged" | "delete" | "write" | "shell";
+export type CapFilter = "all" | "flagged" | "delete" | "write" | "shell" | "off";
 
 /** How the agents rail groups agents. */
 export type GroupBy = "team" | "state" | "provider" | "group" | "worktree";

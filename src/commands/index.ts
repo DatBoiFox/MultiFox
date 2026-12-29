@@ -1378,16 +1378,16 @@ export const commands: Command[] = [
     name:    "capabilities",
     aliases: ["caps"],
     group:   "Manage",
-    usage:   "/capabilities [flagged|delete|write|shell|scan|security]",
+    usage:   "/capabilities [flagged|delete|write|shell|off|scan|security]",
     description:
-      "What every tool, MCP server, skill, agent, hook and plugin can do, and what the security scan found; review flagged items (allow, keep blocked, delete); `security` opens the security settings",
-    complete: choices(0, ["flagged", "delete", "write", "shell", "scan", "security"]),
+      "What every tool, MCP server, skill, agent, hook and plugin can do, and what the security scan found; turn items on or off, give your verdict on a version (safe, warning only, block), delete; `security` opens the security settings",
+    complete: choices(0, ["flagged", "delete", "write", "shell", "off", "scan", "security"]),
     run({ positional }, ctx) {
       const want   = positional[0];
-      const filter = (["flagged", "delete", "write", "shell"] as const).find((f) => f === want) ?? "all";
+      const filter = (["flagged", "delete", "write", "shell", "off"] as const).find((f) => f === want) ?? "all";
 
       if (want && want !== "scan" && want !== "all" && want !== "security" && filter === "all") {
-        throw new Error("Usage: /capabilities [flagged|delete|write|shell|scan|security]");
+        throw new Error("Usage: /capabilities [flagged|delete|write|shell|off|scan|security]");
       }
 
       ctx.ui.setView({

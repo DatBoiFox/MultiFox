@@ -39,7 +39,8 @@ import {
   capabilityPageRows,
   capabilityRows,
   deleteConfirmLines,
-  detailActions,
+  detailButtonRows,
+  detailKeys,
 } from "./CapabilitiesView";
 import { ManagerView, managerRows } from "./Manager";
 import { WorkspacesView } from "./Workspaces";
@@ -51,7 +52,9 @@ import { theme, contextChip } from "./theme";
 import { cleanLabel, sanitizeTerminal } from "../core/sanitize";
 import { topicOffer } from "../commands/handoff";
 import type { AgentRuntime } from "../core/agent-runtime";
-import { flaggedReport, needsCheck, type CapabilityEntry } from "../registry/capabilities";
+import { cannotTurnOff, flaggedReport, needsCheck, type CapabilityEntry } from "../registry/capabilities";
+import { isFlagged } from "../registry/security-scan";
+import type { OffWhere, VerdictLevel } from "../registry/decisions";
 import { SECURITY_FLAGS, SECURITY_SETTINGS, valueLabel, weakened, weakens, type SecurityKey } from "../config/security";
 import { confirmWizard } from "../commands/wizards";
 import type { IconMode } from "./icons";
@@ -1161,6 +1164,99 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     }
   };
 
+  /**
+   * The user's verdict on this version of an item (`undefined`: back to the scan's). One that lets a
+   * flagged item load, or drops the user's own block, asks first; one that raises protection is
+   * saved at once. Only the TUI comes here: agents have no way to change a verdict.
+   */
+  const chooseVerdict = (e: CapabilityEntry, level: VerdictLevel | undefined) => {
+    if (e.verdict?.level === level) {
+      return;
+    }
+
+    const what = cleanLabel(`${e.owner} ${e.kind} ${e.name}`);
+
+    const lower =
+      ((level === "safe" || level === "warn") && e.status === "flagged") ||
+      (level === undefined && e.verdict?.level === "block" && !isFlagged(e.findings));
+
+    const save = () => {
+      if (!manager.capabilities.setVerdict(e.id, level)) {
+        return needsCheck(e) ? "Its package needs a check first (r)" : "It changed or is gone: nothing was saved";
+      }
+
+      reload();
+
+      return level === "safe"
+        ? `Marked this version of ${what} safe`
+        : level === "warn"
+          ? `This version of ${what} loads with its warnings`
+          : level === "block"
+            ? `Blocked ${what}`
+            : `${what} follows the scan's verdict again`;
+    };
+
+    if (lower) {
+      const ask =
+        level === undefined
+          ? `Go back to the scan's verdict for ${what}? The scan found nothing that blocks it, so it loads again`
+          : level === "safe"
+            ? `Mark this exact version of ${what} safe? It loads although the scan flagged it; any change to it means a new scan`
+            : `Let this exact version of ${what} load with its warnings? Any change to it means a new scan`;
+
+      return ui.startWizard(confirmWizard("Verdict", ask, save, "Kept as it was"));
+    }
+
+    notify(save(), level === "block" ? "warn" : "ok");
+  };
+
+  /**
+   * Turn an item on, or off in this project or everywhere. Turning on an item the scan found
+   * something serious in, which would then load, asks first. Agents load the change when they
+   * start; calls to an item that is off are refused at once.
+   */
+  const chooseSwitch = (e: CapabilityEntry, where: OffWhere | "on") => {
+    const why = cannotTurnOff(e);
+
+    if (why) {
+      return notify(why, "warn");
+    }
+
+    // A project's own item is only in this project.
+    const to = where === "everywhere" && e.scope === "project" ? "project" : where;
+
+    if ((e.off ?? "on") === to) {
+      return;
+    }
+
+    const what = cleanLabel(`${e.owner} ${e.kind} ${e.name}`);
+
+    const save = () => {
+      if (!manager.capabilities.setOff(e.id, to)) {
+        return "It is gone: nothing was changed";
+      }
+
+      reload();
+
+      return to === "on"
+        ? `Turned ${what} on. Agents load it when they start`
+        : `Turned ${what} off ${to === "project" ? "in this project" : "everywhere"}. Agents leave it out when they start, and calls to it are refused now`;
+    };
+
+    if (to === "on" && isFlagged(e.findings) && !(e.status === "flagged" && capBlocks(e))) {
+      return ui.startWizard(
+        confirmWizard(
+          "Turn on",
+          `Turn ${what} on? The scan found something serious in it, and it would load`,
+          save,
+          "Kept off",
+        ),
+      );
+    }
+
+    notify(save(), to === "on" ? "ok" : "info");
+  };
+
   const capabilitiesKey = (v: Extract<View, { kind: "capabilities" }>, input: string, key: Key) => {
     const reg = manager.capabilities;
 
@@ -1220,42 +1316,19 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
     }
 
     if (capDetail) {
-      const e    = capDetail;
-      const can  = new Set(detailActions(e).map((a) => a.key));
-      const what = cleanLabel(`${e.owner} ${e.kind} ${e.name}`);
+      const e = capDetail;
+      const can = detailKeys(e);
+      const verdicts: Record<string, VerdictLevel | undefined> = { s: "safe", w: "warn", a: "warn", b: "block" };
 
-      if (input === "a" && can.has("a")) {
-        return ui.startWizard(
-          confirmWizard(
-            "Allow",
-            `Allow this exact version of ${what}? It loads although the scan flagged it; any change to it blocks it again`,
-            () => {
-              if (!reg.allow(e.id)) {
-                return needsCheck(e)
-                  ? "Its package needs a check first (r)"
-                  : "It changed or is gone: nothing was allowed";
-              }
-
-              reload();
-
-              return `Allowed this version of ${what}`;
-            },
-            "Kept blocked",
-          ),
-        );
+      if (can.has(input) && (input in verdicts || input === "c")) {
+        return chooseVerdict(e, verdicts[input]);
       }
 
-      if (input === "k" && can.has("k")) {
-        list();
+      // The switch keys: a reason instead when the item can't be turned off on its own.
+      const switches: Record<string, OffWhere | "on"> = { e: "on", t: "project", x: "everywhere" };
 
-        return notify(`Kept ${what} blocked`, "info");
-      }
-
-      if (input === "b" && can.has("b")) {
-        reg.revoke(e.id);
-        reload();
-
-        return notify(`${what} is blocked again`, "warn");
+      if (input in switches) {
+        return chooseSwitch(e, switches[input]!);
       }
 
       if (input === "d" && can.has("d")) {
@@ -1301,6 +1374,15 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
       setScroll(0);
 
       return setViewState({ ...v, detail: e.id, confirm: undefined });
+    }
+
+    // Space: on, or off in this project; x: off everywhere.
+    if (input === " " && e) {
+      return chooseSwitch(e, e.off ? "on" : "project");
+    }
+
+    if (input === "x" && e) {
+      return chooseSwitch(e, "everywhere");
     }
   };
 
@@ -2122,7 +2204,10 @@ export function App({ manager, version, iconMode, reload, onExit, watchAuth, wel
         ? deleteConfirmLines(capConfirm, contentWidth - 2)
         : capabilityDetailLines(capDetail!, contentWidth - 2, capBlocks(capDetail!));
 
-      return Math.max(0, lines.length - capabilityPageRows(bodyHeight, contentWidth - 2));
+      return Math.max(
+        0,
+        lines.length - capabilityPageRows(bodyHeight, contentWidth - 2, capConfirm ? 1 : detailButtonRows(capDetail!)),
+      );
     }
 
     return 0;

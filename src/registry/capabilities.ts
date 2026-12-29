@@ -1454,18 +1454,6 @@ export class CapabilityRegistry {
     return e;
   }
 
-  /** Let a flagged item load with its warnings (the verdict `warn`), for this exact version. */
-  allow(id: string): CapabilityEntry | undefined {
-    const e = this.current.find((x) => x.id === id);
-
-    return e && isFlagged(e.findings) ? this.setVerdict(id, "warn") : undefined;
-  }
-
-  /** Take back an allow: the scan's verdict applies again. */
-  revoke(id: string): CapabilityEntry | undefined {
-    return this.current.find((x) => x.id === id)?.verdict ? this.setVerdict(id, undefined) : undefined;
-  }
-
   /** Keep a model's explanation of a flagged item. It is shown, never used to clear the flag. */
   setReview(id: string, text: string): void {
     const e = this.current.find((x) => x.id === id);

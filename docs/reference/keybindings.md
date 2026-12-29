@@ -169,10 +169,11 @@ Press `?` with an empty prompt to see the keys of the screen you are on.
 
 | Keys | Action |
 |---|---|
-| `a / f / d / w / s` | show all, flagged, or what can delete, write or run commands |
+| `a / f / d / w / s / o` | show all, flagged, what can delete, write or run commands, or what is turned off |
 | `Enter` | details and review: what it can do, what the scan found |
-| `a` | allow this exact version of a flagged item (details page; asks first) |
-| `k / b` | keep it blocked / block an allowed item again (details page) |
+| `Space / x` | turn the selected item on or off in this project / off everywhere |
+| `s / w / b / c` | your verdict on this version: safe, warning only, block, or the scan's (details page; letting a flagged item load asks first) |
+| `e / t / x` | on, off in this project, off everywhere (details page) |
 | `d` | delete the item: lists everything that goes and asks first (details page) |
 | `p` | security settings: turn the scan, install approval and other protections down or up |
 | `← / → or Enter` | change the selected security setting (turning one down asks first) |

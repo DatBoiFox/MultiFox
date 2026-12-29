@@ -1295,9 +1295,10 @@ describe("Mouse", () => {
     await see(() => expect(lastFrame()).toContain("f flagged"));
   });
 
-  it("reviews a flagged item in /capabilities: allow after a yes, block again, delete after the file list", async () => {
+  it("gives a verdict on a flagged item in /capabilities, asking before it loads, and deletes after the file list", async () => {
     const { lastFrame, stdin, click } = await setup();
     const { reg, helper }             = await flaggedSkills();
+    const status                      = () => reg.entries().find((e) => e.name === "helper")!;
 
     stdin.write("/caps flagged");
     await wait(30);
@@ -1308,23 +1309,39 @@ describe("Mouse", () => {
     await see(() => expect(lastFrame()).toContain("Capabilities · details"));
     expect(strip(lastFrame()!)).toContain("high · download and run · SKILL.md:6");
 
-    // Keep blocked goes back to the list.
-    await click("[k] keep blocked");
-    await see(() => expect(lastFrame()).toContain("Kept multifox skill helper blocked"));
+    expect(strip(lastFrame()!)).toMatch(
+      /Verdict\s+\[s\] safe\s+\[w\] warning only\s+\[b\] block\s+\[c\] scan's verdict/,
+    );
 
-    // Allow asks first.
-    await click("helper", "blocked");
-    await click("helper", "blocked");
-    await see(() => expect(lastFrame()).toContain("Capabilities · details"));
-    await click("[a] allow this version");
-    await see(() => expect(lastFrame()).toContain("Allow this exact version of multifox skill helper?"));
+    expect(strip(lastFrame()!)).toMatch(/On\/off\s+\[e\] on\s+\[t\] off in this project\s+\[x\] off everywhere/);
+
+    // Warning only lets it load: it asks first.
+    await click("[w] warning only");
+
+    await see(() =>
+      expect(lastFrame()).toContain("Let this exact version of multifox skill helper load with its warnings?"),
+    );
+
     await click("yes", "no");
-    await see(() => expect(reg.entries().find((e) => e.name === "helper")!.status).toBe("allowed"));
-    await see(() => expect(strip(lastFrame()!)).toContain("[b] block again"));
+    await see(() => expect(status().status).toBe("allowed"));
+    await see(() => expect(lastFrame()).toContain("You let this exact version load with its warnings"));
     expect(lastFrame()).not.toContain("Security scan blocked");
 
-    await click("[b] block again");
-    await see(() => expect(reg.entries().find((e) => e.name === "helper")!.status).toBe("flagged"));
+    // Block raises protection: saved at once, and so is going back to the scan's verdict (it flags it).
+    await click("[b] block");
+    await see(() => expect(status()).toMatchObject({ status: "flagged", verdict: { level: "block" } }));
+    await see(() => expect(lastFrame()).toContain("You blocked it."));
+    await click("[c] scan's verdict");
+    await see(() => expect(status().verdict).toBeUndefined());
+    expect(status().status).toBe("flagged");
+
+    // Safe asks too; the findings stay on the page.
+    await click("[s] safe");
+    await see(() => expect(lastFrame()).toContain("Mark this exact version of multifox skill helper safe?"));
+    await click("yes", "no");
+    await see(() => expect(status().status).toBe("reviewed"));
+    await see(() => expect(lastFrame()).toContain("You marked this exact version safe"));
+    expect(strip(lastFrame()!)).toContain("high · download and run · SKILL.md:6");
 
     // Delete lists the files, No keeps them, Yes deletes.
     await click("[d] delete");
@@ -1340,6 +1357,88 @@ describe("Mouse", () => {
     await see(() => expect(lastFrame()).toContain("Deleted the MultiFox skill helper (1 file)"));
     expect(existsSync(helper)).toBe(false);
     expect(lastFrame()).not.toContain("Security scan blocked");
+  });
+
+  it("turns items on and off from the details page and the list", async () => {
+    const { lastFrame, stdin, click, wheel } = await setup();
+    const { reg } = await flaggedSkills();
+    const notes = () => reg.entries().find((e) => e.name === "notes")!;
+
+    // notes is further down the list: the wheel moves the selection to it.
+    const toNotes = async () => {
+      for (let i = 0; i < 9; i++) {
+        await wheel("down");
+      }
+
+      await see(() => expect(lastFrame()).toContain("> notes"));
+    };
+
+    stdin.write("/capabilities");
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("Flagged · blocked"));
+    await toNotes();
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("Capabilities · details"));
+
+    await click("[t] off in this project");
+    await see(() => expect(notes().off).toBe("project"));
+    await see(() => expect(lastFrame()).toContain("Turned off in this project: agents don't load it"));
+    await click("[x] off everywhere");
+    await see(() => expect(notes().off).toBe("everywhere"));
+    await click("[e] on");
+    await see(() => expect(notes().off).toBeUndefined());
+
+    // In the list: Space turns the selected row off here and on again, x off everywhere.
+    await click("Esc back to the list");
+    await see(() => expect(lastFrame()).toContain("o off 0"));
+    await see(() => expect(lastFrame()).toContain("> notes"));
+    await click("Space on/off here");
+    await see(() => expect(notes().off).toBe("project"));
+    await see(() => expect(strip(lastFrame()!)).toMatch(/notes .*off here/));
+    await click("o off 1");
+
+    // Only what is off: the flagged helper (still named in the banner) is not in the list.
+    await see(() => expect(lastFrame()).not.toContain("Flagged · blocked"));
+    expect(strip(lastFrame()!)).toMatch(/> notes .*off here/);
+    await click("Space on/off here");
+    await see(() => expect(notes().off).toBeUndefined());
+    await click("a all");
+    await toNotes();
+    await click("x off everywhere");
+    await see(() => expect(notes().off).toBe("everywhere"));
+  });
+
+  it("explains instead of turning off an item its provider can't turn off alone", async () => {
+    const { lastFrame, stdin, click } = await setup();
+    const userHome                    = join(env!.home, "..", "user");
+
+    mkdirSync(join(userHome, ".claude"), { recursive: true });
+
+    writeFileSync(
+      join(userHome, ".claude", "settings.json"),
+      JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "echo hi" }] }] } }),
+    );
+
+    const { reg } = await flaggedSkills();
+    const hook    = reg.entries().find((e) => e.kind === "hook")!;
+
+    stdin.write("/capabilities");
+    await wait(30);
+    stdin.write("\r");
+    await see(() => expect(lastFrame()).toContain("Flagged · blocked"));
+
+    // Hooks run commands: the shell filter brings them on screen.
+    await click("s shell");
+    await see(() => expect(lastFrame()).toContain("Claude Code · hooks"));
+    await click(hook.name);
+    await click(hook.name);
+    await see(() => expect(lastFrame()).toContain("Capabilities · details"));
+    expect(strip(lastFrame()!)).toMatch(/On\/off\s+Claude Code runs hooks by itself/);
+    expect(strip(lastFrame()!)).not.toContain("[t] off");
+    stdin.write("t");
+    await see(() => expect(lastFrame()).toContain("can't turn off a single one"));
+    expect(reg.entries().find((e) => e.kind === "hook")!.off).toBeUndefined();
   });
 
   it("scans again from /capabilities with r or a click", async () => {

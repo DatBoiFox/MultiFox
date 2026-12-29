@@ -1,4 +1,5 @@
 import { Box, Text } from "ink";
+import type { ReactNode } from "react";
 import type { CapFilter } from "../commands/types";
 import {
   SECURITY_DEFAULTS,
@@ -10,7 +11,13 @@ import {
   type SecuritySettings,
 } from "../config/security";
 import { cleanLabel } from "../core/sanitize";
-import { needsCheck, type CapabilityEntry, type ItemKind, type ItemOwner } from "../registry/capabilities";
+import {
+  cannotTurnOff,
+  needsCheck,
+  type CapabilityEntry,
+  type ItemKind,
+  type ItemOwner,
+} from "../registry/capabilities";
 import type { Capability } from "../registry/capability-scan";
 import type { DeletePlan } from "../registry/item-delete";
 import { GROUP_LABELS } from "../registry/security-scan";
@@ -22,8 +29,8 @@ import { shortPath, theme } from "./theme";
 /**
  * /capabilities: every tool, MCP server and tool, skill, agent, command, hook and plugin MultiFox,
  * Claude Code and Copilot may use, what each can do, and what the security scan found. Flagged
- * items come first; a details page explains one and holds the review (keep blocked, allow this
- * version, delete).
+ * items come first; a details page explains one and holds the user's choices: the verdict on this
+ * version (safe, warning only, block, the scan's), the switch (on, off here, off everywhere), delete.
  */
 
 export type { CapFilter };
@@ -35,6 +42,7 @@ export const CAP_FILTERS: Array<{ filter: CapFilter; key: string; label: string 
   { filter: "delete", key: "d", label: "delete" },
   { filter: "write", key: "w", label: "write" },
   { filter: "shell", key: "s", label: "shell" },
+  { filter: "off", key: "o", label: "off" },
 ];
 
 const OWNERS: ItemOwner[] = ["multifox", "claude", "copilot"];
@@ -84,6 +92,10 @@ export function capMatches(e: CapabilityEntry, filter: CapFilter): boolean {
     return e.status === "flagged" || e.status === "allowed" || e.findings.length > 0;
   }
 
+  if (filter === "off") {
+    return Boolean(e.off);
+  }
+
   return e.caps.includes(filter);
 }
 
@@ -91,7 +103,8 @@ export type CapRow = { kind: "heading"; text: string; danger?: boolean } | { kin
 
 /**
  * The list: blocked items first, then one group per owner and kind. Only `item` rows can be
- * selected; the selection counts those.
+ * selected; the selection counts those. A flagged item the user turned off is not loaded, so it
+ * stays in its group.
  */
 export function capabilityRows(
   entries: CapabilityEntry[],
@@ -99,7 +112,8 @@ export function capabilityRows(
   blocks: (e: CapabilityEntry) => boolean = () => true,
 ): CapRow[] {
   const shown          = entries.filter((e) => capMatches(e, filter));
-  const blocked        = shown.filter((e) => e.status === "flagged");
+  const isBlocked      = (e: CapabilityEntry) => e.status === "flagged" && !e.off;
+  const blocked        = shown.filter(isBlocked);
   const rows: CapRow[] = [];
   const byName         = (a: CapabilityEntry, b: CapabilityEntry) => a.name.localeCompare(b.name);
 
@@ -124,7 +138,7 @@ export function capabilityRows(
 
   for (const owner of OWNERS) {
     for (const kind of KINDS) {
-      const group = shown.filter((e) => e.owner === owner && e.kind === kind && e.status !== "flagged").sort(byName);
+      const group = shown.filter((e) => e.owner === owner && e.kind === kind && !isBlocked(e)).sort(byName);
 
       if (group.length) {
         rows.push({ kind: "heading", text: `${OWNER_NAME[owner]} · ${KIND_NAME[kind]} (${group.length})` });
@@ -141,15 +155,28 @@ export const capabilityItems = (rows: CapRow[]): CapabilityEntry[] =>
   rows.flatMap((r) => (r.kind === "item" ? [r.entry] : []));
 
 /** The status as a word, and its colour. `blocks: false` = flagged items load (security set to warn). */
-function statusOf(e: CapabilityEntry, blocks = true): { text: string; color: string } {
+export function statusOf(e: CapabilityEntry, blocks = true): { text: string; color: string } {
   const warnings = e.findings.length;
 
+  if (e.off) {
+    return { text: e.off === "project" ? "off here" : "off", color: theme.muted };
+  }
+
   if (e.status === "flagged") {
-    return { text: !blocks ? "flagged · loads" : needsCheck(e) ? "check needed" : "blocked", color: theme.err };
+    const you = e.verdict?.level === "block";
+
+    return {
+      text:  !blocks ? "flagged · loads" : you ? "blocked (you)" : needsCheck(e) ? "check needed" : "blocked",
+      color: theme.err,
+    };
   }
 
   if (e.status === "allowed") {
     return { text: "allowed", color: theme.warn };
+  }
+
+  if (e.status === "reviewed") {
+    return { text: "reviewed", color: theme.ok };
   }
 
   if (e.status === "not-scanned") {
@@ -161,11 +188,46 @@ function statusOf(e: CapabilityEntry, blocks = true): { text: string; color: str
     : { text: "clean", color: theme.ok };
 }
 
-/** Rows the list has for its lines: the title, the chips and the hints take the rest. */
-export const capabilityListRows = (height: number, width: number): number => Math.max(3, height - (width < 80 ? 4 : 3));
+/** The list's key hints, as the footer shows them (their actions are added when drawn). */
+const LIST_HINTS: Array<{ keys: string; label: string }> = [
+  { keys: "↑/↓", label: "select" },
+  { keys: "Enter", label: "details" },
+  { keys: "Space", label: "on/off here" },
+  { keys: "x", label: "off everywhere" },
+  { keys: "r", label: "scan again" },
+  { keys: "p", label: "security settings" },
+  { keys: "Esc", label: "back" },
+];
 
-/** Rows the details and the delete pages have for their lines: the title, the buttons and the hints take the rest. */
-export const capabilityPageRows = (height: number, width: number): number => Math.max(3, height - (width < 80 ? 4 : 3));
+/** How many lines key hints take at this width (Hints wraps whole hints, joined by " · "). */
+export function hintLines(items: Array<{ keys: string; label: string }>, width: number): number {
+  let lines = 1;
+  let used  = 0;
+
+  for (const [i, h] of items.entries()) {
+    const w = h.keys.length + 1 + h.label.length + (i > 0 ? 3 : 0);
+
+    if (used > 0 && used + w > width) {
+      lines++;
+      used = w - 3;
+    } else {
+      used += w;
+    }
+  }
+
+  return lines;
+}
+
+/** Rows the list has for its lines: the title, the chips and the hints take the rest. */
+export const capabilityListRows = (height: number, width: number): number =>
+  Math.max(3, height - 2 - hintLines(LIST_HINTS, width));
+
+/**
+ * Rows the details and the delete pages have for their lines: the title, the button rows and the
+ * hints take the rest.
+ */
+export const capabilityPageRows = (height: number, width: number, buttonRows = 1): number =>
+  Math.max(3, height - (width < 80 ? 3 : 2) - buttonRows);
 
 function itemLine(e: CapabilityEntry, width: number, selected: boolean, blocks = true): ContextLine {
   const grey   = !e.trusted || e.status === "not-scanned";
@@ -243,16 +305,42 @@ export function capabilityDetailLines(e: CapabilityEntry, width: number, blocks 
     lines.push(...wrapped(e.note, width, "", theme.muted));
   }
 
+  if (e.off) {
+    lines.push(
+      plain(
+        `Turned off ${e.off === "project" ? "in this project" : "everywhere"}: agents don't load it, and calls to it are refused.`,
+        theme.warn,
+      ),
+    );
+
+    if (e.owner === "claude" && e.kind === "agent") {
+      lines.push(plain("Claude Code still lists it to the model; every call to it is refused."));
+    }
+  }
+
   if (e.status === "allowed") {
     lines.push(
       plain(
-        "You allowed this exact version. Any change to it means a new scan, and it is blocked again if flagged.",
+        "You let this exact version load with its warnings. Any change to it means a new scan, and the scan's verdict applies again.",
         theme.warn,
       ),
     );
   }
 
-  if (e.status === "flagged" && !blocks) {
+  if (e.status === "reviewed") {
+    lines.push(
+      plain(
+        "You marked this exact version safe. The findings stay listed; any change to it means a new scan.",
+        theme.ok,
+      ),
+    );
+  }
+
+  if (e.verdict?.level === "block") {
+    lines.push(plain("You blocked it. c goes back to the scan's verdict.", theme.err));
+  }
+
+  if (e.status === "flagged" && !blocks && !e.off) {
     lines.push(
       plain(
         "Security is set to warn, so it loads although it is flagged (p in the list: security settings).",
@@ -354,25 +442,81 @@ export function deleteConfirmLines(plan: DeletePlan, width: number): ContextLine
   return lines;
 }
 
-/** The review actions on the details page, with their keys. */
-export function detailActions(e: CapabilityEntry): Array<{ key: string; label: string }> {
-  const out: Array<{ key: string; label: string }> = [];
+/** A button on the details page: its key, its label, and whether it is the choice in effect. */
+export interface CapAction {
+  key: string;
+  label: string;
+  current?: boolean;
+}
 
-  if (e.status === "flagged") {
-    out.push(needsCheck(e) ? { key: "r", label: "check again" } : { key: "a", label: "allow this version" });
-    out.push({ key: "k", label: "keep blocked" });
-  }
+/**
+ * The buttons of the details page. `verdict`: the user's verdict on this version, or the scan's;
+ * `switch`: on, off here, off everywhere, or the reason the item can't be turned off on its own;
+ * `other`: check again, delete.
+ */
+export interface DetailRows {
+  verdict: CapAction[];
+  switch: CapAction[] | string;
+  other: CapAction[];
+}
 
-  if (e.status === "allowed") {
-    out.push({ key: "b", label: "block again" });
+export function detailRows(e: CapabilityEntry): DetailRows {
+  const level = e.verdict?.level;
+
+  // A package that could not be checked can't be marked safe or warning-only.
+  const verdict: CapAction[] = [
+    ...(needsCheck(e)
+      ? []
+      : [
+          { key: "s", label: "safe", current: level === "safe" },
+          { key: "w", label: "warning only", current: level === "warn" },
+        ]),
+    { key: "b", label: "block", current: level === "block" },
+    { key: "c", label: "scan's verdict", current: !level },
+  ];
+
+  const why = cannotTurnOff(e);
+
+  // A project's own item lives in this project only: off is off here.
+  const sw: CapAction[] | string =
+    why ??
+    (e.scope === "project"
+      ? [
+          { key: "e", label: "on", current: !e.off },
+          { key: "t", label: "off", current: Boolean(e.off) },
+        ]
+      : [
+          { key: "e", label: "on", current: !e.off },
+          { key: "t", label: "off in this project", current: e.off === "project" },
+          { key: "x", label: "off everywhere", current: e.off === "everywhere" },
+        ]);
+
+  const other: CapAction[] = [];
+
+  if (needsCheck(e)) {
+    other.push({ key: "r", label: "check again" });
   }
 
   if (e.kind !== "builtin" && e.scope !== "builtin") {
-    out.push({ key: "d", label: e.kind === "mcp-tool" ? "delete its server" : "delete" });
+    other.push({ key: "d", label: e.kind === "mcp-tool" ? "delete its server" : "delete" });
   }
 
-  return out;
+  return { verdict, switch: sw, other };
 }
+
+/** Every key the details page answers to (`a`, the old allow, is warning only). */
+export function detailKeys(e: CapabilityEntry): Set<string> {
+  const rows = detailRows(e);
+
+  const keys = [...rows.verdict, ...(typeof rows.switch === "string" ? [] : rows.switch), ...rows.other].map(
+    (a) => a.key,
+  );
+
+  return new Set([...keys, ...(keys.includes("w") ? ["a"] : [])]);
+}
+
+/** How many button rows the details page has. */
+export const detailButtonRows = (e: CapabilityEntry): number => (detailRows(e).other.length ? 3 : 2);
 
 function Lines({ lines }: { lines: ContextLine[] }) {
   return (
@@ -531,15 +675,32 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
       ? deleteConfirmLines(p.confirm, width)
       : capabilityDetailLines(p.detail!, width, blocks(p.detail!));
 
-    const rows  = capabilityPageRows(height, width);
+    const rows  = capabilityPageRows(height, width, p.confirm ? 1 : detailButtonRows(p.detail!));
     const start = Math.min(p.scroll, Math.max(0, lines.length - rows));
 
-    const actions = p.confirm
-      ? [
-          { key: "y", label: "Delete" },
-          { key: "n", label: "Keep" },
-        ]
-      : detailActions(p.detail!);
+    const color = (k: string) =>
+      k === "d" || k === "y" ? theme.err : k === "s" || k === "w" ? theme.warn : theme.accent;
+
+    const buttons = (actions: CapAction[]) =>
+      actions.map((a) => (
+        <Clickable key={a.key} onClick={key(a.key)}>
+          <Text color={color(a.key)} inverse={a.current}>
+            [{a.key}] {a.label}
+          </Text>
+          <Text>{"  "}</Text>
+        </Clickable>
+      ));
+
+    const row = (label: string, body: ReactNode) => (
+      <Box>
+        <Box width={10} flexShrink={0}>
+          <Text color={theme.muted}>{label}</Text>
+        </Box>
+        {body}
+      </Box>
+    );
+
+    const d = p.confirm ? undefined : detailRows(p.detail!);
 
     return (
       <Box flexDirection="column" height={height}>
@@ -552,16 +713,29 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
         </Box>
         <Lines lines={lines.slice(start, start + rows)} />
         <Box flexGrow={1} />
-        <Box>
-          {actions.map((a) => (
-            <Clickable key={a.key} onClick={key(a.key)}>
-              <Text color={a.key === "d" || a.key === "y" ? theme.err : a.key === "a" ? theme.warn : theme.accent}>
-                [{a.key}] {a.label}
-              </Text>
-              <Text>{"  "}</Text>
-            </Clickable>
-          ))}
-        </Box>
+        {d ? (
+          <>
+            {row("Verdict", buttons(d.verdict))}
+            {row(
+              "On/off",
+              typeof d.switch === "string" ? (
+                <Text color={theme.muted} wrap="truncate">
+                  {cleanLabel(d.switch)}
+                </Text>
+              ) : (
+                buttons(d.switch)
+              ),
+            )}
+            {d.other.length ? row("", buttons(d.other)) : null}
+          </>
+        ) : (
+          <Box>
+            {buttons([
+              { key: "y", label: "Delete" },
+              { key: "n", label: "Keep" },
+            ])}
+          </Box>
+        )}
         <Hints
           items={[
             { keys: "↑/↓", label: "scroll" },
@@ -578,7 +752,7 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
   const selLine  = all.findIndex((r) => r.kind === "item" && r.entry === items[selected]);
   const rows     = capabilityListRows(height, width);
   const start    = Math.max(0, Math.min(selLine - Math.floor(rows / 2), all.length - rows));
-  const flaggedE = entries.filter((e) => e.status === "flagged");
+  const flaggedE = entries.filter((e) => e.status === "flagged" && !e.off);
   const flagged  = flaggedE.length;
   const blocked  = flaggedE.filter(blocks).length;
   const count    = (f: CapFilter) => entries.filter((e) => capMatches(e, f)).length;
@@ -638,13 +812,17 @@ export function CapabilitiesView(p: CapabilitiesViewProps) {
       )}
       <Box flexGrow={1} />
       <Hints
-        items={[
-          { keys: "↑/↓", label: "select" },
-          { keys: "Enter", label: "details", onPress: press && (() => press("", { return: true })) },
-          { keys: "r", label: "scan again", onPress: key("r") },
-          { keys: "p", label: "security settings", onPress: key("p") },
-          { keys: "Esc", label: "back", onPress: esc },
-        ]}
+        items={LIST_HINTS.map((h) => ({
+          ...h,
+          onPress:
+            h.keys === "↑/↓"
+              ? undefined
+              : h.keys === "Enter"
+                ? press && (() => press("", { return: true }))
+                : h.keys === "Esc"
+                  ? esc
+                  : key(h.keys === "Space" ? " " : h.keys),
+        }))}
       />
     </Box>
   );

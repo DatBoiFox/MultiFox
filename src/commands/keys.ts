@@ -109,13 +109,26 @@ export const KEY_HELP: KeyHelp[] = [
   { keys: "s", what: "MCP servers", on: ["context"] },
   { keys: "↑ / ↓", what: "scroll", on: ["context", "text"] },
   {
-    keys: "a / f / d / w / s",
-    what: "show all, flagged, or what can delete, write or run commands",
+    keys: "a / f / d / w / s / o",
+    what: "show all, flagged, what can delete, write or run commands, or what is turned off",
     on:   ["capabilities"],
   },
   { keys: "Enter", what: "details and review: what it can do, what the scan found", on: ["capabilities"] },
-  { keys: "a", what: "allow this exact version of a flagged item (details page; asks first)", on: ["capabilities"] },
-  { keys: "k / b", what: "keep it blocked / block an allowed item again (details page)", on: ["capabilities"] },
+  {
+    keys: "Space / x",
+    what: "turn the selected item on or off in this project / off everywhere",
+    on:   ["capabilities"],
+  },
+  {
+    keys: "s / w / b / c",
+    what: "your verdict on this version: safe, warning only, block, or the scan's (details page; letting a flagged item load asks first)",
+    on:   ["capabilities"],
+  },
+  {
+    keys: "e / t / x",
+    what: "on, off in this project, off everywhere (details page)",
+    on:   ["capabilities"],
+  },
   {
     keys: "d",
     what: "delete the item: lists everything that goes and asks first (details page)",

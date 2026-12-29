@@ -424,7 +424,7 @@ describe("Blocking flagged items", () => {
     expect(flaggedReport(reg.flagged())).toContain("downloads a script and runs it at once");
 
     // Allowed: this version loads, and stays allowed through a rescan.
-    reg.allow(entry.id);
+    reg.setVerdict(entry.id, "warn");
     expect(reg.blockedFile(join(paths.global.skills, "helper"))).toBeUndefined();
     await reg.refresh();
     expect(reg.entries().find((e) => e.name === "helper")!.status).toBe("allowed");
@@ -445,7 +445,7 @@ describe("Blocking flagged items", () => {
     write(skill, SKILL_BAD);
     await reg.refresh();
     expect(reg.entries().find((e) => e.name === "helper")!.status).toBe("allowed");
-    reg.revoke(entry.id);
+    reg.setVerdict(entry.id, undefined);
     expect(reg.entries().find((e) => e.name === "helper")!.status).toBe("flagged");
   });
 
@@ -795,7 +795,7 @@ describe("Packages that can't be checked, and untrusted projects", () => {
     expect(reg.blockedServer("srv", "global")).toMatch(/could not be checked/);
 
     // It can't be allowed blind.
-    expect(reg.allow(server.id)).toBeUndefined();
+    expect(reg.setVerdict(server.id, "warn")).toBeUndefined();
 
     // Back online: a plain scan waits a while before trying again, a forced one (r) checks at once.
     online = true;
