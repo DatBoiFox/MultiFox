@@ -277,6 +277,9 @@ export interface CustomToolContext {
 
   /** Why a tool file must not load (the security scan flagged it), or undefined. */
   blocked?: (file: string) => string | undefined;
+
+  /** Whether the user turned a tool file off in /capabilities: left out without a problem line. */
+  off?: (file: string) => boolean;
 }
 
 function shellTool(def: ToolDef, ctx: CustomToolContext): PortableTool {
@@ -447,6 +450,10 @@ export async function buildCustomTools(
   // Fresh hash: a tool file changed after /trust (by an agent's shell, say) doesn't load.
   for (const def of listTools(paths, projectTrustedNow(paths))) {
     if (only && !only.includes(def.name)) {
+      continue;
+    }
+
+    if (host.off?.(def.file)) {
       continue;
     }
 

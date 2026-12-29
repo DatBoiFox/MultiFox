@@ -90,14 +90,17 @@ class OpenAICompatSession implements ProviderSession {
     // checked when a call comes, not here (it would hide every edit tool).
     const listing = { ...this.ctx.toolPolicy, editFiles: undefined };
 
+    // A tool turned off in /capabilities is not offered (its calls are refused in gate as well).
+    const shown = (name: string) => decide(name, "yolo", listing) !== "deny" && !this.ctx.isOff?.(name, {});
+
     const defs: ChatCompletionTool[] = this.tools
-      .filter((t) => decide(t.name, "yolo", listing) !== "deny")
+      .filter((t) => shown(t.name))
       .map((t) => ({
         type:     "function",
         function: { name: t.name, description: t.description, parameters: toJsonSchema(t) },
       }));
 
-    const mcpTools = this.mcp.tools.filter((t) => decide(t.name, "yolo", listing) !== "deny");
+    const mcpTools = this.mcp.tools.filter((t) => shown(t.name));
 
     if (this.lazyMcp && mcpTools.length) {
       defs.push({

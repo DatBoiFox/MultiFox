@@ -41,10 +41,13 @@ export interface AccessContext {
 
 /**
  * A shell command that runs MultiFox's own `config` command: it could turn a protection off
- * (`multifox config set security.scan off --global`), so it is asked even in yolo.
+ * (`multifox config set security.scan off --global`), so it is asked even in yolo. The same goes for
+ * a `capabilities` command: switches and verdicts are the user's alone.
  */
 export function changesMultiFoxConfig(command: string): boolean {
-  return /\b(?:multifox|mfox)(?:\.cmd|\.js)?\b[^|;&\n]*\bconfig\b/i.test(command.replace(/['"`^\\]/g, ""));
+  return /\b(?:multifox|mfox)(?:\.cmd|\.js)?\b[^|;&\n]*\b(?:config|capabilities|caps)\b/i.test(
+    command.replace(/['"`^\\]/g, ""),
+  );
 }
 
 /** The category the access checks use: by origin for custom tools (see categoryFor). */
@@ -371,10 +374,18 @@ export interface Guarded {
  * always carries the message to give the model.
  */
 export function gate(
-  ctx: Pick<ProviderContext, "cwd" | "permissions" | "protectedRoots" | "toolPolicy" | "modeName">,
+  ctx: Pick<ProviderContext, "cwd" | "permissions" | "protectedRoots" | "toolPolicy" | "modeName"> &
+    Partial<Pick<ProviderContext, "isOff">>,
   name: string,
   input: unknown,
 ): Guarded {
+  // An item the user turned off in /capabilities: refused in every mode, yolo included.
+  const off = ctx.isOff?.(name, input);
+
+  if (off) {
+    return { verdict: "deny", message: `Denied: ${off}. Only the user can turn it on again` };
+  }
+
   const guarded = guardAccess(name, input, decide(name, ctx.permissions, ctx.toolPolicy, input), {
     cwd:             ctx.cwd,
     permissions:     ctx.permissions,

@@ -26,6 +26,7 @@ import { getAgent, listAgents, type ScopedAgentDef } from "../registry/agents";
 import { listSkills, renderSkills } from "../registry/skills";
 import { listMcp, mcpProblems } from "../registry/mcp";
 import { CapabilityRegistry, type CapabilityEntry } from "../registry/capabilities";
+import { claudeSwitches, copilotSwitches, KIND_LABEL, providerOwner } from "../registry/switches";
 import { nodePackages, scanNewPackages } from "../registry/package-scan";
 import { cleanReview, reviewFiles, reviewPrompt } from "../registry/model-review";
 import { listMcpTools } from "../mcp/client";
@@ -1427,6 +1428,7 @@ ${note}`
       bash:      this.config.bash,
       host:      toolHost,
       blocked:   (file) => this.blockedFile(file),
+      off:       (file) => this.offFile(file),
     });
 
     for (const p of custom.problems) {
@@ -1457,6 +1459,18 @@ ${note}`
 
     for (const b of [...mcpBlocked, ...this.blockedSkills(runtime)]) {
       runtime.system(`✖ ${b}`);
+    }
+
+    // Items the user turned off: one quiet line, not a warning each.
+    const owner = providerOwner(ref.def.type);
+    const off   = this.capabilityScans ? this.capabilities.offFor(owner).filter((e) => e.trusted) : [];
+
+    if (off.length) {
+      const names = off.slice(0, 5).map((e) => `${KIND_LABEL[e.kind]} ${e.name}`);
+
+      runtime.system(
+        `○ Turned off in /capabilities: ${names.join(", ")}${off.length > 5 ? ` and ${off.length - 5} more` : ""}`,
+      );
     }
 
     const ctx: ProviderContext = {
@@ -1612,6 +1626,18 @@ ${note}`
 
         return block;
       },
+
+      // Read when the provider starts (or restarts) its session: the switches as they are then.
+      get switches() {
+        return mgr.capabilityScans
+          ? {
+              claude:  claudeSwitches(mgr.capabilities.entries()),
+              copilot: copilotSwitches(mgr.capabilities.entries()),
+            }
+          : undefined;
+      },
+      isOff: (toolName, input) =>
+        this.capabilityScans ? this.capabilities.offCall(owner, toolName, input) : undefined,
     };
 
     const session = await adapter.createSession(ctx);
@@ -1970,11 +1996,11 @@ ${summary}`,
 
       def = getAgent(this.paths, ref);
 
-      // An agent file the security scan flagged is not used.
+      // An agent file the security scan flagged, or the user turned off, is not used.
       const block = def?.file ? this.blockedFile(def.file) : undefined;
 
       if (block) {
-        throw new Error(`${block}. Review it in /capabilities.`);
+        throw new Error(`${block}. ${this.offFile(def!.file!) ? "Turn it on" : "Review it"} in /capabilities.`);
       }
 
       if (!def) {
@@ -2087,18 +2113,33 @@ ${summary}`,
     return listSkills(this.paths).filter((s) => agent.spec.skills.includes(s.name) || agent.spec.skills.includes("*"));
   }
 
-  /** The skills an agent names that the security scan blocked, as lines to show. */
+  /** The skills an agent names that the security scan blocked, as lines to show (those turned off are listed apart). */
   private blockedSkills(agent: AgentRuntime): string[] {
     return this.namedSkills(agent)
-      .filter((s) => s.scope !== "builtin")
+      .filter((s) => s.scope !== "builtin" && !this.offFile(s.dir))
       .map((s) => this.blockedFile(s.dir))
       .filter((r): r is string => Boolean(r))
       .map((r) => `${r}; it was left out`);
   }
 
-  /** Why a MultiFox tool, skill or agent file must not load (only while the scans run, and set to block). */
+  /**
+   * Why a MultiFox tool, skill or agent file must not load: the user turned it off, or the scan
+   * flagged it and is set to block. Only while the scans run.
+   */
   private blockedFile(file: string): string | undefined {
-    return this.capabilityScans && this.security.scan === "block" ? this.capabilities.blockedFile(file) : undefined;
+    if (!this.capabilityScans) {
+      return undefined;
+    }
+
+    return (
+      this.capabilities.offFile(file) ??
+      (this.security.scan === "block" ? this.capabilities.blockedFile(file) : undefined)
+    );
+  }
+
+  /** Whether the user turned a MultiFox tool, skill or agent file off in /capabilities (whatever security.scan says). */
+  private offFile(file: string): boolean {
+    return this.capabilityScans && this.capabilities.offFile(file) !== undefined;
   }
 
   /** The security settings in effect (global config and this run's CLI flags; never a project's). */
@@ -2297,7 +2338,11 @@ ${agent.mode.prompt}`
         return false;
       }
 
-      // A server the security scan flagged is not started.
+      // A server the user turned off is left out (listed apart); one the security scan flagged is not started.
+      if (this.capabilityScans && this.capabilities.offServer(m.name, m.scope)) {
+        return false;
+      }
+
       const block =
         this.capabilityScans && this.security.scan === "block"
           ? this.capabilities.blockedServer(m.name, m.scope)

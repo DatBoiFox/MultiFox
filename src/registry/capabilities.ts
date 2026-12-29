@@ -41,6 +41,7 @@ import {
   type VerdictLevel,
 } from "./decisions";
 import { allSkillDefs } from "./skills";
+import { offEntryFor } from "./switches";
 import { allToolDefs } from "./tools";
 import { writeText } from "./fs-utils";
 import { isDir, listDir, readJsonFile, sha, type Found, type ReadResult, type ReadTask } from "./item-scan";
@@ -1266,6 +1267,37 @@ export class CapabilityRegistry {
     const e = this.flaggedAt(path);
 
     return e?.off ? CapabilityRegistry.blockReason(e) : undefined;
+  }
+
+  /** Why one of MultiFox's MCP servers is turned off (undefined when it is on). Not a scan matter. */
+  offServer(name: string, scope: "global" | "project"): string | undefined {
+    const e = this.current.find(
+      (x) => x.owner === "multifox" && x.kind === "mcp" && x.scope === scope && x.name === name && x.off,
+    );
+
+    return e ? CapabilityRegistry.blockReason(e) : undefined;
+  }
+
+  /**
+   * Why a tool call of an agent on `provider` would use an item the user turned off, or undefined.
+   * Asked at every call, so a switch changed while the agent runs applies at once.
+   */
+  offCall(provider: ItemOwner, toolName: string, input: unknown): string | undefined {
+    const e = offEntryFor(this.current, provider, toolName, input);
+
+    return e ? CapabilityRegistry.blockReason(e) : undefined;
+  }
+
+  /**
+   * Items turned off that an agent on `provider` would otherwise load: that provider's and MultiFox's
+   * own (MultiFox's built-in tools only for the models MultiFox runs itself).
+   */
+  offFor(provider: ItemOwner): CapabilityEntry[] {
+    return this.current.filter(
+      (e) =>
+        e.off &&
+        (e.owner === provider || (e.owner === "multifox" && (e.kind !== "builtin" || provider === "multifox"))),
+    );
   }
 
   /** Why one of MultiFox's MCP servers must not start: its launch line or one of its tools is flagged. */

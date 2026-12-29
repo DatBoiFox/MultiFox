@@ -317,6 +317,7 @@ class ClaudeSession implements ProviderSession {
   start(): void {
     const { ctx, sdk } = this;
     const sandboxed    = this.sandboxOptions();
+    const switches     = ctx.switches?.claude;
 
     const harness = sdk.createSdkMcpServer({
       name:    "multifox",
@@ -355,9 +356,17 @@ class ClaudeSession implements ProviderSession {
 
         // Folders the user added (/add-dir); MultiFox's own checks still decide every call.
         ...(ctx.protectedRoots?.extra?.length ? { additionalDirectories: [...ctx.protectedRoots.extra] } : {}),
-        permissionMode:  "default",
-        disallowedTools: [...CLAUDE_ALWAYS_OFF, ...(claudeDisallowed(ctx.agentDeny) ?? [])],
-        hooks:           routeThroughCanUseTool,
+        permissionMode: "default",
+        disallowedTools: [
+          ...CLAUDE_ALWAYS_OFF,
+          ...(claudeDisallowed(ctx.agentDeny) ?? []),
+          ...(switches?.disallowed ?? []),
+        ],
+
+        // Items turned off in /capabilities. Plugin skills and subagents have no switch: their
+        // calls are refused in canUseTool (gate → ctx.isOff).
+        ...(switches && Object.keys(switches.settings).length ? { settings: switches.settings } : {}),
+        hooks: routeThroughCanUseTool,
         ...(ctx.effort ? { effort: ctx.effort } : {}),
 
         // Newer models send empty thinking unless asked for a summary. Only the display changes:

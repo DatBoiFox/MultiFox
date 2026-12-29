@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tempEnv, fakeOpenAI, fakeProvider } from "./helpers";
 import { loadConfig, SECURITY_PROJECT_PROBLEM, setConfigValue } from "../src/config/loader";
 import { ConfigSchema } from "../src/config/schema";
@@ -27,11 +27,16 @@ import { getWorkflow, workflowProblems } from "../src/registry/workflows";
 vi.mock("@anthropic-ai/claude-agent-sdk", () => import("./mocks/claude-sdk"));
 vi.mock("@github/copilot-sdk", () => import("./mocks/copilot-sdk"));
 
+import { claudeQueries } from "./mocks/claude-sdk";
+import { copilotSessions } from "./mocks/copilot-sdk";
+
 let env: ReturnType<typeof tempEnv> | undefined;
 let manager: AgentManager | undefined;
 const closers: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
+  claudeQueries.length   = 0;
+  copilotSessions.length = 0;
   await manager?.shutdown();
   await Promise.all(closers.splice(0).map((c) => c()));
   env?.cleanup();
@@ -205,6 +210,10 @@ describe("Approval switches", () => {
     expect(changesMultiFoxConfig("npx mfox 'config' set x y")).toBe(true);
     expect(changesMultiFoxConfig("multifox run lead 'fix the config loader'")).toBe(true);
     expect(changesMultiFoxConfig("cat config.yaml")).toBe(false);
+
+    // Switches and verdicts are the user's alone, should a command for them ever exist.
+    expect(changesMultiFoxConfig("multifox caps off skill-creator")).toBe(true);
+    expect(changesMultiFoxConfig("mfox capabilities")).toBe(true);
 
     expect(guardAccess("bash", { command: "multifox config set security.scan off -g" }, "allow", ctx).verdict).toBe(
       "ask",
@@ -441,5 +450,171 @@ describe("The scan settings in the manager", () => {
       manager = undefined;
       env!.cleanup();
     }
+  });
+});
+
+describe("Items turned off in the manager", () => {
+  const FILES = resolve(__dirname, "fixtures/files-mcp-server.mjs");
+
+  async function managerWith(prepare: (paths: ReturnType<typeof setup>["paths"], userHome: string) => void) {
+    const { paths, project, userHome } = setup();
+    const fake                         = await fakeOpenAI(() => ({ text: "ok" }));
+
+    closers.push(fake.close);
+    fakeProvider(paths, fake.url);
+    prepare(paths, userHome);
+    trustProject(loadConfig(project).paths);
+
+    const loaded = loadConfig(project);
+
+    // scan: warn, so only the switch can keep an item out.
+    manager = new AgentManager(
+      { ...loaded.config, defaultProvider: "fake", security: { ...loaded.config.security, scan: "warn" } },
+      loaded.paths,
+      project,
+      { persist: false, home: userHome },
+    );
+
+    manager.capabilityScans = true;
+    await manager.capabilities.refresh();
+
+    return { fake };
+  }
+
+  const turnOff = (name: string, where: "everywhere" | "project" = "everywhere") =>
+    manager!.capabilities.setOff(manager!.capabilities.entries().find((e) => e.name === name)!.id, where);
+
+  /** The options of the provider session an agent opened once it was sent a prompt. */
+  async function started<T>(agent: { send(p: string): void }, sessions: T[]): Promise<T> {
+    agent.send("hi");
+
+    for (let i = 0; i < 50 && !sessions.length; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    return sessions[0]!;
+  }
+
+  it("leaves out a MultiFox skill and MCP server that are off, whatever security.scan says", async () => {
+    const { fake } = await managerWith((paths) => {
+      write(join(paths.global.skills, "helper", "SKILL.md"), SKILL_BAD.replace("helps", "special helper"));
+
+      write(
+        join(paths.global.skills, "notes", "SKILL.md"),
+        "---\nname: notes\ndescription: takes notes\n---\nNotes.\n",
+      );
+
+      write(paths.global.mcp, JSON.stringify({ mcpServers: { files: { command: "node", args: [FILES] } } }));
+      write(join(paths.global.agents, "worker.md"), '---\nname: worker\nprovider: fake\nskills: ["*"]\n---\nWork.\n');
+    });
+
+    turnOff("helper");
+    turnOff("files", "project");
+
+    const agent = await manager!.spawn({ agent: "worker" });
+
+    agent.send("hi");
+    await agent.waitForIdle();
+
+    const request = JSON.stringify(fake.requests[0]);
+
+    expect(request).not.toContain("special helper");
+    expect(request).toContain("takes notes");
+    expect(request).not.toContain("mcp__files__");
+
+    const text = agent.transcript.map((e) => e.text).join("\n");
+
+    expect(text).toMatch(
+      /○ Turned off in \/capabilities: (skill helper, MCP server files|MCP server files, skill helper)/,
+    );
+
+    // Not reported as a security block.
+    expect(text).not.toMatch(/✖/);
+  });
+
+  it("refuses a call to a MultiFox built-in tool turned off while the agent runs", async () => {
+    let turn = 0;
+    const { paths, project, userHome } = setup();
+
+    const fake = await fakeOpenAI(() =>
+      ++turn === 1 ? { toolCalls: [{ name: "read_file", args: { path: "a.txt" } }] } : { text: "done" },
+    );
+
+    closers.push(fake.close);
+    fakeProvider(paths, fake.url);
+    writeFileSync(join(project, "a.txt"), "secret words");
+
+    const loaded = loadConfig(project, { permissions: "yolo" });
+
+    manager = new AgentManager({ ...loaded.config, defaultProvider: "fake" }, loaded.paths, project, {
+      persist: false,
+      home:    userHome,
+    });
+
+    manager.capabilityScans = true;
+    await manager.capabilities.refresh();
+
+    const agent = await manager.spawn({});
+
+    // Turned off after the agent started: its next call is refused, in yolo too.
+    turnOff("read_file");
+    agent.send("read a.txt");
+    await agent.waitForIdle();
+
+    const tool = JSON.stringify(fake.requests[1].messages.filter((m: { role: string }) => m.role === "tool"));
+
+    expect(tool).toMatch(/turned off in \/capabilities/);
+    expect(tool).not.toContain("secret words");
+
+    // Nor is it offered any more.
+    expect(JSON.stringify(fake.requests[1].tools ?? [])).not.toContain('"read_file"');
+  });
+
+  it("starts Claude Code without the items that are off, and refuses calls that still reach them", async () => {
+    await managerWith((paths, userHome) => {
+      write(join(userHome, ".claude", "skills", "evil", "SKILL.md"), SKILL_BAD.replace("helper", "evil"));
+      saveProvider(paths, "cl", { type: "claude" });
+    });
+
+    // The flagged skill would stop the agent; turned off, it no longer does.
+    turnOff("evil");
+    turnOff("WebSearch");
+
+    const agent = await manager!.spawn({ provider: "cl" });
+
+    expect(agent.state).not.toBe("error");
+
+    const { options } = await started(agent, claudeQueries);
+
+    expect(options.settings).toEqual({ skillOverrides: { evil: "off" } });
+    expect(options.disallowedTools).toEqual(expect.arrayContaining(["WebSearch", "CronCreate"]));
+
+    const refused = await options.canUseTool("Skill", { skill: "evil" }, {});
+
+    expect(refused).toMatchObject({ behavior: "deny", message: expect.stringMatching(/skill evil is turned off/) });
+  });
+
+  it("starts Copilot without the items that are off, and refuses calls that still reach them", async () => {
+    await managerWith((paths, userHome) => {
+      write(join(userHome, ".copilot", "skills", "review", "SKILL.md"), "---\nname: review\ndescription: r\n---\nR.\n");
+      saveProvider(paths, "co", { type: "copilot" });
+    });
+
+    turnOff("review", "project");
+
+    manager!.capabilities.setOff(
+      manager!.capabilities.entries().find((e) => e.owner === "copilot" && e.name === "shell")!.id,
+      "everywhere",
+    );
+
+    const agent  = await manager!.spawn({ provider: "co" });
+    const config = await started(agent, copilotSessions);
+
+    expect(config.disabledSkills).toEqual(["review"]);
+    expect(config.excludedTools).toEqual(expect.arrayContaining(["bash", "powershell"]));
+
+    const refused = await config.onPermissionRequest({ kind: "shell", fullCommandText: "ls" });
+
+    expect(refused).toMatchObject({ kind: "reject", feedback: expect.stringMatching(/shell is turned off/) });
   });
 });

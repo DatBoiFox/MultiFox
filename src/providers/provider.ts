@@ -7,6 +7,7 @@ import type { BashSettings } from "../core/env";
 import type { ToolHost } from "../sandbox/tool-host";
 import type { SandboxAgentHost } from "../sandbox/claude";
 import type { SessionContext } from "../core/context-report";
+import type { ClaudeSwitches, CopilotSwitches } from "../registry/switches";
 
 export interface ProviderContext {
   agentName: string;
@@ -88,6 +89,18 @@ export interface ProviderContext {
    * Returns a reason when the server must not be used (the security scan flagged a tool).
    */
   onMcpTools?(server: string, def: McpServerDef, tools: ListedMcpTool[]): string | undefined | void;
+
+  /**
+   * Items the user turned off in /capabilities, as Claude Code's and Copilot's own options. Read
+   * when the provider starts its session.
+   */
+  switches?: { claude: ClaudeSwitches; copilot: CopilotSwitches };
+
+  /**
+   * Why a tool call would use an item the user turned off, or undefined. Asked at every call
+   * (gate), so a switch changed while the agent runs applies at once.
+   */
+  isOff?(toolName: string, input: unknown): string | undefined;
 }
 
 export interface ProviderSession {

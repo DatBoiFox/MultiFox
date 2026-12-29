@@ -16,6 +16,7 @@ import { copilotKeeps, envOptions, scrubbedEnv, type BashSettings } from "../cor
 import type { PortableTool } from "../core/types";
 import type { McpContext, SessionContext } from "../core/context-report";
 import type { SandboxAgentHost } from "../sandbox/claude";
+import type { CopilotSwitches } from "../registry/switches";
 import { copilotHostView, copilotRuntimeCommand, guestCopilotMcp, killRuntimeArgv } from "../sandbox/copilot";
 
 type SDK = typeof import("@github/copilot-sdk");
@@ -288,6 +289,18 @@ export function copilotRepoOptions(trusted: boolean | undefined) {
   };
 }
 
+/**
+ * Items turned off in /capabilities, as session options: only the lists that have something in
+ * them. A call that still reaches one is refused in onPermissionRequest (gate → ctx.isOff).
+ */
+export function copilotSwitchOptions(s: CopilotSwitches | undefined) {
+  return {
+    ...(s?.disabledSkills.length ? { disabledSkills: s.disabledSkills } : {}),
+    ...(s?.disabledMcpServers.length ? { disabledMcpServers: s.disabledMcpServers } : {}),
+    ...(s?.excludedTools.length ? { excludedTools: s.excludedTools } : {}),
+  };
+}
+
 /** A runtime event; its `data` differs per type and the SDK does not type most of them. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type CopilotEvent = { type: string; agentId?: string; data: Record<string, any> };
@@ -362,6 +375,7 @@ class CopilotAgentSession implements ProviderSession {
       streaming:  true,
       mcpServers: mcp as never,
       ...copilotRepoOptions(ctx.projectTrusted),
+      ...copilotSwitchOptions(ctx.switches?.copilot),
       tools: ctx.tools.map((t) =>
         sdk.defineTool(t.name, {
           description: t.description,
