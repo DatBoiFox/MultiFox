@@ -1,7 +1,7 @@
 {
   "name": "multifox",
   "version": "0.1.0",
-  "description": "MultiFox - a multi-agent, multi-provider CLI harness (Claude, GitHub Copilot, any OpenAI-compatible BYOM)",
+  "description": "Agent harness and orchestrator for the terminal: your own models, Claude Code and GitHub Copilot under one set of rules",
   "type": "module",
   "bin": {
     "multifox": "dist/bin.js",

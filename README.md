@@ -1,12 +1,21 @@
 # 🦊 MultiFox
 
 ```
- /\     /\    MultiFox — a multi-agent, multi-provider CLI harness
+ /\     /\    MultiFox — an agent harness and orchestrator for the terminal
 /  \___/  \
-\  o   o  /   Run a whole pack of agents at once (Claude, GitHub Copilot,
- \   v   /    any OpenAI-compatible model), watch what each one is doing,
-  \_____/     and let them collaborate on the same or different projects.
+\  o   o  /   Run a pack of agents at once: its own agent loop for any
+ \   v   /    OpenAI-compatible model, plus Claude Code and GitHub Copilot,
+  \_____/     all under one set of permissions, sandbox and security checks.
 ```
+
+## What it is
+
+MultiFox does two jobs:
+
+- **A harness for your own models.** For any OpenAI-compatible endpoint (a hosted API or a local server such as Ollama), MultiFox runs the agent loop itself: tools, context compaction, permissions and the sandbox.
+- **An orchestrator for Claude Code and GitHub Copilot.** Their own harnesses run those agents. MultiFox drives them through their SDKs and adds its permission rules, sandbox, extra tools and security scan on top.
+
+On top of both, agents can delegate to each other, hand work over to another provider, and run together as workflows. You watch and steer all of them from one TUI.
 
 ## Install
 
