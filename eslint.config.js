@@ -5,11 +5,37 @@ import alignProperties from "./eslint-rules/align-properties.js";
 
 /**
  * typescript-eslint's recommended rules, plus layout rules. Prettier wraps long lines; the layout
- * rules add what Prettier does not do: braces on every block, blank lines around blocks and
- * before returns, and aligned values. `npm run format` runs both in the right order.
+ * rules add what Prettier does not do: braces on every block, blank lines around blocks,
+ * declarations, multi-line statements and comments, blank lines before returns and throws (and
+ * around awaits in src), and aligned values. `npm run format` runs both in the right order.
  */
 
-const blocks = ["block-like", "if", "for", "while", "do", "switch", "try"];
+const blocks    = ["block-like", "if", "for", "while", "do", "switch", "try"];
+const multiline = ["multiline-expression", "multiline-const", "multiline-let"];
+const topLevel  = ["interface", "multiline-type", "multiline-export", "function", "class", "enum"];
+const awaits    = { selector: "ExpressionStatement[expression.type='AwaitExpression']" };
+
+const padding = [
+  { blankLine: "always", prev: "*", next: blocks },
+  { blankLine: "always", prev: blocks, next: "*" },
+  { blankLine: "always", prev: "*", next: ["const", "let"] },
+  { blankLine: "always", prev: ["const", "let"], next: "*" },
+  { blankLine: "any", prev: ["const", "let"], next: ["const", "let"] },
+  { blankLine: "always", prev: "*", next: multiline },
+  { blankLine: "always", prev: multiline, next: "*" },
+  { blankLine: "always", prev: "*", next: topLevel },
+  { blankLine: "always", prev: topLevel, next: "*" },
+  { blankLine: "always", prev: "*", next: ["return", "throw", "continue"] },
+  { blankLine: "any", prev: ["case", "default"], next: ["case", "default"] },
+  { blankLine: "always", prev: "directive", next: "*" },
+];
+
+// In src an await is a step of its own; tests keep their step-by-step sequences together.
+const awaitPadding = [
+  { blankLine: "always", prev: "*", next: awaits },
+  { blankLine: "always", prev: awaits, next: "*" },
+  { blankLine: "any", prev: awaits, next: awaits },
+];
 
 export default [
   { ignores: ["dist/", "node_modules/", "coverage/", ".multifox/"] },
@@ -48,21 +74,32 @@ export default [
       local:        { rules: { "align-assignments": alignAssignments, "align-properties": alignProperties } },
     },
     rules: {
-      curly:                    ["error", "all"],
+      curly: ["error", "all"],
       "@stylistic/brace-style": ["error", "1tbs", { allowSingleLine: false }],
-      "@stylistic/padding-line-between-statements": [
+      "@stylistic/padding-line-between-statements": ["error", ...padding],
+      "@stylistic/lines-around-comment": [
         "error",
-        { blankLine: "always", prev: "*", next: blocks },
-        { blankLine: "always", prev: blocks, next: "*" },
-        { blankLine: "always", prev: ["const", "let"], next: "*" },
-        { blankLine: "any", prev: ["const", "let"], next: ["const", "let"] },
-        { blankLine: "always", prev: "*", next: "return" },
-        { blankLine: "any", prev: ["case", "default"], next: ["case", "default"] },
-        { blankLine: "always", prev: "directive", next: "*" },
+        {
+          beforeLineComment:   true,
+          beforeBlockComment:  true,
+          allowBlockStart:     true,
+          allowObjectStart:    true,
+          allowArrayStart:     true,
+          allowClassStart:     true,
+          allowInterfaceStart: true,
+          allowTypeStart:      true,
+          allowEnumStart:      true,
+          allowModuleStart:    true,
+          ignorePattern:       "^\\s*(eslint|@ts-|prettier)",
+        },
       ],
       "@stylistic/lines-between-class-members": ["error", "always", { exceptAfterSingleLine: true }],
       "local/align-assignments":                "error",
       "local/align-properties":                 "error",
     },
+  },
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    rules: { "@stylistic/padding-line-between-statements": ["error", ...padding, ...awaitPadding] },
   },
 ];
