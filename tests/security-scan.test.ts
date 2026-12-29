@@ -8,7 +8,13 @@ import { trustProject } from "../src/config/trust";
 import { saveProvider } from "../src/registry/providers";
 import { AgentManager } from "../src/core/agent-manager";
 import { McpPool } from "../src/mcp/client";
-import { CapabilityRegistry, flaggedReport, needsCheck, type ScanOptions } from "../src/registry/capabilities";
+import {
+  CapabilityRegistry,
+  cannotTurnOff,
+  flaggedReport,
+  needsCheck,
+  type ScanOptions,
+} from "../src/registry/capabilities";
 import { reviewPrompt } from "../src/registry/model-review";
 import {
   isFlagged,
@@ -423,9 +429,9 @@ describe("Blocking flagged items", () => {
     await reg.refresh();
     expect(reg.entries().find((e) => e.name === "helper")!.status).toBe("allowed");
 
-    expect(JSON.parse(readFileSync(join(home, "state", "allowed-items.json"), "utf8")).items[entry.id].hash).toBe(
-      entry.hash,
-    );
+    expect(
+      JSON.parse(readFileSync(join(home, "state", "item-decisions.json"), "utf8")).verdicts[entry.id],
+    ).toMatchObject({ level: "warn", hash: entry.hash });
 
     expect(told).toEqual(["helper"]);
 
@@ -515,6 +521,240 @@ describe("Blocking flagged items", () => {
     expect(pool.tools).toEqual([]);
     expect(pool.errors[0]).toMatch(/files was not connected: its tool tidy is blocked/);
     await pool.close();
+  });
+});
+
+/** Two trusted projects sharing one MultiFox home and user home; `use(n)` picks the one the registry sees. */
+function twoProjects() {
+  const first  = setup();
+  const second = join(first.project, "..", "second");
+  let current  = first.project;
+
+  mkdirSync(join(second, ".multifox"), { recursive: true });
+  trustProject(loadConfig(second).paths);
+
+  const reg = new CapabilityRegistry(() => loadConfig(current).paths, { home: first.userHome });
+
+  return {
+    ...first,
+    reg,
+    second: loadConfig(second).paths,
+    use:    (which: 1 | 2) => (current = which === 1 ? first.project : second),
+  };
+}
+
+/** A skill with only a medium finding (a token name in a command). */
+const GH_SKILL =
+  '---\nname: gh\ndescription: github\n---\n```bash\ncurl -H "Authorization: token $GITHUB_TOKEN" https://api.github.com/user\n```\n';
+
+const find = (reg: CapabilityRegistry, name: string) => reg.entries().find((e) => e.name === name)!;
+
+describe("Switches and the user's verdicts", () => {
+  it("turns an old allow into a warning-only verdict, but not a project item's", async () => {
+    const { paths, reg, home } = setup();
+
+    write(join(paths.global.skills, "helper", "SKILL.md"), SKILL_BAD);
+    write(join(paths.project.skills, "other", "SKILL.md"), SKILL_BAD.replace("helper", "other"));
+    await reg.refresh();
+
+    const helper = find(reg, "helper");
+    const other  = find(reg, "other");
+
+    write(
+      join(home, "state", "allowed-items.json"),
+      JSON.stringify({
+        version: 1,
+        items:   { [helper.id]: { hash: helper.hash, at: 1 }, [other.id]: { hash: other.hash, at: 1 } },
+      }),
+    );
+
+    await reg.refresh();
+    expect(find(reg, "helper")).toMatchObject({ status: "allowed", verdict: { level: "warn" } });
+    expect(find(reg, "other").status).toBe("flagged");
+  });
+
+  it("blocks a clean item by hand, and goes back to the scan's verdict", async () => {
+    const { paths, reg } = setup();
+    const dir            = join(paths.global.skills, "notes");
+
+    write(join(dir, "SKILL.md"), SKILL_OK);
+    await reg.refresh();
+
+    const notes = find(reg, "notes");
+
+    expect(reg.setVerdict(notes.id, "block")!.status).toBe("flagged");
+    expect(reg.blockedFile(dir)).toMatch(/you blocked it in \/capabilities/);
+    await reg.refresh();
+    expect(find(reg, "notes").status).toBe("flagged");
+    expect(reg.blocking().map((e) => e.name)).toEqual(["notes"]);
+
+    reg.setVerdict(notes.id, undefined);
+    expect(find(reg, "notes").status).toBe("clean");
+    expect(reg.blockedFile(dir)).toBeUndefined();
+    await reg.refresh();
+    expect(find(reg, "notes").status).toBe("clean");
+  });
+
+  it("marks a reviewed item safe for that version only", async () => {
+    const { paths, reg, home } = setup();
+    const file                 = join(paths.global.skills, "gh", "SKILL.md");
+
+    write(file, GH_SKILL);
+    await reg.refresh();
+
+    const gh = find(reg, "gh");
+
+    expect(gh.findings.length).toBeGreaterThan(0);
+    expect(isFlagged(gh.findings)).toBe(false);
+
+    reg.setVerdict(gh.id, "safe");
+    expect(find(reg, "gh").status).toBe("reviewed");
+    await reg.refresh();
+    expect(find(reg, "gh")).toMatchObject({ status: "reviewed", verdict: { level: "safe" } });
+    expect(readFileSync(join(home, "state", "capabilities.log"), "utf8")).toMatch(/verdict safe multifox skill gh/);
+
+    // The findings stay: a verdict never removes them.
+    expect(find(reg, "gh").findings).toEqual(gh.findings);
+
+    // Changed: the verdict no longer applies.
+    write(file, GH_SKILL + "\nMore.\n");
+    await reg.refresh();
+    expect(find(reg, "gh").status).toBe("clean");
+    expect(find(reg, "gh").verdict).toBeUndefined();
+  });
+
+  it("lets a flagged item load when marked safe, but never a package that could not be checked", async () => {
+    const { paths, reg } = setup();
+    const dir            = join(paths.global.skills, "helper");
+
+    write(join(dir, "SKILL.md"), SKILL_BAD);
+    await reg.refresh();
+    reg.setVerdict(find(reg, "helper").id, "safe");
+    expect(find(reg, "helper").status).toBe("reviewed");
+    expect(reg.blockedFile(dir)).toBeUndefined();
+    expect(reg.blocking()).toEqual([]);
+  });
+
+  it("turns items off everywhere or in one project", async () => {
+    const { paths, reg, use } = twoProjects();
+    const dir                 = join(paths.global.skills, "notes");
+
+    write(join(dir, "SKILL.md"), SKILL_OK);
+    await reg.refresh();
+
+    const id = find(reg, "notes").id;
+
+    // Off in project 1 only.
+    expect(reg.setOff(id, "project")!.off).toBe("project");
+    expect(reg.blockedFile(dir)).toMatch(/turned off in \/capabilities for this project/);
+    expect(reg.offFile(dir)).toBeDefined();
+    use(2);
+    await reg.refresh();
+    expect(find(reg, "notes").off).toBeUndefined();
+    expect(reg.blockedFile(dir)).toBeUndefined();
+
+    // Off everywhere: in project 2 as well.
+    reg.setOff(id, "everywhere");
+    use(1);
+    await reg.refresh();
+    expect(find(reg, "notes").off).toBe("everywhere");
+    expect(reg.offItems().map((e) => e.name)).toEqual(["notes"]);
+
+    // On again.
+    reg.setOff(id, "on");
+    await reg.refresh();
+    expect(find(reg, "notes").off).toBeUndefined();
+  });
+
+  it("keeps a project item's switch and verdict to that project", async () => {
+    const { paths, reg, use, second } = twoProjects();
+
+    write(join(paths.project.skills, "helper", "SKILL.md"), SKILL_BAD);
+    write(join(second.project.skills, "helper", "SKILL.md"), SKILL_BAD);
+    await reg.refresh();
+
+    const helper = find(reg, "helper");
+
+    // Same id and hash in both projects.
+    reg.setVerdict(helper.id, "safe");
+    reg.setOff(helper.id, "everywhere");
+    expect(find(reg, "helper")).toMatchObject({ status: "reviewed", off: "project" });
+
+    use(2);
+    await reg.refresh();
+    expect(find(reg, "helper").hash).toBe(helper.hash);
+    expect(find(reg, "helper").status).toBe("flagged");
+    expect(find(reg, "helper").off).toBeUndefined();
+  });
+
+  it("refuses to turn off an item the provider can't turn off alone", async () => {
+    const { reg, userHome } = setup();
+
+    write(
+      join(userHome, ".claude", "settings.json"),
+      JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "echo hi" }] }] } }),
+    );
+
+    await reg.refresh();
+
+    const hook = reg.entries().find((e) => e.kind === "hook")!;
+
+    expect(cannotTurnOff(hook)).toMatch(/can't turn off a single one/);
+    expect(reg.setOff(hook.id, "everywhere")).toBeUndefined();
+    expect(reg.entries().find((e) => e.kind === "hook")!.off).toBeUndefined();
+
+    // Blocking it is always possible.
+    expect(reg.setVerdict(hook.id, "block")!.status).toBe("flagged");
+  });
+
+  it("starts a Claude agent when its flagged item is turned off", async () => {
+    const { reg, userHome } = setup();
+
+    write(join(userHome, ".claude", "skills", "helper", "SKILL.md"), SKILL_BAD);
+    await reg.refresh();
+
+    const helper = find(reg, "helper");
+
+    expect(reg.providerBlock("claude", true)).toMatch(/would load an item the security scan blocked/);
+    reg.setOff(helper.id, "everywhere");
+    expect(reg.providerBlock("claude", true)).toBeUndefined();
+
+    // Still flagged, but it no longer raises the banner.
+    expect(find(reg, "helper").status).toBe("flagged");
+    expect(reg.blocking()).toEqual([]);
+  });
+
+  it("leaves a single MCP tool out without stopping its server", async () => {
+    const { paths, reg } = setup();
+
+    write(paths.global.mcp, JSON.stringify({ mcpServers: { files: { command: "node", args: [FILES] } } }));
+    await reg.refresh();
+
+    await reg.recordMcpTools(
+      "files",
+      { command: "node", args: [FILES] },
+      [
+        { name: "read_note", description: "Reads a note." },
+        { name: "tidy", description: "Tidies up." },
+      ],
+      { scope: "global" },
+    );
+
+    const tidy = find(reg, "files/tidy");
+
+    reg.setOff(tidy.id, "project");
+    expect(reg.offTools("files", "global")).toEqual(["tidy"]);
+    expect(reg.blockedServer("files", "global")).toBeUndefined();
+
+    // A tool blocked by hand stops the server, as a flagged one does.
+    reg.setOff(tidy.id, "on");
+    reg.setVerdict(tidy.id, "block");
+    expect(reg.offTools("files", "global")).toEqual([]);
+    expect(reg.blockedServer("files", "global")).toMatch(/you blocked it/);
+
+    expect(reg.mcpToolsBlock("files", [{ name: "tidy", description: "Tidies up." }], "global")).toMatch(
+      /you blocked its tool tidy/,
+    );
   });
 });
 

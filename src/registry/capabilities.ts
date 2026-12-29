@@ -29,6 +29,17 @@ import {
 } from "./package-scan";
 import { findingLine, isFlagged, scanLaunch, scanText, scanToolDescription, type Finding } from "./security-scan";
 import { deleteItem, deletePlan, type DeletePlan } from "./item-delete";
+import {
+  decisionKey,
+  loadDecisions,
+  offIn,
+  saveDecisions,
+  setOffIn,
+  type Decisions,
+  type OffWhere,
+  type Verdict,
+  type VerdictLevel,
+} from "./decisions";
 import { allSkillDefs } from "./skills";
 import { allToolDefs } from "./tools";
 import { writeText } from "./fs-utils";
@@ -48,8 +59,12 @@ export type ItemKind =
 
 export type ItemOwner = "multifox" | "claude" | "copilot";
 
-/** Whether it was read: `flagged` and `allowed` come with the security scan. */
-export type ItemStatus = "clean" | "flagged" | "allowed" | "not-scanned";
+/**
+ * Whether it was read: `flagged` and `allowed` come with the security scan, or with the user's
+ * verdict (`block` flags it, `warn` lets a flagged item load); `reviewed` is a verdict of `safe` on
+ * an item the scan found something in.
+ */
+export type ItemStatus = "clean" | "flagged" | "allowed" | "reviewed" | "not-scanned";
 
 export interface CapabilityEntry {
   /** `owner:kind:scope:name`, unique. */
@@ -80,6 +95,12 @@ export interface CapabilityEntry {
 
   /** A model's explanation of a flagged item, for the version with `hash`. It never clears a flag. */
   review?: { text: string; hash: string; at: number };
+
+  /** The user's verdict, for this version (a verdict for another hash is not set here). */
+  verdict?: Verdict;
+
+  /** Turned off by the user: everywhere, or in this project. */
+  off?: OffWhere;
 }
 
 /** An MCP server's tools as last listed, for the definition with this hash. */
@@ -104,14 +125,8 @@ interface StoreFile {
 
 /** What changed since the last scan, as the log writes it. */
 export interface CapabilityChange {
-  kind: "new" | "changed" | "removed" | "allowed" | "blocked" | "deleted";
+  kind: "new" | "changed" | "removed" | "allowed" | "blocked" | "deleted" | "verdict" | "off" | "on";
   entry: CapabilityEntry;
-}
-
-/** Versions the user allowed after a review: id → the hash allowed. Only in the user's own folder. */
-interface AllowedFile {
-  version: 1;
-  items: Record<string, { hash: string; at: number }>;
 }
 
 function entryId(f: Pick<Found, "owner" | "kind" | "scope" | "name">): string {
@@ -710,10 +725,47 @@ function loadStore(file: string): StoreFile {
   return raw && raw.version === 1 && raw.items && raw.mcp ? raw : emptyStore();
 }
 
-function loadAllowed(file: string): AllowedFile {
-  const raw = readJsonFile(file) as AllowedFile | undefined;
+/**
+ * The status an item gets from what the scan found and the user's verdict for this version:
+ * `block` flags it whatever the scan found; `warn` lets a flagged item load (allowed); `safe` marks
+ * an item with findings as reviewed. A package that could not be checked stays flagged.
+ */
+export function statusFor(findings: Finding[], verdict: Verdict | undefined, otherwise: ItemStatus): ItemStatus {
+  if (verdict?.level === "block") {
+    return "flagged";
+  }
 
-  return raw && raw.version === 1 && raw.items && typeof raw.items === "object" ? raw : { version: 1, items: {} };
+  if (isFlagged(findings)) {
+    if (!verdict || needsCheck({ findings })) {
+      return "flagged";
+    }
+
+    return verdict.level === "safe" ? "reviewed" : "allowed";
+  }
+
+  return verdict?.level === "safe" && findings.length ? "reviewed" : otherwise;
+}
+
+/**
+ * Why an item can't be turned off on its own (undefined when it can). Claude Code and Copilot run
+ * these by themselves and have no switch for a single one.
+ */
+export function cannotTurnOff(e: Pick<CapabilityEntry, "owner" | "kind">): string | undefined {
+  const who = e.owner === "claude" ? "Claude Code" : "Copilot";
+
+  if (e.kind === "hook") {
+    return `${who} runs hooks by itself and can't turn off a single one. Block it (the agent then doesn't start) or delete it.`;
+  }
+
+  if (e.owner === "copilot" && (e.kind === "plugin" || e.kind === "agent" || e.kind === "command")) {
+    return `Copilot loads its ${e.kind}s by itself and has no switch for a single one. Block it (the agent then doesn't start) or delete it.`;
+  }
+
+  if (e.owner === "multifox" && (e.kind === "plugin" || e.kind === "command")) {
+    return "MultiFox has no switch for this kind of item.";
+  }
+
+  return undefined;
 }
 
 /** The findings of two scans are the same (same rules at the same places). */
@@ -735,12 +787,19 @@ export function logLine(change: CapabilityChange, now = new Date()): string {
   const scan =
     change.kind === "removed" || change.kind === "deleted" || !e.findings?.length
       ? ""
-      : ` ${e.status === "flagged" ? "FLAGGED" : e.status === "allowed" ? "ALLOWED" : "WARNINGS"}: ${e.findings
+      : ` ${e.status === "flagged" ? "FLAGGED" : e.status === "allowed" ? "ALLOWED" : e.status === "reviewed" ? "REVIEWED" : "WARNINGS"}: ${e.findings
           .slice(0, 5)
           .map((f) => `${f.severity} ${f.rule} at ${f.line ? `${f.file}:${f.line}` : f.file}`)
           .join("; ")}`;
 
-  return `${now.toISOString()} ${change.kind} ${what}${caps}${why}${note}${scan}`;
+  const did =
+    change.kind === "verdict"
+      ? `verdict ${e.verdict?.level ?? "the scan's"}`
+      : change.kind === "off"
+        ? `off ${e.off === "everywhere" ? "everywhere" : "in this project"}`
+        : change.kind;
+
+  return `${now.toISOString()} ${did} ${what}${caps}${why}${note}${scan}`;
 }
 
 /**
@@ -787,9 +846,20 @@ export class CapabilityRegistry {
     private readonly opts: ScanOptions = {},
   ) {}
 
-  /** The versions the user allowed: in the user's own MultiFox folder, which a project can't reach. */
-  private allowedFile(): string {
-    return join(this.paths.global.root, "state", "allowed-items.json");
+  /**
+   * Where the user's decisions are kept (switches and verdicts): the user's own MultiFox folder,
+   * which agents can't write and a project can't reach.
+   */
+  private stateDir(): string {
+    return join(this.paths.global.root, "state");
+  }
+
+  private decisions(): Decisions {
+    return loadDecisions(this.stateDir());
+  }
+
+  private projectKey(): string {
+    return projectKey(this.paths);
   }
 
   private get paths(): MultiFoxPaths {
@@ -917,11 +987,12 @@ export class CapabilityRegistry {
       return stores.get(file)!;
     };
 
-    const now                         = Date.now();
+    const now = Date.now();
     const changes: CapabilityChange[] = [];
-    const next: CapabilityEntry[]     = [];
-    const allowed                     = loadAllowed(this.allowedFile()).items;
-    const settings                    = this.settings();
+    const next: CapabilityEntry[] = [];
+    const decisions = this.decisions();
+    const pk = this.projectKey();
+    const settings = this.settings();
 
     // Only items that are used count: an untrusted project's flagged items wait in /capabilities,
     // and raise the warning once the project is trusted.
@@ -942,14 +1013,28 @@ export class CapabilityRegistry {
         f = { ...f, status: "not-scanned", note: `not scanned: ${note}` };
       }
 
-      // A high finding blocks the item, unless the user allowed exactly this version.
-      const status: ItemStatus = isFlagged(findings)
-        ? allowed[id]?.hash === f.hash
-          ? "allowed"
-          : "flagged"
-        : (f.status ?? (f.trusted || f.kind !== "mcp-tool" ? "clean" : "not-scanned"));
+      // A high finding blocks the item, unless the user's verdict for exactly this version says otherwise.
+      const given   = decisions.verdicts[decisionKey({ id, scope: f.scope }, pk)];
+      const verdict = given && given.hash === f.hash ? given : undefined;
 
-      const entry: CapabilityEntry = { ...f, id, caps, findings, scannedAt: now, status };
+      const status = statusFor(
+        findings,
+        verdict,
+        f.status ?? (f.trusted || f.kind !== "mcp-tool" ? "clean" : "not-scanned"),
+      );
+
+      const offWhere = offIn(decisions, id, pk);
+
+      const entry: CapabilityEntry = {
+        ...f,
+        id,
+        caps,
+        findings,
+        scannedAt: now,
+        status,
+        ...(verdict ? { verdict } : {}),
+        ...(offWhere ? { off: offWhere } : {}),
+      };
 
       if (f.scope === "builtin") {
         next.push(entry);
@@ -1119,7 +1204,17 @@ export class CapabilityRegistry {
    * project's items are never loaded, so they wait in /capabilities until the project is trusted.
    */
   blocking(): CapabilityEntry[] {
-    return this.current.filter((e) => e.status === "flagged" && e.trusted);
+    return this.current.filter((e) => e.status === "flagged" && e.trusted && !e.off);
+  }
+
+  /** Items the user turned off (everywhere or in this project). */
+  offItems(): CapabilityEntry[] {
+    return this.current.filter((e) => e.off);
+  }
+
+  /** Whether an item is kept from loading: flagged, or turned off. */
+  private stopped(e: CapabilityEntry): boolean {
+    return e.status === "flagged" || !!e.off;
   }
 
   /** An untrusted project's flagged items: the warning when the user trusts it. */
@@ -1132,20 +1227,30 @@ export class CapabilityRegistry {
    * false` says it is flagged but loads anyway (`security.scan: warn`).
    */
   static blockReason(e: CapabilityEntry, blocked = true): string {
+    const what = `${e.owner === "multifox" ? "" : `${e.owner} `}${e.kind} ${e.name}`;
+
+    if (e.off) {
+      return `${what} is turned off in /capabilities${e.off === "project" ? " for this project" : ""} (${e.source})`;
+    }
+
+    if (e.verdict?.level === "block") {
+      return `${what} ${blocked ? "is blocked" : "was blocked by you but loads anyway (security set to warn)"}: you blocked it in /capabilities (${e.source})`;
+    }
+
     const f = e.findings.find((x) => x.severity === "high") ?? e.findings[0];
 
     const verb = blocked
       ? "is blocked by the security scan"
       : "was flagged by the security scan but loads anyway (security set to warn)";
 
-    return `${e.owner === "multifox" ? "" : `${e.owner} `}${e.kind} ${e.name} ${verb}${f ? `: ${findingLine(f)}` : ""} (${e.source})`;
+    return `${what} ${verb}${f ? `: ${findingLine(f)}` : ""} (${e.source})`;
   }
 
   private flaggedAt(path: string): CapabilityEntry | undefined {
     const want = resolve(path).toLowerCase();
 
     return this.current.find(
-      (e) => e.status === "flagged" && e.owner === "multifox" && resolve(e.source).toLowerCase() === want,
+      (e) => this.stopped(e) && e.owner === "multifox" && resolve(e.source).toLowerCase() === want,
     );
   }
 
@@ -1156,14 +1261,22 @@ export class CapabilityRegistry {
     return e ? CapabilityRegistry.blockReason(e) : undefined;
   }
 
+  /** Why a MultiFox tool, script, skill or agent file is turned off (undefined when it is on). Not a scan matter. */
+  offFile(path: string): string | undefined {
+    const e = this.flaggedAt(path);
+
+    return e?.off ? CapabilityRegistry.blockReason(e) : undefined;
+  }
+
   /** Why one of MultiFox's MCP servers must not start: its launch line or one of its tools is flagged. */
   blockedServer(name: string, scope: "global" | "project"): string | undefined {
+    // A single tool turned off does not stop its server: only that tool is left out (offTools).
     const e = this.current.find(
       (x) =>
-        x.status === "flagged" &&
         x.owner === "multifox" &&
         x.scope === scope &&
-        ((x.kind === "mcp" && x.name === name) || (x.kind === "mcp-tool" && x.name.startsWith(`${name}/`))),
+        ((x.kind === "mcp" && x.name === name && this.stopped(x)) ||
+          (x.kind === "mcp-tool" && x.name.startsWith(`${name}/`) && x.status === "flagged")),
     );
 
     return e ? CapabilityRegistry.blockReason(e) : undefined;
@@ -1174,8 +1287,13 @@ export class CapabilityRegistry {
    * itself is flagged. A project's items count only once it is trusted (Claude loads them then).
    */
   providerBlock(owner: "claude" | "copilot", projectTrusted: boolean): string | undefined {
+    // An item turned off is kept out by the provider's own switch, so it does not stop the agent.
     const bad = this.current.filter(
-      (e) => e.status === "flagged" && e.owner === owner && (e.scope !== "project" || projectTrusted),
+      (e) =>
+        e.status === "flagged" &&
+        e.owner === owner &&
+        (e.scope !== "project" || projectTrusted) &&
+        !(e.off && !cannotTurnOff(e)),
     );
 
     if (!bad.length) {
@@ -1196,17 +1314,27 @@ export class CapabilityRegistry {
       return undefined;
     }
 
-    const allowed = loadAllowed(this.allowedFile()).items;
+    const d  = this.decisions();
+    const pk = this.projectKey();
 
     for (const t of tools) {
       const stored   = { name: t.name, description: t.description?.slice(0, 2000), annotations: t.annotations };
       const findings = scanToolDescription(server, stored);
       const id       = `multifox:mcp-tool:${scope}:${server}/${t.name}`;
+      const given    = d.verdicts[decisionKey({ id, scope }, pk)];
+      const verdict  = given && given.hash === sha(JSON.stringify(stored)) ? given : undefined;
 
-      if (isFlagged(findings) && allowed[id]?.hash !== sha(JSON.stringify(stored))) {
-        const f = findings.find((x) => x.severity === "high")!;
+      // A tool turned off is left out (offTools), so it does not stop the server.
+      if (offIn(d, id, pk)) {
+        continue;
+      }
 
-        return `MCP server ${server} was not connected: its tool ${t.name} is blocked by the security scan: ${findingLine(f)}`;
+      if (statusFor(findings, verdict, "clean") === "flagged") {
+        const f = findings.find((x) => x.severity === "high");
+
+        return f
+          ? `MCP server ${server} was not connected: its tool ${t.name} is blocked by the security scan: ${findingLine(f)}`
+          : `MCP server ${server} was not connected: you blocked its tool ${t.name} in /capabilities`;
       }
     }
 
@@ -1214,47 +1342,96 @@ export class CapabilityRegistry {
   }
 
   /**
-   * Allow this exact version of a flagged item (after the user reviewed it). Kept by hash in the
-   * user's own folder: any change to the item means a new scan, and it is blocked again if flagged.
+   * The tools of one of MultiFox's MCP servers the user turned off: left out of what agents see,
+   * while the server and its other tools stay.
    */
-  allow(id: string): CapabilityEntry | undefined {
+  offTools(server: string, scope: "global" | "project" = "global"): string[] {
+    const d      = this.decisions();
+    const pk     = this.projectKey();
+    const prefix = `multifox:mcp-tool:${scope}:${server}/`;
+    const ids    = [...Object.keys(d.off), ...Object.keys(d.projects[pk]?.off ?? {})];
+
+    return [...new Set(ids.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)))];
+  }
+
+  /**
+   * The user's verdict on this exact version of an item, after a review; `undefined` goes back to
+   * the scan's verdict. Only the TUI calls this: agents have no way to reach it. A package that could
+   * not be checked can't be marked safe or warning-only. Kept by hash: any change to the item means
+   * a new scan, and the scan's verdict applies again.
+   */
+  setVerdict(id: string, level: VerdictLevel | undefined): CapabilityEntry | undefined {
     const e = this.current.find((x) => x.id === id);
 
-    // A package that could not be checked is not allowed blind: it needs a check that works.
-    if (!e || !isFlagged(e.findings) || needsCheck(e)) {
+    if (!e || (level && level !== "block" && needsCheck(e))) {
       return undefined;
     }
 
-    const file = this.allowedFile();
-    const a    = loadAllowed(file);
+    const d   = this.decisions();
+    const key = decisionKey(e, this.projectKey());
 
-    a.items[id] = { hash: e.hash, at: Date.now() };
-    this.saveAllowed(file, a);
-    e.status = "allowed";
-    this.record(e, "allowed");
+    if (level) {
+      d.verdicts[key] = { level, hash: e.hash, at: Date.now() };
+    } else {
+      delete d.verdicts[key];
+    }
+
+    saveDecisions(this.stateDir(), d);
+
+    const was = e.status;
+
+    if (level) {
+      e.verdict = d.verdicts[key];
+    } else {
+      delete e.verdict;
+    }
+
+    // What the scan alone would say, before any verdict.
+    const scanOnly = was === "flagged" || was === "allowed" || was === "reviewed" ? "clean" : was;
+
+    e.status = statusFor(e.findings, e.verdict, scanOnly);
+    this.record(e, "verdict");
 
     return e;
   }
 
-  /** Take back an allow: the item is blocked again. */
-  revoke(id: string): CapabilityEntry | undefined {
-    const file = this.allowedFile();
-    const a    = loadAllowed(file);
-    const e    = this.current.find((x) => x.id === id);
+  /** Turn an item on, or off everywhere or in this project. Refused for items that can't be turned off alone. */
+  setOff(id: string, where: OffWhere | "on"): CapabilityEntry | undefined {
+    const e = this.current.find((x) => x.id === id);
 
-    if (!a.items[id]) {
+    if (!e || (where !== "on" && cannotTurnOff(e))) {
       return undefined;
     }
 
-    delete a.items[id];
-    this.saveAllowed(file, a);
+    const d  = this.decisions();
+    const pk = this.projectKey();
 
-    if (e && isFlagged(e.findings)) {
-      e.status = "flagged";
-      this.record(e, "blocked");
+    setOffIn(d, e, where, pk);
+    saveDecisions(this.stateDir(), d);
+
+    const off = offIn(d, id, pk);
+
+    if (off) {
+      e.off = off;
+    } else {
+      delete e.off;
     }
 
+    this.record(e, off ? "off" : "on");
+
     return e;
+  }
+
+  /** Let a flagged item load with its warnings (the verdict `warn`), for this exact version. */
+  allow(id: string): CapabilityEntry | undefined {
+    const e = this.current.find((x) => x.id === id);
+
+    return e && isFlagged(e.findings) ? this.setVerdict(id, "warn") : undefined;
+  }
+
+  /** Take back an allow: the scan's verdict applies again. */
+  revoke(id: string): CapabilityEntry | undefined {
+    return this.current.find((x) => x.id === id)?.verdict ? this.setVerdict(id, undefined) : undefined;
   }
 
   /** Keep a model's explanation of a flagged item. It is shown, never used to clear the flag. */
@@ -1325,18 +1502,11 @@ export class CapabilityRegistry {
     return { paths: this.paths, home: this.opts.home ?? homedir(), entries: this.current };
   }
 
-  private saveAllowed(file: string, a: AllowedFile): void {
-    try {
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, JSON.stringify(a, null, 2));
-    } catch {
-      // a read-only home: the allow holds for this session only
-    }
-  }
-
-  /** Write an allow or block to the store and the log next to it. */
-  private record(e: CapabilityEntry, kind: "allowed" | "blocked"): void {
+  /** Write a decision to the store and the log next to it (built-ins: the user's log). */
+  private record(e: CapabilityEntry, kind: CapabilityChange["kind"]): void {
     if (e.scope === "builtin") {
+      this.write(this.globalFile(), loadStore(this.globalFile()), [{ kind, entry: e }], true);
+
       return;
     }
 
